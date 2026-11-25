@@ -142,6 +142,8 @@ pub struct Agent {
     pub model: String,
     /// The `command` harness: the CLI line to run.
     pub wake: String,
+    /// The `acp` harness: an ACP registry id or the agent's command.
+    pub acp: String,
     pub session: String,
     pub roles: String,
 }
@@ -157,6 +159,7 @@ pub fn bind_args(room: &Path, a: &Agent) -> Vec<String> {
     };
     opt("--model", &a.model);
     opt("--wake", &a.wake);
+    opt("--agent", &a.acp);
     opt("--session", &a.session);
     let roles: Vec<String> = a.roles.split(',').map(|r| r.trim().to_ascii_lowercase()).filter(|r| !r.is_empty()).collect();
     opt("--roles", &roles.join(","));
@@ -251,6 +254,7 @@ struct AgentForm {
     harness: String,
     model: String,
     wake: String,
+    acp: String,
     session: String,
     roles: String,
     harnesses: Option<Vec<Harness>>,
@@ -297,6 +301,7 @@ impl Shell {
                 harness: "claude".into(),
                 model: String::new(),
                 wake: String::new(),
+                acp: String::new(),
                 session: String::new(),
                 roles: "build, review".into(),
                 harnesses: None,
@@ -678,18 +683,23 @@ impl Shell {
         if let Some((handle, s)) = &a.running
             && let Some(res) = take(s)
         {
-            let line = match res {
-                Ok(_) => (true, format!("Added @{handle}.")),
-                Err(e) => (false, format!("@{handle}: {e}")),
-            };
-            a.log.push(line);
+            match res {
+                Ok(out) => {
+                    a.log.push((true, format!("Added @{handle}.")));
+                    // Warnings `trio bind` prints (an ACP agent with no read-only mode) are shown too.
+                    for w in out.lines().filter_map(|l| l.strip_prefix("warning: ")) {
+                        a.log.push((false, format!("@{handle}: {w}")));
+                    }
+                }
+                Err(e) => a.log.push((false, format!("@{handle}: {e}"))),
+            }
             a.running = None;
         }
         let harnesses = a.harnesses.clone().unwrap_or_else(fallback_harnesses);
         let current = harnesses.iter().find(|h| h.name == a.harness).cloned().unwrap_or_else(|| harnesses[0].clone());
 
         title(ui, t, "Add agents");
-        body(ui, t, "An agent is a handle you @mention, the CLI it runs on, and the roles it takes. When it is mentioned, Trio runs it on that CLI and posts its reply. Any CLI works: pick a preset, or give your own command.");
+        body(ui, t, "An agent is a handle you @mention, the CLI it runs on, and the roles it takes. When it is mentioned, Trio runs it on that CLI and posts its reply. Any CLI works: pick a preset, any ACP agent (Gemini CLI, Qwen Code, OpenCode, Goose, Copilot\u{2026}), or your own command.");
         ui.add_space(10.0);
 
         let running = a.running.is_some();
@@ -724,14 +734,20 @@ impl Shell {
         if harness != a.harness {
             let named_after_one = a.handle.is_empty() || harnesses.iter().any(|h| h.name == a.handle);
             if named_after_one {
-                a.handle = if harnesses.iter().any(|h| h.name == harness && !h.wake) { harness.clone() } else { String::new() };
+                a.handle = if harnesses.iter().any(|h| h.name == harness && !h.wake && !h.agent) { harness.clone() } else { String::new() };
             }
             a.model.clear();
             a.harness = harness;
             return;
         }
         line(ui, "Handle", &mut |ui| {
-            let hint = if current.wake { "a name you will @mention, like local" } else { current.name.as_str() };
+            let hint = if current.wake {
+                "a name you will @mention, like local"
+            } else if current.agent {
+                "the agent's id, or a name you will @mention"
+            } else {
+                current.name.as_str()
+            };
             field(ui, t, &mut a.handle, hint, field_w.min(260.0), false);
         });
         if current.wake {
@@ -744,6 +760,13 @@ impl Shell {
                 field(ui, t, &mut a.session, "only if the command uses {session}", field_w.min(260.0), false);
             });
         } else {
+            if current.agent {
+                line(ui, "Agent", &mut |ui| {
+                    field(ui, t, &mut a.acp, "gemini, qwen-code, opencode, \u{2026}", field_w, true);
+                });
+                indent(ui, t.ink3, "An id from the ACP registry (agentclientprotocol.com) or the agent's own command, like opencode acp. npx agents need Node.js; downloaded ones must be installed. Sign in to the agent once in a terminal first.");
+                ui.add_space(6.0);
+            }
             line(ui, "Model", &mut |ui| {
                 let hint = current.model.clone().map(|m| format!("{m} (default)")).unwrap_or_else(|| "default".into());
                 field(ui, t, &mut a.model, &hint, field_w.min(260.0), false);
@@ -752,15 +775,22 @@ impl Shell {
         line(ui, "Roles", &mut |ui| {
             field(ui, t, &mut a.roles, "build, review", field_w.min(260.0), false);
         });
+        let acp_id = a.acp.trim();
+        let acp_id = (current.agent && !acp_id.is_empty() && acp_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| acp_id.to_ascii_lowercase());
         let form = Agent {
-            handle: if a.handle.trim().is_empty() && !current.wake { current.name.clone() } else { a.handle.trim().to_ascii_lowercase() },
+            handle: match (a.handle.trim().is_empty(), current.wake || current.agent) {
+                (false, _) => a.handle.trim().to_ascii_lowercase(),
+                (true, false) => current.name.clone(),
+                (true, true) => acp_id.unwrap_or_default(),
+            },
             harness: current.name.clone(),
             model: a.model.trim().to_string(),
-            wake: a.wake.trim().to_string(),
+            wake: if current.wake { a.wake.trim().to_string() } else { String::new() },
+            acp: if current.agent { a.acp.trim().to_string() } else { String::new() },
             session: a.session.trim().to_string(),
             roles: a.roles.clone(),
         };
-        let ready = !form.handle.is_empty() && (!current.wake || !form.wake.is_empty());
+        let ready = !form.handle.is_empty() && (!current.wake || !form.wake.is_empty()) && (!current.agent || !form.acp.is_empty());
         let args = bind_args(&room, &form);
         let mut add = false;
         ui.horizontal(|ui| {
@@ -841,6 +871,9 @@ struct Harness {
     /// Takes its wake command from the form (the `command` harness).
     #[serde(default)]
     wake: bool,
+    /// Takes an ACP agent from the form (the `acp` harness).
+    #[serde(default)]
+    agent: bool,
 }
 
 fn load_harnesses() -> Vec<Harness> {
@@ -849,7 +882,7 @@ fn load_harnesses() -> Vec<Harness> {
 
 /// For a `trio` too old to list its presets.
 fn fallback_harnesses() -> Vec<Harness> {
-    let h = |name: &str, label: &str, attach: bool, wake: bool| Harness { name: name.into(), label: label.into(), attach, model: None, wake };
+    let h = |name: &str, label: &str, attach: bool, wake: bool| Harness { name: name.into(), label: label.into(), attach, model: None, wake, agent: false };
     vec![h("claude", "Claude Code", true, false), h("codex", "Codex", true, false), h("antigravity", "Antigravity", false, false), h("command", "Command", false, true)]
 }
 
@@ -940,6 +973,7 @@ mod tests {
             harness: harness.into(),
             model: model.into(),
             wake: wake.into(),
+            acp: if harness == "acp" { "qwen-code".into() } else { String::new() },
             session: String::new(),
             roles: roles.into(),
         };
@@ -949,6 +983,8 @@ mod tests {
         assert_eq!(a, ["bind", "/r", "oss", "--harness", "antigravity", "--model", "gpt-oss-120b-medium"]);
         let a = bind_args(Path::new("/r"), &agent("local", "command", "", "ollama run llama4 {prompt}", "chores"));
         assert_eq!(a, ["bind", "/r", "local", "--harness", "command", "--wake", "ollama run llama4 {prompt}", "--roles", "chores"]);
+        let a = bind_args(Path::new("/r"), &agent("qwen", "acp", "qwen3-coder", "", "review"));
+        assert_eq!(a, ["bind", "/r", "qwen", "--harness", "acp", "--model", "qwen3-coder", "--agent", "qwen-code", "--roles", "review"]);
         let line = shell_line(&bind_args(Path::new("/my room"), &agent("x", "claude", "", "", "")));
         assert_eq!(line, r#"trio bind "/my room" x --harness claude"#);
     }

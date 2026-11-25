@@ -11,6 +11,7 @@
 //!   trio harnesses                         the harness presets, as JSON
 #![allow(dead_code)] // interface methods kept for implementors and future views
 
+mod acp;
 mod agent;
 mod gitwatch;
 mod github;
@@ -45,6 +46,7 @@ fn main() {
         Some("link") => cmd_link(&args[1..]),
         Some("setup") => setup::cmd_setup(&args[1..]),
         Some("harnesses") => cmd_harnesses(),
+        Some("acp-run") => acp::cmd_run(&args[1..]),
         // Claude Code's status line: never fail it, whatever happens.
         Some("statusline") => {
             cmd_statusline(&args[1..]);
@@ -58,7 +60,7 @@ fn main() {
             }),
             _ => Err("usage: trio hook <claude|codex> <prompt|stop|session-start>".into()),
         },
-        _ => Err("usage: trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
+        _ => Err("usage: trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
     };
     if let Err(e) = code {
         eprintln!("trio: {e}");
@@ -249,6 +251,12 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
     }
     // Checked before anything is written.
     let own_wake = own_wake.map(|w| command_wake(&w, flag(args, "--session"))).transpose()?;
+    let launch = match (preset.name, flag(args, "--agent")) {
+        ("acp", Some(a)) => Some(acp::launch(&a)?),
+        ("acp", None) => return Err(format!("{agent} runs on acp: name the agent with --agent <id> (an ACP registry id such as gemini, qwen-code, opencode) or --agent \"<command> <args>\"")),
+        (_, Some(_)) => return Err(format!("--agent is for --harness acp; {} is not an ACP agent", preset.name)),
+        (_, None) => None,
+    };
     let model = flag(args, "--model").or_else(|| existing.and_then(|a| a.model.clone()));
     let roles: Option<Vec<String>> = flag(args, "--roles").map(|r| r.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect());
     if let Some(r) = roles.as_ref().and_then(|r| r.iter().find(|r| **r == human || ["both", "all", "trio", "github"].contains(&r.as_str()))) {
@@ -279,7 +287,7 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
         room = dir.display()
     );
     let (session, wake) = match (preset.bind, own_wake) {
-        (Some(bind), _) => bind(&harness::Bind { agent: &agent, model: model.as_deref(), cwd: &cwd, context: &context, intro: &intro })?,
+        (Some(bind), _) => bind(&harness::Bind { agent: &agent, model: model.as_deref(), cwd: &cwd, context: &context, intro: &intro, launch: launch.as_ref() })?,
         (None, Some(own)) => own,
         (None, None) => unreachable!("refused above"),
     };
@@ -336,7 +344,7 @@ fn split_argv(line: &str) -> Result<Vec<String>, String> {
 fn cmd_harnesses() -> Result<(), String> {
     let list: Vec<serde_json::Value> = harness::PRESETS
         .iter()
-        .map(|p| serde_json::json!({ "name": p.name, "label": p.label, "attach": p.attach, "model": p.model, "wake": p.bind.is_none() }))
+        .map(|p| serde_json::json!({ "name": p.name, "label": p.label, "attach": p.attach, "model": p.model, "wake": p.bind.is_none(), "agent": p.name == "acp" }))
         .collect();
     println!("{}", serde_json::Value::Array(list));
     Ok(())

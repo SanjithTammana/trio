@@ -19,6 +19,8 @@ pub struct Bind<'a> {
     pub context: &'a str,
     /// The first message: who the agent is and the reply contract.
     pub intro: &'a str,
+    /// `acp`: the agent to launch (from `--agent`, see `acp::launch`).
+    pub launch: Option<&'a crate::acp::Launch>,
 }
 
 /// Creates an agent's session: (session id, wake argv).
@@ -42,6 +44,7 @@ pub const PRESETS: &[Preset] = &[
     Preset { name: "claude", label: "Claude Code", attach: true, model: Some("opus"), bind: Some(bind_claude), usage: Some(usage_claude) },
     Preset { name: "codex", label: "Codex", attach: true, model: Some("gpt-6.2-sol"), bind: Some(bind_codex), usage: Some(usage_codex) },
     Preset { name: "antigravity", label: "Antigravity", attach: false, model: Some("gemini-4-hydrogen-high"), bind: Some(bind_antigravity), usage: None },
+    Preset { name: "acp", label: "ACP agent", attach: false, model: None, bind: Some(bind_acp), usage: None },
     Preset { name: "command", label: "Command", attach: false, model: None, bind: None, usage: None },
 ];
 
@@ -52,7 +55,8 @@ pub fn get(name: &str) -> Option<&'static Preset> {
 /// The harness an agent runs on: its `harness`, else its handle when that names a preset (an
 /// agent called `claude` is Claude Code), else `command`.
 pub fn of(handle: &str, harness: Option<&str>) -> &'static Preset {
-    harness.and_then(get).or_else(|| get(handle)).unwrap_or(&PRESETS[PRESETS.len() - 1])
+    // `acp` names a protocol, not one product: an agent called acp is not implicitly one.
+    harness.and_then(get).or_else(|| get(handle).filter(|p| p.name != "acp")).unwrap_or(&PRESETS[PRESETS.len() - 1])
 }
 
 /// Every harness name, for messages.
@@ -119,6 +123,49 @@ fn bind_antigravity(b: &Bind) -> Result<(String, Vec<String>), String> {
     Ok((id, wake))
 }
 
+/// Any Agent Client Protocol agent (Gemini CLI, Qwen Code, OpenCode, Goose, Cursor, Copilot, …):
+/// Trio's own `acp-run` bridge drives it, read-only, and resumes the session it creates here.
+fn bind_acp(b: &Bind) -> Result<(String, Vec<String>), String> {
+    let launch = b.launch.ok_or("--harness acp needs --agent <ACP registry id or \"<command> <args>\">")?;
+    // Wakes fill {prompt}, {session} and {out} in every argument.
+    if let Some(m) = b.model.filter(|m| m.contains('{')) {
+        return Err(format!("--model {m}: no {{ }} in a model name"));
+    }
+    if b.context.contains('{') {
+        return Err(format!("{}: a repository path with {{ in it cannot be put in a wake (it would be filled in)", b.context));
+    }
+    let argv = |session: Option<&str>| -> Vec<String> {
+        let mut v: Vec<String> = vec!["@trio".into(), "acp-run".into()];
+        if let Some(s) = session {
+            v.extend(["--session".into(), s.into()]);
+        }
+        v.extend(["--cwd".into(), b.context.into()]);
+        if let Some(m) = b.model {
+            v.extend(["--model".into(), m.into()]);
+        }
+        for (k, val) in &launch.env {
+            v.extend(["--env".into(), format!("{k}={val}")]);
+        }
+        v.push("--".into());
+        v.extend(launch.argv.iter().cloned());
+        v
+    };
+    let out = run(&argv(None), b.cwd, Some(b.intro))?;
+    let v: serde_json::Value = serde_json::from_str(out.trim()).map_err(|_| format!("acp-run printed no result: {}", out.trim()))?;
+    if v.get("is_error").and_then(serde_json::Value::as_bool).unwrap_or(true) {
+        return Err(v.get("result").and_then(|r| r.as_str()).unwrap_or("the agent failed").to_string());
+    }
+    let id = v.get("session_id").and_then(|s| s.as_str()).filter(|s| !s.is_empty()).ok_or("the agent returned no session id")?;
+    if id.contains('{') {
+        return Err(format!("the agent's session id {id:?} contains {{, which a wake would fill in"));
+    }
+    // On stdout, so the window's guide shows it beside "bound".
+    if v.get("read_only_mode").and_then(serde_json::Value::as_bool) != Some(true) {
+        println!("warning: this agent did not stay in a plan or read-only mode. Trio rejects its requests to edit or run commands, but an agent that edits without asking can still change the repository.");
+    }
+    Ok((id.to_string(), argv(Some("{session}"))))
+}
+
 /// Run argv in `cwd`, with `stdin` as input when given; Ok(stdout) on exit 0.
 pub fn run(argv: &[String], cwd: &Path, stdin: Option<&str>) -> Result<String, String> {
     use std::io::Write;
@@ -156,6 +203,8 @@ mod tests {
         assert_eq!(of("gemini", Some("antigravity")).name, "antigravity");
         assert_eq!(of("helper", None).name, "command");
         assert_eq!(of("x", Some("nope")).name, "command");
+        assert_eq!(of("acp", None).name, "command");
+        assert_eq!(of("qwen", Some("acp")).name, "acp");
     }
 
     #[test]

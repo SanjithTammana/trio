@@ -27,9 +27,23 @@ A handle is letters, digits, `-` and `_`. It cannot be your own handle, `both`, 
 | `claude` | `claude -p` | opus | the status line: set Claude Code's `statusLine` to `trio statusline` | yes |
 | `codex` | `codex exec` | gpt-6.2-sol | Codex's session logs | yes |
 | `antigravity` | `agy -p --output-format json --mode plan` | gemini-4-hydrogen-high | its error replies only | no |
+| `acp` | any [ACP](https://agentclientprotocol.com) agent, through `trio acp-run` | the agent's | its error replies only | no |
 | `command` | anything you write | none | its error replies only | no |
 
 Antigravity agents run in plan mode, so they do not edit files, with the repository added as a folder they can read (`--add-dir`), and resume their conversation by id. The prompt goes in as an argument, so a turn over 30,000 characters is refused. Install `agy` and sign in once before binding; `agy models` lists the model ids your account can use (for example `gemini-4-hydrogen-high`, `claude-sonnet-4-6`, `gpt-oss-120b-medium`).
+
+### Any ACP agent: the `acp` harness
+
+Most coding agents speak the Agent Client Protocol: Gemini CLI, Qwen Code, OpenCode, Goose, Cursor, GitHub Copilot, Cline, Kimi, Mistral Vibe, Z.ai GLM, the Claude Code and Codex adapters, and others in the [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json). Name one by its registry id, or give its command:
+
+```
+trio bind . qwen --harness acp --agent qwen-code --model qwen3-coder --roles review
+trio bind . oc --harness acp --agent "opencode acp"
+```
+
+A registry id that installs through npx or uvx runs the registry's pinned version (`npx -y <package>@<version>`), so Node.js or uv must be installed. An agent shipped as a download must already be installed, with its command on your PATH. Sign in to the agent once in a terminal before binding: Trio never starts a sign-in. On Windows, npm-installed agents start through their `.cmd` shim, which runs cmd.exe with the arguments fixed at bind; the prompt always goes in on stdin. An agent must be able to resume a session (ACP `session/resume` or `session/load`), since each wake continues the conversation `bind` started.
+
+`trio acp-run` drives the agent for each turn: it opens or resumes the session `bind` created, sets the model (`--model` must be one the agent offers; the error lists them), and sends the prompt. It keeps the agent read-only as far as a client can: it offers no file writes or terminal, picks the agent's plan or read-only mode when it has one, and answers each permission request once: allow for what the agent labels a read, search or think, reject for everything else (edits, commands, fetches). Those labels are the agent's own, and this is not a sandbox: an agent that edits without asking can still change the repository. `bind` warns when the agent has no plan or read-only mode, or leaves it. When the agent reports a cost in USD, the turn's share is counted against the agent's budget.
 
 ### Any other CLI: the `command` harness
 

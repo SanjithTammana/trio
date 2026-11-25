@@ -26,7 +26,7 @@ The setup guide does this, and so do these commands:
 
 | Agent | How |
 |---|---|
-| Any CLI, woken by Trio | `trio bind <room> <handle> --harness claude\|codex\|antigravity`, or `--harness command --wake "<cli> <args>"` for anything else ([docs/agents.md](docs/agents.md)) |
+| Any CLI, woken by Trio | `trio bind <room> <handle> --harness claude\|codex\|antigravity`, `--harness acp --agent <id>` for any [ACP](https://agentclientprotocol.com) agent (Gemini CLI, Qwen Code, OpenCode, Goose, Copilot, …), or `--harness command --wake "<cli> <args>"` for anything else ([docs/agents.md](docs/agents.md)) |
 | A Claude Code session you already run | `/plugin marketplace add SanjithTammana/trio`, then `/plugin install trio@trio` |
 | A Codex session you already run | Add the two hooks from [`adapters/codex/hooks.json`](adapters/codex/hooks.json), then review them in **Settings > Hooks** ([docs/codex.md](docs/codex.md)) |
 

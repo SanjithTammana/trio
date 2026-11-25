@@ -439,6 +439,10 @@ impl Agent for CliAgent {
 /// `@codex` resolves to CODEX_CLI_PATH from ~/.codex/config.toml, else (Windows) the newest
 /// installed codex.exe, else (macOS/Linux) `codex` on PATH. Anything else is used as given.
 pub fn resolve_bin(bin: &str) -> Result<PathBuf, String> {
+    // `@trio`: this trio (acp-run and other bridges), wherever it is installed.
+    if bin == "@trio" {
+        return std::env::current_exe().map_err(|e| e.to_string());
+    }
     if bin != "@codex" {
         return Ok(PathBuf::from(bin));
     }
