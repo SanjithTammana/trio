@@ -385,7 +385,13 @@ pub fn parse_output(stdout: &str, rates: Option<(f64, f64, f64)>) -> RunOut {
 /// lasts COOLDOWN_MIN minutes.
 pub fn limit_stop(text: &str, now: DateTime<Local>) -> Option<Stop> {
     let lower = text.to_ascii_lowercase();
-    let hit = lower.contains("usage limit") || (lower.contains("hit your") && lower.contains("limit")) || lower.contains("limit reached") || lower.contains("rate_limit_exceeded") || lower.contains("rate limit exceeded") || lower.contains("quota exceeded") || lower.contains("resource_exhausted") || lower.contains("resource has been exhausted");
+    let hit = lower.contains("usage limit") || (lower.contains("hit your") && lower.contains("limit")) || lower.contains("limit reached") || lower.contains("rate_limit_exceeded") || lower.contains("rate limit exceeded") || lower.contains("quota exceeded") || lower.contains("resource_exhausted") || lower.contains("resource has been exhausted")
+        // Out of paid credit (OpenAI-compatible servers: Ollama Cloud's 402, OpenAI's insufficient_quota, OpenRouter).
+        || lower.contains("usage credits")
+        || lower.contains("insufficient_quota")
+        || lower.contains("insufficient credits")
+        || lower.contains("out of credits")
+        || lower.contains("payment required");
     if !hit {
         return None;
     }
@@ -498,6 +504,10 @@ mod tests {
         assert_eq!(s.until, now.timestamp() + 3600, "no time named: a cooldown");
         assert!(s.reason.contains("retry in 60 min"));
         assert_eq!(limit_stop("tests failed: 3 of 70", now), None);
+        // Out of paid credit, as an ACP agent on Ollama Cloud reported it.
+        let s = limit_stop(r#"session/prompt: Internal error ({"details":"402 Add usage credits or subscribe and save up to 66%: https://ollama.com/plans"})"#, now).unwrap();
+        assert_eq!(s.until, now.timestamp() + 3600);
+        assert!(limit_stop("Error 429: insufficient_quota", now).is_some());
     }
 
     #[test]
