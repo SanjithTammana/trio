@@ -429,7 +429,21 @@ impl TrioApp {
                                 }
                             }
                         }
-                        ui.label(egui::RichText::new("Add one: trio open <folder>. Link more repos: trio link <room> <repo>").color(t.ink3).size(11.0));
+                        ui.label(egui::RichText::new("Link more repos: trio link <room> <repo>").color(t.ink3).size(11.0));
+                        // Another folder, or the setup guide again, in a window of its own.
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
+                            for (label, flag) in [("Open a folder\u{2026}", "--home"), ("Setup guide", "--welcome")] {
+                                let b = egui::Button::new(egui::RichText::new(label).size(12.0).color(t.ink2)).frame(false);
+                                if ui.add(b).clicked() {
+                                    close = true;
+                                    if let Err(e) = crate::home::spawn_window(flag) {
+                                        *slot.lock().expect("rooms") = Some(Err(format!("Could not open a window: {e}")));
+                                        close = false;
+                                    }
+                                }
+                            }
+                        });
                     }
                 }
             });

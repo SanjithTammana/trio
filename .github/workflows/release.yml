@@ -1,8 +1,10 @@
 name: release
 
 # A tag v* builds trio, trio-start and trio-app (the native window) for Windows, macOS and Linux from a clean checkout, with
-# the UI built once and embedded in every binary. Archives and SHA256SUMS.txt are attached to a
-# draft GitHub release. No secrets beyond the run's own token.
+# the UI built once and embedded in every binary. Windows also gets an installer (installer/trio.iss),
+# installed and uninstalled once on the runner as a smoke test. Archives, the installer and
+# SHA256SUMS.txt are attached to a draft GitHub release; workflow_dispatch builds them as artifacts
+# only. No secrets beyond the run's own token.
 on:
   push:
     tags: ["v*"]
@@ -76,6 +78,45 @@ jobs:
           if [[ "${{ matrix.archive }}" == zip ]]; then 7z a -tzip "$name.zip" "$name" > /dev/null; else tar -czf "$name.tar.gz" "$name"; fi
           rm -rf "$name"
           ls -l
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          $version = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 8))" }
+          & $iscc /Qp "/DAppVersion=$($version.TrimStart('v'))" "/DBinDir=$PWD\target\${{ matrix.target }}\release" "/DOutputName=trio-$version-${{ matrix.target }}-setup" "/O$PWD\dist" installer\trio.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem dist
+      - name: Installer smoke test (the runner's clean profile)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-ChildItem dist\*-setup.exe)[0].FullName
+          $bin = "$env:USERPROFILE\.trio\bin"
+          $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Trio.lnk"
+          $userPath = { (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($p.ExitCode) { throw "setup exited $($p.ExitCode)" }
+          foreach ($f in 'trio.exe', 'trio-start.exe', 'trio-app.exe', 'trio.ico', 'unins000.exe') { if (-not (Test-Path "$bin\$f")) { throw "not installed: $f" } }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
+          if ($target -ne "$bin\trio-app.exe") { throw "Start menu shortcut points at '$target'" }
+          if (-not ((& $userPath) -split ';' -contains $bin)) { throw "$bin is not on the user PATH" }
+          $presets = & "$bin\trio.exe" harnesses | ConvertFrom-Json
+          if ($presets.name -notcontains 'command') { throw "trio harnesses: $presets" }
+          # The uninstaller hands off to a temporary copy and returns at once: wait for the files.
+          Start-Process "$bin\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Test-Path "$bin\unins000.exe") -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
+          foreach ($f in 'trio.exe', 'trio-app.exe', 'unins000.exe') { if (Test-Path "$bin\$f") { throw "left behind: $f" } }
+          if (Test-Path $lnk) { throw 'Start menu shortcut left behind' }
+          if ((& $userPath) -split ';' -contains $bin) { throw "$bin still on the user PATH" }
+          'installed, checked and uninstalled cleanly'
       - uses: actions/upload-artifact@v4
         with:
           name: trio-${{ matrix.target }}
@@ -106,4 +147,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --notes "Unsigned builds. Verify with SHA256SUMS.txt; install with trio setup (see README)."
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --notes "Unsigned builds; verify with SHA256SUMS.txt. Windows: run trio-$GITHUB_REF_NAME-x86_64-pc-windows-msvc-setup.exe (no administrator rights needed). macOS and Linux: unpack the archive and run trio setup (see README)."

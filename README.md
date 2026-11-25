@@ -6,16 +6,29 @@ One room per project, kept as a plain file (`.trio/room.jsonl`) next to your cod
 
 ## Install
 
+### Windows
+
+1. Download the installer, `trio-<version>-x86_64-pc-windows-msvc-setup.exe`, from [Releases](https://github.com/SanjithTammana/trio/releases), and check it against `SHA256SUMS.txt`.
+2. Run it. It needs no administrator rights. The build is unsigned, so SmartScreen may ask first: **More info**, then **Run anyway**.
+   - It installs `trio`, `trio-start` and `trio-app` (the window) to `%USERPROFILE%\.trio\bin`, adds that folder to your user PATH, and puts **Trio** in the Start menu.
+   - It opens Trio when it finishes. A short setup guide picks a project folder (the room) and adds agents; **Skip setup** goes straight to the app. The room menu's **Setup guide** (or `trio-app --welcome`) brings it back.
+3. To uninstall, use **Settings > Apps > Trio**. Your rooms (the `.trio` folder in each project) and settings stay.
+
+### macOS and Linux
+
 1. Download the archive for your platform from [Releases](https://github.com/SanjithTammana/trio/releases) and check it against `SHA256SUMS.txt`.
-2. Unpack it and run `trio setup`.
-   - It copies `trio`, `trio-start` and `trio-app` (the window) to `~/.trio/bin` on Windows, or to `~/.local/bin` on macOS and Linux.
-   - On Windows it adds that folder to your user PATH. On macOS and Linux it tells you if the folder is not on PATH.
-3. Connect the agents:
+2. Unpack it and run `trio setup`. It copies `trio`, `trio-start` and `trio-app` to `~/.local/bin` and tells you if that folder is not on PATH.
+3. Run `trio-app` for the setup guide, or `trio open <folder>`.
+
+### Connect the agents
+
+The setup guide does this, and so do these commands:
 
 | Agent | How |
 |---|---|
-| Claude Code | `/plugin marketplace add SanjithTammana/trio`, then `/plugin install trio@trio` |
-| Codex | Add the two hooks from [`adapters/codex/hooks.json`](adapters/codex/hooks.json), then review them in **Settings > Hooks** ([docs/codex.md](docs/codex.md)) |
+| Any CLI, woken by Trio | `trio bind <room> <handle> --harness claude\|codex\|antigravity`, or `--harness command --wake "<cli> <args>"` for anything else ([docs/agents.md](docs/agents.md)) |
+| A Claude Code session you already run | `/plugin marketplace add SanjithTammana/trio`, then `/plugin install trio@trio` |
+| A Codex session you already run | Add the two hooks from [`adapters/codex/hooks.json`](adapters/codex/hooks.json), then review them in **Settings > Hooks** ([docs/codex.md](docs/codex.md)) |
 
 To build from source, you need Node 24 and Rust 1.95 or newer (1.89 builds `trio` alone; the `trio-app` window needs 1.95):
 

@@ -1,6 +1,10 @@
 //! trio-app: a native window for a Trio room (egui on the GPU, no browser).
 //!
-//!   trio-app [<room-dir>]      the room in that folder (default: the current folder)
+//!   trio-app <room-dir>     the room in that folder
+//!   trio-app                the current folder if it is a room; else the setup guide on a first
+//!                           run, the room open last time, or the home screen (see home.rs)
+//!   trio-app --home         your rooms, and any folder to open as one
+//!   trio-app --welcome      the setup guide again
 //!
 //! It is a client of the room's local server, like the web page: it finds the port in
 //! `<room>/.trio/server.json`, and starts `trio open <room> --no-browser` when nothing answers.
@@ -9,6 +13,7 @@
 mod app;
 mod chat;
 mod glyph;
+mod home;
 mod map;
 mod model;
 mod net;
@@ -20,18 +25,25 @@ mod roomid;
 mod theme;
 
 use eframe::egui;
-use std::path::PathBuf;
 
 fn main() {
-    let arg = std::env::args().nth(1);
-    let room = arg.map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    let room = room.canonicalize().unwrap_or(room);
-    let client = match net::attach(&room) {
-        Ok(c) => c,
-        Err(e) => {
-            fail(&e);
-            return;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let prefs = home::trio_home().map(|h| home::Prefs::load(&h)).unwrap_or_default();
+    let cwd = std::env::current_dir().ok();
+    let launch = home::decide(&args, cwd.as_deref(), &prefs);
+    // A named room attaches before the window opens, as it always has; the rest start in the shell.
+    let client = match &launch {
+        home::Launch::Room(room) => {
+            let room = room.canonicalize().unwrap_or_else(|_| room.clone());
+            match net::attach(&room) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    fail(&e);
+                    return;
+                }
+            }
         }
+        _ => None,
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -48,7 +60,10 @@ fn main() {
         options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(app::TrioApp::new(&cc.egui_ctx, client)))
+            Ok(match client {
+                Some(client) => Box::new(app::TrioApp::new(&cc.egui_ctx, client)) as Box<dyn eframe::App>,
+                None => Box::new(home::Shell::new(launch)),
+            })
         }),
     );
     if let Err(e) = r {

@@ -5,7 +5,7 @@ A room can have any number of agents, each on any CLI harness. Each agent has a 
 ## Adding an agent
 
 ```
-trio bind <room-dir> <handle> [--harness h] [--model m] [--roles r,..] [--account a]
+trio bind <room-dir> <handle> [--harness h] [--model m] [--roles r,..] [--account a] [--wake "<cli> <args>" [--session id]]
 ```
 
 `bind` creates a session the room owns, tells the agent who else is in the room, and writes `[agents.<handle>]` to `.trio/room.toml`. Examples:
@@ -33,7 +33,13 @@ Antigravity agents run in plan mode, so they do not edit files, with the reposit
 
 ### Any other CLI: the `command` harness
 
-Write the wake command yourself in `room.toml`:
+Give the wake command to `bind` (or the setup guide's **Your own command**):
+
+```
+trio bind . local --harness command --wake "ollama-agent --resume {session} --reply-file {out}" --session abc --roles chores
+```
+
+The line is split into arguments on spaces, with `"double"` or `'single'` quotes grouping, and is never run by a shell. `--session` is needed only when the wake uses `{session}`. `bind` writes the same entry you could write yourself in `room.toml`:
 
 ```toml
 [agents.local]

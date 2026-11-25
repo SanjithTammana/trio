@@ -726,19 +726,30 @@ pub fn attach(room: &Path) -> Result<Client, String> {
 /// `trio open <room> --no-browser --port 0`: next to this exe, else on PATH. No console window.
 /// If another window's server already holds the room, this one exits and `attach` finds that one.
 fn start_server(room: &Path) -> Result<(), String> {
+    let mut cmd = trio_command();
+    cmd.arg("open").arg(room).args(["--no-browser", "--port", "0"]);
+    cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.spawn().map(|_| ()).map_err(|e| format!("could not start trio: {e}"))
+}
+
+/// The `trio` executable: next to this one, else on PATH.
+pub fn trio_exe() -> PathBuf {
     let name = format!("trio{}", std::env::consts::EXE_SUFFIX);
     let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(&name))).filter(|p| p.exists());
-    let exe = beside.unwrap_or_else(|| PathBuf::from(&name));
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg("open").arg(room).args(["--no-browser", "--port", "0"]);
-    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    beside.unwrap_or_else(|| PathBuf::from(&name))
+}
+
+/// A `trio` command with no stdin and, on Windows, no console window.
+pub fn trio_command() -> std::process::Command {
+    let mut cmd = std::process::Command::new(trio_exe());
+    cmd.stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    cmd.spawn().map(|_| ()).map_err(|e| format!("could not start trio: {e}"))
+    cmd
 }
 
 #[cfg(test)]

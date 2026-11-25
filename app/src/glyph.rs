@@ -125,6 +125,57 @@ pub fn state(p: &Painter, rect: Rect, state: &str, hot: bool, c: Color32, accent
     }
 }
 
+#[cfg(test)]
+/// The icon sizes in the installer's `trio.ico`.
+pub const ICO_SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 128];
+
+#[cfg(test)]
+/// The window icon as a Windows .ico (32-bit DIB images, one per size), for the installer's
+/// shortcuts and Apps list entry. `installer/trio.ico` is this, kept in step by a test.
+pub fn ico(sizes: &[u32]) -> Vec<u8> {
+    let images: Vec<Vec<u8>> = sizes.iter().map(|&s| dib(&icon(s))).collect();
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0, 0, 1, 0]);
+    out.extend_from_slice(&(sizes.len() as u16).to_le_bytes());
+    let mut offset = 6 + 16 * sizes.len() as u32;
+    for (&s, img) in sizes.iter().zip(&images) {
+        let b = if s >= 256 { 0 } else { s as u8 };
+        out.extend_from_slice(&[b, b, 0, 0]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&(img.len() as u32).to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += img.len() as u32;
+    }
+    images.iter().for_each(|i| out.extend_from_slice(i));
+    out
+}
+
+#[cfg(test)]
+/// One icon image: BITMAPINFOHEADER (double height), BGRA rows bottom-up, an all-clear AND mask.
+fn dib(img: &eframe::egui::IconData) -> Vec<u8> {
+    let (w, h) = (img.width, img.height);
+    let mask_row = w.div_ceil(32) * 4;
+    let mut out = Vec::new();
+    for v in [40u32, w, h * 2] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    for v in [0u32, w * h * 4 + mask_row * h, 0, 0, 0, 0] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let p = &img.rgba[i..i + 4];
+            out.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+        }
+    }
+    out.resize(out.len() + (mask_row * h) as usize, 0);
+    out
+}
+
 /// The window icon: the three participant glyphs on a dark rounded tile (the web favicon),
 /// rasterized with 4×4 supersampling.
 pub fn icon(size: u32) -> eframe::egui::IconData {
@@ -172,4 +223,22 @@ pub fn icon(size: u32) -> eframe::egui::IconData {
         }
     }
     eframe::egui::IconData { rgba, width: size, height: size }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `installer/trio.ico` is generated from the window icon. After changing the icon, rerun with
+    /// TRIO_WRITE_ICON=1 to rewrite it.
+    #[test]
+    fn the_installer_icon_is_the_window_icon() {
+        let bytes = ico(&ICO_SIZES);
+        assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]) as usize, ICO_SIZES.len());
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../installer/trio.ico");
+        if std::env::var_os("TRIO_WRITE_ICON").is_some() {
+            std::fs::write(&path, &bytes).unwrap();
+        }
+        assert!(std::fs::read(&path).unwrap() == bytes, "installer/trio.ico is stale: rerun this test with TRIO_WRITE_ICON=1");
+    }
 }

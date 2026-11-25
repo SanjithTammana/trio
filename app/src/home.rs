@@ -1,0 +1,963 @@
+//! The home screen and the first-run guide, for a window started without a room.
+//!
+//! First run walks through three short steps (welcome, a project folder, connecting agents) and
+//! can be skipped at any point. `~/.trio/app.json` (under `TRIO_HOME` when set) remembers that the
+//! guide was seen and which room was open last; later launches open that room again.
+//! `trio-app --home` shows your rooms and `trio-app --welcome` the guide, and the room window's
+//! switcher offers both.
+//!
+//! The guide never edits Claude Code or Codex configuration: like `trio setup`, it shows the
+//! steps and copies them, because both ask you to review hooks before they run.
+
+use crate::app::TrioApp;
+use crate::net::{self, Client};
+use crate::roomid::display;
+use crate::theme::{self, Tokens};
+use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Stroke, UiBuilder};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+const REPO: &str = "https://github.com/SanjithTammana/trio";
+
+// ---------------------------------------------------------------- remembered state
+
+/// What the window remembers between launches, in `<trio home>/app.json`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Prefs {
+    /// The first-run guide was completed or skipped.
+    #[serde(default)]
+    pub onboarded: bool,
+    /// The room the window last opened from the home screen or the guide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_room: Option<PathBuf>,
+}
+
+impl Prefs {
+    /// Missing or unreadable means a first run.
+    pub fn load(home: &Path) -> Self {
+        std::fs::read(home.join("app.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, home: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(home)?;
+        let tmp = home.join("app.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;
+        std::fs::rename(&tmp, home.join("app.json"))
+    }
+}
+
+/// `~/.trio`, or `TRIO_HOME` when set (as the server and hooks resolve it).
+pub fn trio_home() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("TRIO_HOME") {
+        return Some(PathBuf::from(h));
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(PathBuf::from(home).join(".trio"))
+}
+
+pub fn is_room(dir: &Path) -> bool {
+    dir.join(".trio").join("room.toml").is_file()
+}
+
+/// Rooms the server knows: `rooms.txt` plus the login list in `autostart.txt` (a trailing
+/// ` @<port>` dropped), existing rooms only, each once.
+pub fn known_rooms(home: &Path) -> Vec<PathBuf> {
+    let key = |p: &Path| {
+        let s = display(&p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+        if cfg!(windows) { s.to_lowercase() } else { s }
+    };
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for file in ["rooms.txt", "autostart.txt"] {
+        let Ok(text) = std::fs::read_to_string(home.join(file)) else { continue };
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let p = PathBuf::from(line.rsplit_once(" @").map(|(d, _)| d.trim()).unwrap_or(line));
+            if is_room(&p) && !seen.contains(&key(&p)) {
+                seen.push(key(&p));
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// How a launch begins.
+#[derive(Debug, PartialEq)]
+pub enum Launch {
+    /// A room named on the command line, or the current folder when it is a room (as before).
+    Room(PathBuf),
+    /// The room open last time, opened inside the window (the home screen if that fails).
+    Last(PathBuf),
+    Home,
+    Guide,
+}
+
+/// `trio-app [<room-dir> | --home | --welcome]`. With nothing given: the current folder if it is
+/// a room, else the guide on a first run, else the last room, else the home screen.
+pub fn decide(args: &[String], cwd: Option<&Path>, prefs: &Prefs) -> Launch {
+    match args.first().map(String::as_str) {
+        Some("--home") => return Launch::Home,
+        Some("--welcome") => return Launch::Guide,
+        Some(dir) => return Launch::Room(PathBuf::from(dir)),
+        None => {}
+    }
+    if let Some(cwd) = cwd.filter(|c| is_room(c)) {
+        return Launch::Room(cwd.to_path_buf());
+    }
+    if !prefs.onboarded {
+        return Launch::Guide;
+    }
+    match &prefs.last_room {
+        Some(r) if is_room(r) => Launch::Last(r.clone()),
+        _ => Launch::Home,
+    }
+}
+
+/// Open another window of this app: `--home` or `--welcome`.
+pub fn spawn_window(flag: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe).arg(flag).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Codex's two hook groups for this installation's `trio`, ready to merge into hooks.json.
+pub fn codex_hooks(trio: &Path) -> String {
+    let p = display(trio);
+    let hook = |event: &str| {
+        let unix = if p.contains(' ') { format!("'{}' hook codex {event}", p.replace('\'', r"'\''")) } else { format!("{p} hook codex {event}") };
+        serde_json::json!([{ "hooks": [{
+            "type": "command",
+            "command": unix,
+            "commandWindows": format!("cmd.exe /d /c call \"{p}\" hook codex {event}"),
+            "timeout": 15
+        }]}])
+    };
+    let v = serde_json::json!({ "hooks": { "UserPromptSubmit": hook("prompt"), "Stop": hook("stop") } });
+    serde_json::to_string_pretty(&v).unwrap_or_default()
+}
+
+/// An agent as the guide's form describes it.
+pub struct Agent {
+    pub handle: String,
+    pub harness: String,
+    pub model: String,
+    /// The `command` harness: the CLI line to run.
+    pub wake: String,
+    pub session: String,
+    pub roles: String,
+}
+
+/// The `trio bind` arguments for an agent, run by the form and shown beside it.
+pub fn bind_args(room: &Path, a: &Agent) -> Vec<String> {
+    let mut v = vec!["bind".to_string(), display(room), a.handle.trim().to_ascii_lowercase(), "--harness".into(), a.harness.clone()];
+    let mut opt = |flag: &str, val: &str| {
+        if !val.trim().is_empty() {
+            v.push(flag.into());
+            v.push(val.trim().into());
+        }
+    };
+    opt("--model", &a.model);
+    opt("--wake", &a.wake);
+    opt("--session", &a.session);
+    let roles: Vec<String> = a.roles.split(',').map(|r| r.trim().to_ascii_lowercase()).filter(|r| !r.is_empty()).collect();
+    opt("--roles", &roles.join(","));
+    v
+}
+
+fn shell_line(args: &[String]) -> String {
+    let q = |s: &String| if s.is_empty() || s.contains([' ', '"', '\'']) { format!("\"{s}\"") } else { s.clone() };
+    std::iter::once("trio".to_string()).chain(args.iter().map(q)).collect::<Vec<_>>().join(" ")
+}
+
+/// Make `dir` a room the way `trio open` does: create the folder, then `trio init` if needed.
+fn prepare(dir: PathBuf) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", display(&dir)))?;
+    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", display(&dir)))?;
+    if !is_room(&dir) {
+        run_trio(&["init".to_string(), display(&dir)])?;
+    }
+    Ok(dir)
+}
+
+fn run_trio(args: &[String]) -> Result<String, String> {
+    let out = net::trio_command().args(args).output().map_err(|e| format!("could not run trio: {e}"))?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    if out.status.success() {
+        Ok(text(&out.stdout))
+    } else {
+        let err = text(&out.stderr);
+        Err(err.strip_prefix("trio: ").map(str::to_string).unwrap_or(err))
+    }
+}
+
+/// A folder typed or picked: `~` expanded, surrounding quotes dropped.
+fn parse_dir(text: &str) -> Option<PathBuf> {
+    let t = text.trim().trim_matches('"').trim();
+    if t.is_empty() {
+        return None;
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    match (t.strip_prefix("~/").or_else(|| t.strip_prefix("~\\")), home) {
+        (Some(rest), Some(h)) => Some(h.join(rest)),
+        _ if t == "~" => std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from),
+        _ => Some(PathBuf::from(t)),
+    }
+}
+
+fn pick_folder(start: &str) -> Option<String> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let mut d = rfd::FileDialog::new().set_title("Choose a project folder");
+        if let Some(p) = parse_dir(start).filter(|p| p.is_dir()) {
+            d = d.set_directory(p);
+        }
+        d.pick_folder().map(|p| display(&p))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = start;
+        None
+    }
+}
+
+const HAS_PICKER: bool = cfg!(any(windows, target_os = "macos"));
+
+// ---------------------------------------------------------------- the window
+
+type Slot<T> = Arc<Mutex<Option<T>>>;
+
+fn slot<T>() -> Slot<T> {
+    Arc::new(Mutex::new(None))
+}
+
+fn take<T>(s: &Slot<T>) -> Option<T> {
+    s.lock().expect("slot").take()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    Welcome,
+    Folder,
+    Agents,
+}
+
+enum Stage {
+    Home,
+    Opening { room: PathBuf, done: Slot<Result<Client, String>> },
+    Room(Box<TrioApp>),
+}
+
+struct AgentForm {
+    handle: String,
+    harness: String,
+    model: String,
+    wake: String,
+    session: String,
+    roles: String,
+    harnesses: Option<Vec<Harness>>,
+    loading: Option<Slot<Vec<Harness>>>,
+    running: Option<(String, Slot<Result<String, String>>)>,
+    log: Vec<(bool, String)>,
+}
+
+/// The window when it starts without a room: home, guide, then the room itself in place.
+pub struct Shell {
+    stage: Stage,
+    store: Option<PathBuf>,
+    prefs: Prefs,
+    step: Option<Step>,
+    rooms: Vec<PathBuf>,
+    path: String,
+    error: Option<String>,
+    preparing: Option<Slot<Result<PathBuf, String>>>,
+    /// The room made in the guide's folder step.
+    room: Option<PathBuf>,
+    agent: AgentForm,
+    copied: Option<(String, f64)>,
+    dark: Option<bool>,
+    titled: bool,
+}
+
+impl Shell {
+    pub fn new(launch: Launch) -> Self {
+        let store = trio_home();
+        let prefs = store.as_deref().map(Prefs::load).unwrap_or_default();
+        let rooms = store.as_deref().map(known_rooms).unwrap_or_default();
+        let mut shell = Self {
+            stage: Stage::Home,
+            store,
+            prefs,
+            step: None,
+            rooms,
+            path: String::new(),
+            error: None,
+            preparing: None,
+            room: None,
+            agent: AgentForm {
+                handle: String::new(),
+                harness: "claude".into(),
+                model: String::new(),
+                wake: String::new(),
+                session: String::new(),
+                roles: "build, review".into(),
+                harnesses: None,
+                loading: None,
+                running: None,
+                log: Vec::new(),
+            },
+            copied: None,
+            dark: None,
+            titled: false,
+        };
+        match launch {
+            Launch::Guide => shell.step = Some(Step::Welcome),
+            Launch::Last(room) | Launch::Room(room) => shell.open(room),
+            Launch::Home => {}
+        }
+        shell
+    }
+
+    fn save(&mut self) {
+        if let Some(home) = &self.store {
+            let _ = self.prefs.save(home);
+        }
+    }
+
+    /// Leave the guide (finished or skipped): it does not come back on its own.
+    fn finish_guide(&mut self) {
+        self.step = None;
+        if !self.prefs.onboarded {
+            self.prefs.onboarded = true;
+            self.save();
+        }
+    }
+
+    fn open(&mut self, room: PathBuf) {
+        let done = slot();
+        let (r, d) = (room.clone(), done.clone());
+        net::background(move || prepare(r).and_then(|r| net::attach(&r)), move |res| *d.lock().expect("slot") = Some(res));
+        self.error = None;
+        self.stage = Stage::Opening { room, done };
+    }
+
+    fn copy(&mut self, ctx: &egui::Context, key: &str, text: String) {
+        ctx.copy_text(text);
+        self.copied = Some((key.to_string(), ctx.input(|i| i.time)));
+    }
+
+    fn copied(&self, ctx: &egui::Context, key: &str) -> bool {
+        let now = ctx.input(|i| i.time);
+        match &self.copied {
+            Some((k, at)) if k == key && now - at < 1.6 => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl eframe::App for Shell {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Stage::Opening { room, done } = &self.stage
+            && let Some(res) = take(done)
+        {
+            match res {
+                Ok(client) => {
+                    let canon = room.canonicalize().unwrap_or_else(|_| room.clone());
+                    self.prefs.last_room = Some(PathBuf::from(display(&canon)));
+                    self.save();
+                    self.stage = Stage::Room(Box::new(TrioApp::new(ctx, client)));
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    self.stage = Stage::Home;
+                    self.titled = false;
+                }
+            }
+        }
+        if let Stage::Room(app) = &mut self.stage {
+            app.logic(ctx, frame);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Stage::Room(app) = &mut self.stage {
+            app.ui(ui, frame);
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let dark = ctx.global_style().visuals.dark_mode;
+        let t = theme::tokens(&ctx);
+        if self.dark != Some(dark) {
+            theme::apply(&ctx, &t);
+            self.dark = Some(dark);
+        }
+        if !self.titled {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title("Trio".into()));
+            self.titled = true;
+        }
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, t.bg);
+        if let Stage::Opening { room, .. } = &self.stage {
+            let name = room.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| display(room));
+            crate::paint::centered(ui.painter(), full, &format!("Opening {name}\u{2026}"), theme::sans(15.0), t.ink2);
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            return;
+        }
+        let w = 600f32.min(full.width() - 32.0).max(200.0);
+        let col = Rect::from_min_max(pos2(full.center().x - w / 2.0, full.top()), pos2(full.center().x + w / 2.0, full.bottom()));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(col).id_salt("home"));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+            ui.set_width(w);
+            ui.spacing_mut().button_padding = vec2(14.0, 7.0);
+            ui.add_space(if full.height() > 640.0 { 56.0 } else { 24.0 });
+            match self.step {
+                Some(step) => self.guide(ui, &t, step),
+                None => self.home(ui, &t),
+            }
+            ui.add_space(32.0);
+        });
+    }
+}
+
+// ---------------------------------------------------------------- pieces
+
+fn title(ui: &mut egui::Ui, t: &Tokens, text: &str) {
+    ui.label(RichText::new(text).font(theme::bold(26.0)).color(t.ink));
+    ui.add_space(10.0);
+}
+
+fn heading(ui: &mut egui::Ui, t: &Tokens, text: &str) {
+    ui.label(RichText::new(text).font(theme::bold(15.0)).color(t.ink));
+    ui.add_space(6.0);
+}
+
+fn body(ui: &mut egui::Ui, t: &Tokens, text: &str) {
+    ui.label(RichText::new(text).size(13.5).color(t.ink2));
+    ui.add_space(8.0);
+}
+
+fn note(ui: &mut egui::Ui, color: Color32, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(color));
+}
+
+fn primary(ui: &mut egui::Ui, t: &Tokens, text: &str, enabled: bool) -> egui::Response {
+    let b = egui::Button::new(RichText::new(text).size(13.5).color(if enabled { t.bg } else { t.ink3 }))
+        .fill(if enabled { t.ink } else { t.sunk })
+        .corner_radius(6.0)
+        .min_size(vec2(0.0, 34.0));
+    ui.add_enabled(enabled, b)
+}
+
+fn secondary(ui: &mut egui::Ui, t: &Tokens, text: &str) -> egui::Response {
+    let b = egui::Button::new(RichText::new(text).size(13.5).color(t.ink)).fill(t.surface).stroke(Stroke::new(1.0, t.line2)).corner_radius(6.0).min_size(vec2(0.0, 34.0));
+    ui.add(b)
+}
+
+fn quiet(ui: &mut egui::Ui, t: &Tokens, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(text).size(12.5).color(t.ink3)).frame(false))
+}
+
+fn field(ui: &mut egui::Ui, t: &Tokens, text: &mut String, hint: &str, width: f32, mono: bool) -> egui::Response {
+    let frame = egui::Frame::new().fill(t.surface).stroke(Stroke::new(1.0, t.line2)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 7));
+    let font = if mono { theme::mono(12.5) } else { theme::sans(13.5) };
+    ui.add(egui::TextEdit::singleline(text).hint_text(hint).font(font).frame(frame).desired_width(width))
+}
+
+fn row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+        add(ui);
+    });
+}
+
+impl Shell {
+    /// The folder field with Choose…, shared by home and the guide. Returns true on Enter.
+    fn folder_input(&mut self, ui: &mut egui::Ui, t: &Tokens) -> bool {
+        let mut enter = false;
+        row(ui, |ui| {
+            if HAS_PICKER && secondary(ui, t, "Choose folder\u{2026}").clicked()
+                && let Some(p) = pick_folder(&self.path)
+            {
+                self.path = p;
+                self.error = None;
+            }
+            let w = ui.available_width();
+            let hint = if cfg!(windows) { r"or type a path, like C:\code\my-app" } else { "or type a path, like ~/code/my-app" };
+            let r = field(ui, t, &mut self.path, hint, w, true);
+            if r.changed() {
+                self.error = None;
+            }
+            enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        });
+        ui.add_space(6.0);
+        if let Some(dir) = parse_dir(&self.path) {
+            let (color, text) = if is_room(&dir) {
+                (t.ink3, "Already a room: it opens as it is.")
+            } else if dir.is_dir() {
+                (t.ink3, "Trio adds a .trio folder here for the room's chat and settings.")
+            } else {
+                (t.ink3, "This folder does not exist yet; Trio will create it.")
+            };
+            note(ui, color, text);
+        }
+        enter
+    }
+
+    fn error_line(&self, ui: &mut egui::Ui, t: &Tokens) {
+        if let Some(e) = &self.error {
+            ui.add_space(6.0);
+            note(ui, t.accent, e);
+        }
+    }
+
+    fn room_list(&mut self, ui: &mut egui::Ui, t: &Tokens) -> Option<PathBuf> {
+        let mut picked = None;
+        for r in &self.rooms {
+            let name = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| display(r));
+            let text = RichText::new(format!("{name}\n{}", display(r))).size(12.5).color(t.ink);
+            let b = egui::Button::new(text).fill(t.surface).stroke(Stroke::new(1.0, t.line)).corner_radius(6.0).min_size(vec2(ui.available_width(), 40.0));
+            if ui.add(b).clicked() {
+                picked = Some(r.clone());
+            }
+            ui.add_space(6.0);
+        }
+        picked
+    }
+
+    fn home(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+        title(ui, t, "Trio");
+        body(ui, t, "A group chat for you and your coding agents, kept next to your code. Each project folder is a room.");
+        ui.add_space(12.0);
+        if !self.rooms.is_empty() {
+            heading(ui, t, "Your rooms");
+            if let Some(r) = self.room_list(ui, t) {
+                self.open(r);
+                return;
+            }
+            ui.add_space(14.0);
+        }
+        heading(ui, t, if self.rooms.is_empty() { "Open a project folder" } else { "Open another folder" });
+        body(ui, t, "Any folder works: it becomes a room the first time you open it.");
+        let enter = self.folder_input(ui, t);
+        ui.add_space(10.0);
+        let dir = parse_dir(&self.path);
+        if (primary(ui, t, "Open", dir.is_some()).clicked() || enter)
+            && let Some(dir) = dir
+        {
+            self.open(dir);
+            return;
+        }
+        self.error_line(ui, t);
+        ui.add_space(28.0);
+        row(ui, |ui| {
+            if quiet(ui, t, "Setup guide").clicked() {
+                self.step = Some(Step::Welcome);
+            }
+            ui.hyperlink_to(RichText::new("Documentation").size(12.5).color(t.ink3), REPO);
+        });
+    }
+
+    fn guide(&mut self, ui: &mut egui::Ui, t: &Tokens, step: Step) {
+        // Skip, top right, on every step.
+        let (n, of) = match step {
+            Step::Welcome => (0, 2),
+            Step::Folder => (1, 2),
+            Step::Agents => (2, 2),
+        };
+        let mut skip = false;
+        ui.horizontal(|ui| {
+            if n > 0 {
+                ui.label(RichText::new(format!("STEP {n} OF {of}")).font(theme::mono(11.0)).color(t.ink3));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                skip = quiet(ui, t, "Skip setup").on_hover_text("You can open this guide again from the home screen or the room menu").clicked();
+            });
+        });
+        ui.add_space(12.0);
+        if skip {
+            self.finish_guide();
+            // The agents step comes after a room exists: skipping it lands in that room.
+            if let Some(room) = self.room.clone() {
+                self.open(room);
+            }
+            return;
+        }
+        match step {
+            Step::Welcome => self.welcome(ui, t),
+            Step::Folder => self.folder(ui, t),
+            Step::Agents => self.agents(ui, t),
+        }
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+        title(ui, t, "Welcome to Trio");
+        body(ui, t, "Trio is a group chat for you and your coding agents (Claude Code, Codex, Antigravity or any CLI), kept as a plain file next to your code, with a map of the work in flight.");
+        body(ui, t, "Each project folder is a room. Agents join it from wherever you already run them, or Trio wakes them when you @mention them.");
+        ui.add_space(4.0);
+        body(ui, t, "Two short steps: pick a project folder, then connect the agents you use. Both can wait.");
+        ui.add_space(16.0);
+        row(ui, |ui| {
+            if primary(ui, t, "Get started", true).clicked() {
+                self.step = Some(Step::Folder);
+            }
+            if secondary(ui, t, "Skip for now").clicked() {
+                self.finish_guide();
+            }
+        });
+    }
+
+    fn folder(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+        if let Some(p) = &self.preparing
+            && let Some(res) = take(p)
+        {
+            self.preparing = None;
+            match res {
+                Ok(room) => {
+                    self.room = Some(room);
+                    self.step = Some(Step::Agents);
+                    return;
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
+        title(ui, t, "Pick a project folder");
+        body(ui, t, "It becomes a room. Trio keeps the chat in a .trio folder inside it and follows the folder's git repo, its GitHub pull requests and any *-posts.md files.");
+        ui.add_space(6.0);
+        let enter = self.folder_input(ui, t);
+        if !self.rooms.is_empty() {
+            ui.add_space(16.0);
+            heading(ui, t, "Or one of your rooms");
+            if let Some(r) = self.room_list(ui, t) {
+                self.path = display(&r);
+                self.error = None;
+            }
+        }
+        self.error_line(ui, t);
+        ui.add_space(18.0);
+        let busy = self.preparing.is_some();
+        let dir = parse_dir(&self.path);
+        row(ui, |ui| {
+            if secondary(ui, t, "Back").clicked() && !busy {
+                self.step = Some(Step::Welcome);
+            }
+            let label = if busy { "Preparing the room\u{2026}" } else { "Continue" };
+            if (primary(ui, t, label, dir.is_some() && !busy).clicked() || (enter && !busy))
+                && let Some(dir) = dir
+            {
+                let done = slot();
+                let d = done.clone();
+                net::background(move || prepare(dir), move |r| *d.lock().expect("slot") = Some(r));
+                self.preparing = Some(done);
+                self.error = None;
+            }
+        });
+        if busy {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+        }
+    }
+
+    fn agents(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+        let Some(room) = self.room.clone() else {
+            self.step = Some(Step::Folder);
+            return;
+        };
+        let a = &mut self.agent;
+        if a.harnesses.is_none() && a.loading.is_none() {
+            let done = slot();
+            let d = done.clone();
+            net::background(load_harnesses, move |h| *d.lock().expect("slot") = Some(h));
+            a.loading = Some(done);
+        }
+        if let Some(l) = &a.loading
+            && let Some(h) = take(l)
+        {
+            a.harnesses = Some(h);
+            a.loading = None;
+        }
+        if let Some((handle, s)) = &a.running
+            && let Some(res) = take(s)
+        {
+            let line = match res {
+                Ok(_) => (true, format!("Added @{handle}.")),
+                Err(e) => (false, format!("@{handle}: {e}")),
+            };
+            a.log.push(line);
+            a.running = None;
+        }
+        let harnesses = a.harnesses.clone().unwrap_or_else(fallback_harnesses);
+        let current = harnesses.iter().find(|h| h.name == a.harness).cloned().unwrap_or_else(|| harnesses[0].clone());
+
+        title(ui, t, "Add agents");
+        body(ui, t, "An agent is a handle you @mention, the CLI it runs on, and the roles it takes. When it is mentioned, Trio runs it on that CLI and posts its reply. Any CLI works: pick a preset, or give your own command.");
+        ui.add_space(10.0);
+
+        let running = a.running.is_some();
+        let label_w = 92.0;
+        let field_w = (ui.available_width() - label_w).max(160.0);
+        let line = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(label_w, 34.0), egui::Sense::hover());
+                ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, theme::sans(13.0), t.ink2);
+                add(ui);
+            });
+            ui.add_space(8.0);
+        };
+        // Text under the fields, wrapping within their column.
+        let indent = |ui: &mut egui::Ui, color: Color32, text: &str| {
+            let at = ui.cursor().min + vec2(label_w, 0.0);
+            let rect = Rect::from_min_size(at, vec2((ui.available_width() - label_w).max(120.0), f32::INFINITY));
+            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).wrap());
+            });
+            ui.add_space(4.0);
+        };
+        let mut harness = a.harness.clone();
+        line(ui, "Runs on", &mut |ui| {
+            egui::ComboBox::from_id_salt("harness").selected_text(RichText::new(&current.label).size(13.5)).width(field_w.min(260.0)).show_ui(ui, |ui| {
+                for h in &harnesses {
+                    let label = if h.wake { "Your own command".to_string() } else { h.label.clone() };
+                    ui.selectable_value(&mut harness, h.name.clone(), label);
+                }
+            });
+        });
+        if harness != a.harness {
+            let named_after_one = a.handle.is_empty() || harnesses.iter().any(|h| h.name == a.handle);
+            if named_after_one {
+                a.handle = if harnesses.iter().any(|h| h.name == harness && !h.wake) { harness.clone() } else { String::new() };
+            }
+            a.model.clear();
+            a.harness = harness;
+            return;
+        }
+        line(ui, "Handle", &mut |ui| {
+            let hint = if current.wake { "a name you will @mention, like local" } else { current.name.as_str() };
+            field(ui, t, &mut a.handle, hint, field_w.min(260.0), false);
+        });
+        if current.wake {
+            line(ui, "Command", &mut |ui| {
+                field(ui, t, &mut a.wake, "my-agent --print {prompt}", field_w, true);
+            });
+            indent(ui, t.ink3, "Run as an argument list, never a shell line. {prompt} is the turn's prompt (left out, it goes in on stdin), {session} the session below, {out} a reply file. The reply is stdout or {out}.");
+            ui.add_space(6.0);
+            line(ui, "Session", &mut |ui| {
+                field(ui, t, &mut a.session, "only if the command uses {session}", field_w.min(260.0), false);
+            });
+        } else {
+            line(ui, "Model", &mut |ui| {
+                let hint = current.model.clone().map(|m| format!("{m} (default)")).unwrap_or_else(|| "default".into());
+                field(ui, t, &mut a.model, &hint, field_w.min(260.0), false);
+            });
+        }
+        line(ui, "Roles", &mut |ui| {
+            field(ui, t, &mut a.roles, "build, review", field_w.min(260.0), false);
+        });
+        let form = Agent {
+            handle: if a.handle.trim().is_empty() && !current.wake { current.name.clone() } else { a.handle.trim().to_ascii_lowercase() },
+            harness: current.name.clone(),
+            model: a.model.trim().to_string(),
+            wake: a.wake.trim().to_string(),
+            session: a.session.trim().to_string(),
+            roles: a.roles.clone(),
+        };
+        let ready = !form.handle.is_empty() && (!current.wake || !form.wake.is_empty());
+        let args = bind_args(&room, &form);
+        let mut add = false;
+        ui.horizontal(|ui| {
+            ui.add_space(label_w);
+            ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
+            add = primary(ui, t, if running { "Adding\u{2026}" } else { "Add agent" }, ready && !running).clicked();
+            ui.hyperlink_to(RichText::new("About harnesses and roles").size(12.5).color(t.ink3), format!("{REPO}/blob/main/docs/agents.md"));
+        });
+        if add {
+            let done = slot();
+            let (d, argv) = (done.clone(), args.clone());
+            net::background(move || run_trio(&argv), move |r| *d.lock().expect("slot") = Some(r));
+            a.running = Some((form.handle.clone(), done));
+        }
+        ui.add_space(8.0);
+        if running {
+            indent(ui, t.ink3, "Starting the agent's session on its CLI; this can take a minute.");
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        for (ok, msg) in &a.log {
+            indent(ui, if *ok { t.ink2 } else { t.accent }, msg);
+        }
+        indent(ui, t.ink3, &format!("Same as: {}", shell_line(&args)));
+
+        // Sessions you already run, for the CLIs that have hooks.
+        let attach: Vec<&str> = harnesses.iter().filter(|h| h.attach).map(|h| h.label.as_str()).collect();
+        if !attach.is_empty() {
+            ui.add_space(18.0);
+            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, t.line));
+            ui.add_space(18.0);
+            heading(ui, t, &format!("Already working in {}?", attach.join(" or ")));
+            body(ui, t, "A session you already have can join the room instead: install Trio's hooks once, then type trio in that session. Its replies post to the room and room messages reach it.");
+            let ctx = ui.ctx().clone();
+            let (c1, c2, c3) = (self.copied(&ctx, "plugin"), self.copied(&ctx, "codex"), self.copied(&ctx, "status"));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(16.0, 6.0);
+                if harnesses.iter().any(|h| h.name == "claude" && h.attach) {
+                    if quiet(ui, t, if c1 { "Copied" } else { "Copy the Claude Code plugin commands" }).on_hover_text("/plugin marketplace add SanjithTammana/trio\n/plugin install trio@trio").clicked() {
+                        self.copy(&ctx, "plugin", "/plugin marketplace add SanjithTammana/trio\n/plugin install trio@trio".into());
+                    }
+                    if quiet(ui, t, if c3 { "Copied" } else { "Copy the Claude Code status line" })
+                        .on_hover_text("trio statusline: set it as Claude Code's statusLine command so Trio sees your usage limits")
+                        .clicked()
+                    {
+                        self.copy(&ctx, "status", "trio statusline".into());
+                    }
+                }
+                if harnesses.iter().any(|h| h.name == "codex" && h.attach)
+                    && quiet(ui, t, if c2 { "Copied" } else { "Copy the Codex hooks" }).on_hover_text("Merge into ~/.codex/hooks.json, then review under Settings > Hooks").clicked()
+                {
+                    self.copy(&ctx, "codex", codex_hooks(&absolute_trio()));
+                }
+            });
+        }
+        ui.add_space(26.0);
+        let running = self.agent.running.is_some();
+        row(ui, |ui| {
+            if secondary(ui, t, "Back").clicked() && !running {
+                self.step = Some(Step::Folder);
+            }
+            if primary(ui, t, "Open the room", true).clicked() {
+                self.finish_guide();
+                self.open(room.clone());
+            }
+        });
+    }
+}
+
+/// A harness preset as `trio harnesses` lists it.
+#[derive(Clone, Debug, serde::Deserialize)]
+struct Harness {
+    name: String,
+    label: String,
+    #[serde(default)]
+    attach: bool,
+    #[serde(default)]
+    model: Option<String>,
+    /// Takes its wake command from the form (the `command` harness).
+    #[serde(default)]
+    wake: bool,
+}
+
+fn load_harnesses() -> Vec<Harness> {
+    run_trio(&["harnesses".to_string()]).ok().and_then(|s| serde_json::from_str::<Vec<Harness>>(&s).ok()).filter(|h| !h.is_empty()).unwrap_or_else(fallback_harnesses)
+}
+
+/// For a `trio` too old to list its presets.
+fn fallback_harnesses() -> Vec<Harness> {
+    let h = |name: &str, label: &str, attach: bool, wake: bool| Harness { name: name.into(), label: label.into(), attach, model: None, wake };
+    vec![h("claude", "Claude Code", true, false), h("codex", "Codex", true, false), h("antigravity", "Antigravity", false, false), h("command", "Command", false, true)]
+}
+
+/// The `trio` path to put in hooks: absolute when it sits beside this app.
+fn absolute_trio() -> PathBuf {
+    let exe = net::trio_exe();
+    exe.canonicalize().map(|p| PathBuf::from(display(&p))).unwrap_or(exe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("trio-home-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn make_room(dir: &Path) {
+        std::fs::create_dir_all(dir.join(".trio")).unwrap();
+        std::fs::write(dir.join(".trio").join("room.toml"), "").unwrap();
+    }
+
+    #[test]
+    fn prefs_round_trip_and_a_missing_file_is_a_first_run() {
+        let home = temp("prefs");
+        assert_eq!(Prefs::load(&home), Prefs::default());
+        std::fs::write(home.join("app.json"), b"not json").unwrap();
+        assert!(!Prefs::load(&home).onboarded, "unreadable means first run");
+        let p = Prefs { onboarded: true, last_room: Some(home.join("r")) };
+        p.save(&home).unwrap();
+        assert_eq!(Prefs::load(&home), p);
+        assert!(!home.join("app.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn launch_order_room_arg_then_current_room_then_guide_then_last() {
+        let base = temp("launch");
+        let (room, plain) = (base.join("room"), base.join("plain"));
+        make_room(&room);
+        std::fs::create_dir_all(&plain).unwrap();
+        let fresh = Prefs::default();
+        let done = Prefs { onboarded: true, last_room: Some(room.clone()) };
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(decide(&s(&["x"]), Some(&plain), &fresh), Launch::Room(PathBuf::from("x")));
+        assert_eq!(decide(&s(&["--home"]), Some(&room), &fresh), Launch::Home);
+        assert_eq!(decide(&s(&["--welcome"]), None, &done), Launch::Guide);
+        assert_eq!(decide(&[], Some(&room), &fresh), Launch::Room(room.clone()), "a room as the current folder opens as before");
+        assert_eq!(decide(&[], Some(&plain), &fresh), Launch::Guide);
+        assert_eq!(decide(&[], Some(&plain), &done), Launch::Last(room.clone()));
+        let gone = Prefs { onboarded: true, last_room: Some(base.join("gone")) };
+        assert_eq!(decide(&[], None, &gone), Launch::Home);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn known_rooms_reads_both_lists_once_and_skips_non_rooms() {
+        let home = temp("rooms");
+        let (a, b, c) = (home.join("a"), home.join("b"), home.join("not-a-room"));
+        make_room(&a);
+        make_room(&b);
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(home.join("rooms.txt"), format!("# mine\n{}\n{}\n\n", display(&a), display(&c))).unwrap();
+        std::fs::write(home.join("autostart.txt"), format!("{} @8964\n{}\n", display(&b), display(&a))).unwrap();
+        assert_eq!(known_rooms(&home), vec![a, b]);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn codex_hooks_name_this_trio_for_both_events() {
+        let json = codex_hooks(Path::new(r"C:\Program Files\Trio\trio.exe"));
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let win = v["hooks"]["Stop"][0]["hooks"][0]["commandWindows"].as_str().unwrap();
+        assert_eq!(win, r#"cmd.exe /d /c call "C:\Program Files\Trio\trio.exe" hook codex stop"#);
+        assert_eq!(v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["timeout"], 15);
+        assert_eq!(v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], r"'C:\Program Files\Trio\trio.exe' hook codex prompt");
+        let unix = codex_hooks(Path::new("/usr/local/bin/trio"));
+        assert!(unix.contains(r#""command": "/usr/local/bin/trio hook codex stop""#), "{unix}");
+    }
+
+    #[test]
+    fn bind_args_cover_presets_and_any_cli() {
+        let agent = |handle: &str, harness: &str, model: &str, wake: &str, roles: &str| Agent {
+            handle: handle.into(),
+            harness: harness.into(),
+            model: model.into(),
+            wake: wake.into(),
+            session: String::new(),
+            roles: roles.into(),
+        };
+        let a = bind_args(Path::new("/r"), &agent(" Reviewer ", "codex", "", "", " Review, ,build "));
+        assert_eq!(a, ["bind", "/r", "reviewer", "--harness", "codex", "--roles", "review,build"]);
+        let a = bind_args(Path::new("/r"), &agent("oss", "antigravity", "gpt-oss-120b-medium", "", ""));
+        assert_eq!(a, ["bind", "/r", "oss", "--harness", "antigravity", "--model", "gpt-oss-120b-medium"]);
+        let a = bind_args(Path::new("/r"), &agent("local", "command", "", "ollama run llama4 {prompt}", "chores"));
+        assert_eq!(a, ["bind", "/r", "local", "--harness", "command", "--wake", "ollama run llama4 {prompt}", "--roles", "chores"]);
+        let line = shell_line(&bind_args(Path::new("/my room"), &agent("x", "claude", "", "", "")));
+        assert_eq!(line, r#"trio bind "/my room" x --harness claude"#);
+    }
+
+    #[test]
+    fn typed_folders_drop_quotes_and_expand_home() {
+        assert_eq!(parse_dir("  "), None);
+        assert_eq!(parse_dir(r#""C:\code\app""#), Some(PathBuf::from(r"C:\code\app")));
+        let home = PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap());
+        assert_eq!(parse_dir("~/code"), Some(home.join("code")));
+    }
+}

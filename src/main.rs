@@ -3,10 +3,12 @@
 //!   trio open <room-dir> [--port 8964] [--no-browser] [--web]   native window (trio-app), or the browser with --web
 //!   trio say  --room <room-dir> --as <who> "<summary, 140 chars max>" [--detail "<markdown>"]
 //!   trio init <room-dir>
-//!   trio bind <room-dir> <handle> [--harness claude|codex|antigravity] [--model m] [--roles build,review] [--account a]
+//!   trio bind <room-dir> <handle> [--harness claude|codex|antigravity|command] [--model m] [--roles build,review] [--account a]
+//!             [--wake "<cli> <args>" [--session id]]   (--wake: the `command` harness, any other CLI)
 //!                                          create the agent's Trio-owned session and enable it
 //!   trio hook <claude|codex> <prompt|stop|session-start>   attached mode (called by the plugins)
 //!   trio setup [--bin-dir <dir>] [--no-path]   install trio where the plugin hooks can run it
+//!   trio harnesses                         the harness presets, as JSON
 #![allow(dead_code)] // interface methods kept for implementors and future views
 
 mod agent;
@@ -42,6 +44,7 @@ fn main() {
         Some("bind") => cmd_bind(&args[1..]),
         Some("link") => cmd_link(&args[1..]),
         Some("setup") => setup::cmd_setup(&args[1..]),
+        Some("harnesses") => cmd_harnesses(),
         // Claude Code's status line: never fail it, whatever happens.
         Some("statusline") => {
             cmd_statusline(&args[1..]);
@@ -55,7 +58,7 @@ fn main() {
             }),
             _ => Err("usage: trio hook <claude|codex> <prompt|stop|session-start>".into()),
         },
-        _ => Err("usage: trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--roles r,..] [--account a] | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
+        _ => Err("usage: trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
     };
     if let Err(e) = code {
         eprintln!("trio: {e}");
@@ -233,7 +236,19 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
     {
         return Err(format!("unknown harness {h} (one of: {})", harness::names()));
     }
-    let bind = preset.bind.ok_or_else(|| format!("{agent} runs on `command`: set `wake = [..]` under [agents.{agent}] in room.toml yourself (see docs/agents.md)"))?;
+    // A preset builds its own wake; `command` (any other CLI) takes it from --wake.
+    let own_wake = flag(args, "--wake");
+    match (preset.bind, &own_wake) {
+        (None, None) => {
+            return Err(format!(
+                "{agent} runs on `command`: give the CLI to run with --wake \"<cli> <args>\" ({{prompt}}, {{session}} and {{out}} are filled in; see docs/agents.md)"
+            ));
+        }
+        (Some(_), Some(_)) => return Err(format!("--wake is for --harness command; {} builds its own", preset.name)),
+        _ => {}
+    }
+    // Checked before anything is written.
+    let own_wake = own_wake.map(|w| command_wake(&w, flag(args, "--session"))).transpose()?;
     let model = flag(args, "--model").or_else(|| existing.and_then(|a| a.model.clone()));
     let roles: Option<Vec<String>> = flag(args, "--roles").map(|r| r.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect());
     if let Some(r) = roles.as_ref().and_then(|r| r.iter().find(|r| **r == human || ["both", "all", "trio", "github"].contains(&r.as_str()))) {
@@ -263,10 +278,67 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
         human = room::human(&cfg),
         room = dir.display()
     );
-    let (session, wake) = bind(&harness::Bind { agent: &agent, model: model.as_deref(), cwd: &cwd, context: &context, intro: &intro })?;
+    let (session, wake) = match (preset.bind, own_wake) {
+        (Some(bind), _) => bind(&harness::Bind { agent: &agent, model: model.as_deref(), cwd: &cwd, context: &context, intro: &intro })?,
+        (None, Some(own)) => own,
+        (None, None) => unreachable!("refused above"),
+    };
     let extra = AgentExtra { harness: harness_name.as_deref(), model: model.as_deref(), roles: roles.as_deref(), account: account.as_deref() };
     set_agent(&cfg_path, &agent, &session, &cwd.display().to_string(), &wake, &extra)?;
-    println!("bound {agent} ({}{}) to session {session} (cwd {})", preset.label, model.map(|m| format!(", {m}")).unwrap_or_default(), cwd.display());
+    let to = if session.is_empty() { String::new() } else { format!(" to session {session}") };
+    println!("bound {agent} ({}{}){to} (cwd {})", preset.label, model.map(|m| format!(", {m}")).unwrap_or_default(), cwd.display());
+    Ok(())
+}
+
+/// A `command` agent's (session, wake argv) from `--wake "<cli> <args>"` and `--session`. The
+/// line is split on whitespace with "double" or 'single' quotes grouping, never run by a shell.
+fn command_wake(line: &str, session: Option<String>) -> Result<(String, Vec<String>), String> {
+    let wake = split_argv(line)?;
+    if wake.is_empty() {
+        return Err("--wake is empty: give the CLI to run and its arguments".into());
+    }
+    let session = session.unwrap_or_default();
+    if session.is_empty() && wake.iter().any(|a| a.contains("{session}")) {
+        return Err("this wake uses {session}: give the session id with --session <id>".into());
+    }
+    Ok((session, wake))
+}
+
+fn split_argv(line: &str) -> Result<Vec<String>, String> {
+    let (mut out, mut cur, mut quote, mut any) = (Vec::new(), String::new(), None::<char>, false);
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => cur.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                any = true;
+            }
+            None if c.is_whitespace() => {
+                if any || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            None => cur.push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err(format!("--wake {line:?}: a quote is not closed"));
+    }
+    if any || !cur.is_empty() {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
+/// `trio harnesses`: the presets as JSON, for the window's agent form.
+fn cmd_harnesses() -> Result<(), String> {
+    let list: Vec<serde_json::Value> = harness::PRESETS
+        .iter()
+        .map(|p| serde_json::json!({ "name": p.name, "label": p.label, "attach": p.attach, "model": p.model, "wake": p.bind.is_none() }))
+        .collect();
+    println!("{}", serde_json::Value::Array(list));
     Ok(())
 }
 
@@ -531,6 +603,17 @@ fn cmd_open(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_wake_is_split_like_argv_and_needs_its_session() {
+        let (s, w) = command_wake(r#"my-agent --resume {session} --note "two words" '' --out={out}"#, Some("s-9".into())).unwrap();
+        assert_eq!(s, "s-9");
+        assert_eq!(w, ["my-agent", "--resume", "{session}", "--note", "two words", "", "--out={out}"]);
+        assert_eq!(command_wake("ollama run llama4 {prompt}", None).unwrap(), (String::new(), vec!["ollama".into(), "run".into(), "llama4".into(), "{prompt}".into()]));
+        assert!(command_wake("x --resume {session}", None).unwrap_err().contains("--session"));
+        assert!(command_wake("   ", None).is_err());
+        assert!(command_wake("x \"open", None).unwrap_err().contains("quote"));
+    }
 
     #[test]
     fn a_new_room_imports_every_posts_file_and_watches_its_repo() {

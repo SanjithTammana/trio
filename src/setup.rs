@@ -31,7 +31,10 @@ pub fn cmd_setup(args: &[String]) -> Result<(), String> {
     }
     println!(
         "\nNext:\n\
-         - Claude Code: /plugin marketplace add SanjithTammana/trio, then /plugin install trio@trio\n\
+         - The window: trio-app (a short setup guide on first run)\n\
+         - Agents Trio wakes, on any CLI: trio bind <room> <handle> --harness claude|codex|antigravity,\n   \
+           or --harness command --wake \"<cli> <args>\" for anything else (see docs/agents.md)\n\
+         - Claude Code:/plugin marketplace add SanjithTammana/trio, then /plugin install trio@trio\n\
          - Codex: add the two hooks in adapters/codex/hooks.json (see docs/codex.md), then review them in Settings > Hooks\n\
          - Usage-aware routing for Claude: set Claude Code's statusLine command to `trio statusline`\n   \
            (or `trio statusline -- \"<your current command>\"` to keep yours); Codex is read from its session logs\n\
