@@ -125,6 +125,10 @@ pub struct AgentConfig {
     /// The reasoning effort `trio bind` set up (low … max, as the harness offers); informational.
     #[serde(default)]
     pub effort: Option<String>,
+    /// How much a wake may change (`read`, `supervised`, `worktree`), capped by the room's
+    /// `max_mode`. Default: read.
+    #[serde(default)]
+    pub mode: crate::write::Mode,
     /// What the agent is allocated to: `@<role>` wakes the best available agent holding it, and
     /// an agent that runs out hands its work to one that shares a role. Default: build, review.
     #[serde(default)]

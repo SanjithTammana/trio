@@ -35,8 +35,19 @@ impl RoomDir {
     pub fn ledger(&self) -> PathBuf {
         self.0.join("room.jsonl")
     }
-    /// `.trio/worktrees/<name>`: where Trio cuts agents' worktrees.
-    pub fn worktree(&self, name: &str) -> PathBuf {
-        self.0.join("worktrees").join(name)
-    }
+}
+
+/// A stable folder name for a room: its folder name and a hash of its full path.
+pub fn room_key(dir: &Path) -> String {
+    let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let name = canon.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "room".into());
+    // FNV-1a 64: stable across builds and platforms (std's hasher makes no such promise).
+    let h = canon.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("{name}-{:08x}", h >> 32)
+}
+
+/// Where Trio cuts an agent's worktree for a room: under Trio's home, outside the repository,
+/// so the main checkout never sees it as untracked files.
+pub fn worktree(room: &Path, name: &str) -> Option<PathBuf> {
+    Some(trio_home()?.join("worktrees").join(room_key(room)).join(name))
 }

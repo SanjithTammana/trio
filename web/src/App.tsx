@@ -8,7 +8,7 @@ import { Graph, type Pick } from './Graph';
 import { Markdown } from './Detail';
 import { State, Who } from './glyph';
 import { morph, unmorph } from './motion';
-import { STATE_LABEL, components, fetchDetail, fetchModels, fetchRooms, hhmm, openRoom, lanes, nameOf, setAgentModel, setPaused, timeLabel, usageSource, usageWhy, useSnapshot, type Catalogs, type Message, type RoomSummary, type Snapshot, type Usage } from './api';
+import { STATE_LABEL, components, decideGate, fetchDetail, fetchModels, fetchRooms, hhmm, openRoom, lanes, nameOf, setAgentModel, setPaused, timeLabel, usageSource, usageWhy, useSnapshot, type Catalogs, type Gate, type Message, type RoomSummary, type Snapshot, type Usage } from './api';
 
 type Panel = { kind: 'message'; m: Message; key: string } | (Pick & { key: string }) | null;
 type View = 'chat' | 'map';
@@ -125,6 +125,7 @@ function Island({ snap, open, onToggle }: { snap: Snapshot; open: boolean; onTog
         })}
         <span className="sep" />
         <span className={`hop ${snap.paused ? 'paused' : ''}`} title="Agent wakes used of the hop budget">{hop}</span>
+        {!!snap.gates?.length && <span className="hop gates" title="Changes waiting for your approval">{snap.gates.length} to approve</span>}
       </button>
     );
   }
@@ -142,6 +143,7 @@ function Island({ snap, open, onToggle }: { snap: Snapshot; open: boolean; onTog
           </div>
         );
       })}
+      {snap.gates?.map((g) => <GateRow key={g.name} g={g} snap={snap} />)}
       <div className="actions">
         <span className="mono">{snap.paused ? 'agents will not wake each other' : `wakes ${snap.hop} of ${snap.budget}`}</span>
         <span style={{ display: 'flex', gap: 6 }}>
@@ -174,7 +176,8 @@ function ModelRow({ handle, snap, cats }: { handle: string; snap: Snapshot; cats
       setBusy(false);
     }
   };
-  const label = `${a?.harness ?? ''}${a?.model ? ` · ${a.model}` : ''}${a?.effort ? ` · ${a.effort}` : ''}`;
+  const writes = a?.mode && a.mode !== 'read' ? ` · ${a.mode}` : '';
+  const label = `${a?.harness ?? ''}${a?.model ? ` · ${a.model}` : ''}${a?.effort ? ` · ${a.effort}` : ''}${writes}`;
   if (!cat || !a?.model) return <span className="model">{label}</span>;
   return (
     <span className="model">
@@ -189,8 +192,36 @@ function ModelRow({ handle, snap, cats }: { handle: string; snap: Snapshot; cats
           {efforts.map((x) => <option key={x} value={x}>{x}</option>)}
         </select>
       )}
+      {writes && <span>{writes.slice(3)}</span>}
       {error && <span className="err" role="alert">{error}</span>}
     </span>
+  );
+}
+
+/** A supervised agent's changes: Approve commits them on its branch, Reject leaves them for it
+ * to revise. Nothing is merged or pushed either way. */
+function GateRow({ g, snap }: { g: Gate; snap: Snapshot }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const decide = async (approve: boolean) => {
+    setBusy(true);
+    try {
+      setError(await decideGate(snap.token, g.name, approve));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="row gate">
+      <Who who={g.agent} me={snap.me} />
+      <span className="nm">{g.item}</span>
+      <span className="st">{nameOf(g.agent, snap.me)} changed {g.files} file{g.files === 1 ? '' : 's'} on {g.branch}: {g.summary}</span>
+      <span className="model">
+        <button disabled={busy} onClick={() => decide(true)}>Approve</button>
+        <button disabled={busy} onClick={() => decide(false)}>Reject</button>
+        {error && <span className="err" role="alert">{error}</span>}
+      </span>
+    </div>
   );
 }
 

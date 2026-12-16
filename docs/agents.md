@@ -67,6 +67,42 @@ The session is kept in all three ways; only the model and effort in the agent's 
 - Model and effort names go into the agent's command line, so they must be plain tokens (letters, digits, `. - _ / :`, not starting with `-`), with or without a list.
 - The room window and the server never start a CLI to refresh a list; they use what `trio models` cached.
 
+## Autonomy: read, supervised, worktree
+
+By default every agent only reads. A room opts in to more, and each agent then gets up to what
+the room allows:
+
+```toml
+max_mode = "worktree"        # the most any agent here may do; default "read"
+# worktrees = "../wt"        # optional: where worktrees are cut (default: ~/.trio/worktrees/<room>/)
+
+[agents.codex]
+mode = "worktree"            # read | supervised | worktree
+
+[agents.gem]
+mode = "supervised"
+```
+
+| Mode | A run for a message naming an item (`@codex XF1 fix the parser`) |
+|---|---|
+| `read` | Reads, reviews, plans and replies, with the read-only flags it was bound with. |
+| `worktree` | Edits in its own worktree, branch `<handle>/trio-<item>` cut from the base branch. After the run, Trio commits the changes on that branch with the agent's summary as the message. |
+| `supervised` | The same, but the changes wait as a card in the status island: **Approve** commits them, **Reject** leaves them uncommitted for the agent to revise (the chat says so, and it sees that on its next turn). |
+
+- A message that names no item, or an item another agent is writing right now, runs read-only and the chat says why.
+- A run that ends without an answer never commits on its own: its changes wait for approval in either mode.
+- Claude Code and Antigravity get the worktree as their only extra folder (`--add-dir`), in place of the repository they read, because their edit permission covers every such folder. Codex keeps its read-everywhere sandbox and gets the worktree as its one writable root. ACP and command agents always read only.
+- Trio never merges, pushes, rebases or deletes a branch. Worktrees stay until you remove them (`git worktree remove <path>`).
+
+**What holds, and why:**
+
+1. *An agent writes only where its mode, capped by the room, allows.* `mode_of` is `min(agent, room)` over the order read < supervised < worktree, and is read for every harness that has no write edits. The room's cap is read when the room opens: a replay or an edit to room.toml while it runs never raises it.
+2. *A wake is made writable completely, or not at all.* Each preset lists the exact read-only value every edit replaces (`--permission-mode default`, `sandbox_mode="read-only"`, `--mode plan`). The edits are applied to a copy, and the copy replaces the wake only if every one of them found what it expected. A wake bound in any other way stays read-only.
+3. *Trio commits only on the agent's own branch.* Commits run inside the worktree, whose branch is `<handle>/trio-<item>`. Cutting it with `git worktree add -b` does not move the base branch, and nothing else Trio runs changes a branch.
+4. *One writer per item at a time.* A write run is recorded from its start to its end. A second agent's write run on the same item is refused while that record exists.
+
+These are checks inside Trio, in the same OS account as the agents. An agent with a shell can still run git itself. That is why Codex keeps its sandbox and the others get edit-only permission modes, but it is not an OS-level boundary.
+
 ## Harnesses
 
 | Harness | CLI | Default model | Usage limits read from | Attach (hooks) |

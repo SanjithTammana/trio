@@ -52,7 +52,7 @@ export interface Touch { part: string; lines: number; files: number }
 /** One agent of the room: `glyph` is the shape it is drawn with, `order` its place in room.toml. */
 export interface AgentState {
   enabled: boolean; running: boolean; hue: string; attached?: string | null;
-  glyph?: string; harness?: string; harness_id?: string; model?: string | null; effort?: string | null; roles?: string[]; order?: number;
+  glyph?: string; harness?: string; harness_id?: string; model?: string | null; effort?: string | null; mode?: 'read' | 'supervised' | 'worktree'; roles?: string[]; order?: number;
 }
 
 /** One harness's models, as `trio models` cached them. */
@@ -67,10 +67,19 @@ export async function fetchModels(): Promise<Catalogs> {
 }
 
 /** Change an agent's model or effort from its next wake. Resolves to an error message, or ''. */
-export async function setAgentModel(token: string, handle: string, model?: string, effort?: string): Promise<string> {
-  const r = await fetch('/api/agent', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, handle, model, effort }) });
+/** POST a change with this page's token. Resolves to the server's error message, or ''. */
+async function post(path: string, body: object): Promise<string> {
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   return r.ok ? '' : (await r.text()) || `failed (${r.status})`;
 }
+
+export const setAgentModel = (token: string, handle: string, model?: string, effort?: string) => post('/api/agent', { token, handle, model, effort });
+
+/** A supervised agent's changes, waiting for you. */
+export interface Gate { name: string; agent: string; item: string; branch: string; files: number; summary: string }
+
+/** Approve (Trio commits on the agent's branch) or reject a gate. */
+export const decideGate = (token: string, name: string, approve: boolean) => post('/api/gate', { token, name, approve });
 
 /** What changed since the human was last here (server `seen.rs`). */
 export interface Catchup {
@@ -124,6 +133,7 @@ export interface Snapshot {
   room: string;
   rev: number;
   paused: boolean;
+  gates?: Gate[];
   hop: number;
   budget: number;
   me: string;
@@ -233,9 +243,7 @@ export async function markSeen(token: string, upto?: number) {
   await fetch('/api/seen', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, upto }) });
 }
 
-export async function setPaused(token: string, paused: boolean) {
-  await fetch('/api/pause', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, paused }) });
-}
+export const setPaused = (token: string, paused: boolean) => post('/api/pause', { token, paused });
 
 const NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex', trio: 'Trio', both: 'Both', all: 'All', github: 'GitHub' };
 

@@ -102,6 +102,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/pause", post(pause))
         .route("/api/models", get(models_list))
         .route("/api/agent", post(agent_model))
+        .route("/api/gate", post(gate))
         .route("/api/poke", post(poke))
         .route("/api/is", post(is_room))
         .route("/api/seen", post(seen))
@@ -151,6 +152,7 @@ fn snapshot(room: &Room, token: &str, room_id: &str) -> serde_json::Value {
         "room_id": room_id,
         "rev": room.rev,
         "paused": room.cfg.paused,
+        "gates": room.gates.iter().map(|(name, g)| serde_json::json!({ "name": name, "agent": g.agent, "item": g.item, "branch": g.wt.branch, "files": g.files, "summary": g.summary })).collect::<Vec<_>>(),
         "hop": room.hop(),
         "budget": room.cfg.hop_budget,
         "me": room.me(),
@@ -232,18 +234,47 @@ struct PauseReq {
     paused: bool,
 }
 
-async fn pause(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<PauseReq>) -> Response {
-    if r.token != app.token || !same_origin(&app, &headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let rev = {
+/// A change from the window: this page's token, from this page's origin.
+fn allowed(app: &App, headers: &HeaderMap, token: &str) -> bool {
+    token == app.token && same_origin(app, headers)
+}
+
+/// Change the room under its lock, then tell every page and the wake loop.
+fn change<T>(app: &App, f: impl FnOnce(&mut Room) -> T) -> T {
+    let (out, rev) = {
         let mut room = app.room.lock().expect("room lock");
-        room.set_paused(r.paused);
-        room.rev
+        let out = f(&mut room);
+        (out, room.rev)
     };
     let _ = app.tx.send(rev);
     app.wake.notify_one();
+    out
+}
+
+async fn pause(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<PauseReq>) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    change(&app, |room| room.set_paused(r.paused));
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(Deserialize)]
+struct GateReq {
+    token: String,
+    name: String,
+    approve: bool,
+}
+
+/// Approve (Trio commits it) or reject a supervised agent's changes.
+async fn gate(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<GateReq>) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match change(&app, |room| room.decide(&r.name, r.approve)) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::CONFLICT, e).into_response(),
+    }
 }
 
 /// The cached model lists, for the roster's model picker. Never starts a CLI to refresh them
@@ -267,7 +298,7 @@ struct AgentReq {
 /// Change an agent's model and effort from the window: the same change as `trio agent set`,
 /// checked against the cached list, kept in room.toml, and said in the chat.
 async fn agent_model(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<AgentReq>) -> Response {
-    if r.token != app.token || !same_origin(&app, &headers) {
+    if !allowed(&app, &headers, &r.token) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let root = app.room.lock().expect("room lock").root.clone();
@@ -279,13 +310,7 @@ async fn agent_model(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): J
         Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e).into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let (rev, taken) = {
-        let mut room = app.room.lock().expect("room lock");
-        let taken = room.agent_changed(&handle, &picked);
-        (room.rev, taken)
-    };
-    let _ = app.tx.send(rev);
-    app.wake.notify_one();
+    let taken = change(&app, |room| room.agent_changed(&handle, &picked));
     if taken { StatusCode::NO_CONTENT.into_response() } else { (StatusCode::CONFLICT, "saved, but the open room cannot take it: see the chat").into_response() }
 }
 

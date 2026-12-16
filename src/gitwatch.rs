@@ -249,12 +249,21 @@ fn is_ancestor(repo: &Path, sha: &str, base: &str) -> bool {
 }
 
 pub fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git").arg("-C").arg(repo).args(args).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    git_result(repo, args).ok()
+}
+
+/// As `git`, with git's own error text when it fails.
+pub fn git_result(repo: &Path, args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new("git").arg("-C").arg(repo).args(args).output().map_err(|e| format!("git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(crate::model::clip(&String::from_utf8_lossy(&out.stderr).split_whitespace().collect::<Vec<_>>().join(" "), 200))
+    }
 }
 
 /// The configured base branch, else `main`, else `master`, if it exists.
-fn base_branch(repo: &Path, configured: Option<&str>) -> Option<String> {
+pub fn base_branch(repo: &Path, configured: Option<&str>) -> Option<String> {
     let candidates: Vec<&str> = configured.map(|c| vec![c]).unwrap_or_else(|| vec!["main", "master"]);
     candidates.into_iter().find(|b| git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).is_some()).map(str::to_string)
 }

@@ -33,6 +33,7 @@ mod models;
 mod seen;
 mod switch;
 mod usage;
+mod write;
 mod work;
 
 use std::hash::{BuildHasher, RandomState};
@@ -412,13 +413,7 @@ struct AgentExtra<'a> {
 
 /// Session dir key for a room: its folder name plus a hash of its full canonical path, so two
 /// rooms with the same folder name never share sessions or reply files.
-fn room_key(dir: &std::path::Path) -> String {
-    let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    let name = canon.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "room".into());
-    // FNV-1a 64: stable across builds and platforms (std's hasher makes no such promise).
-    let h = canon.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    format!("{name}-{:08x}", h >> 32)
-}
+use paths::room_key;
 
 /// Set enabled/session/cwd/wake under `[agents.<agent>]` in room.toml, keeping every other key,
 /// table and comment. Writers hold an OS lock on `room.toml.lock` for the whole read-edit-rename,
