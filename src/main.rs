@@ -20,6 +20,7 @@ mod graph;
 mod harness;
 mod hook;
 mod oslock;
+mod paths;
 mod proctree;
 mod model;
 mod room;
@@ -271,8 +272,7 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
         return Err(format!("{r} cannot be a role: it is you or a word Trio uses"));
     }
     let account = flag(args, "--account");
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).ok_or("no home dir")?;
-    let cwd = home.join(".trio").join("sessions").join(room_key(&dir)).join(&agent);
+    let cwd = paths::trio_home_or_err()?.join("sessions").join(room_key(&dir)).join(&agent);
     std::fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
     // The repo the agent reads: `repo` (relative to the room), else the room folder. `repo = ""`
     // turns git off; the agent still reads the room folder.

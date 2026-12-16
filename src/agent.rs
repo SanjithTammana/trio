@@ -470,10 +470,6 @@ pub fn resolve_bin(bin: &str) -> Result<PathBuf, String> {
     codex_bin()
 }
 
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)
-}
-
 /// `name` in PATH's absolute entries, with Windows' executable extensions. Relative and empty
 /// entries (`.`) are skipped, so the result never depends on the current folder.
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -486,7 +482,7 @@ fn on_path(name: &str) -> Option<PathBuf> {
 
 /// %LOCALAPPDATA%, else <home>/AppData/Local.
 fn local_appdata() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| home_dir().map(|h| h.join("AppData").join("Local")))
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| crate::paths::home().map(|h| h.join("AppData").join("Local")))
 }
 
 fn newest(paths: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
@@ -505,7 +501,7 @@ fn newest_below(dir: &Path, depth: usize, leaf: &str) -> Option<PathBuf> {
 /// Claude Code where its installers put it: the native installer (~/.local/bin), WinGet, or the
 /// copy the Claude desktop app ships (Claude-Data/claude_*/claude-code/<version>/<build>).
 fn claude_install() -> Option<PathBuf> {
-    let home = home_dir()?;
+    let home = crate::paths::home()?;
     let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
     let local = home.join(".local").join("bin").join(exe);
     if local.is_file() {
@@ -529,12 +525,12 @@ fn claude_install() -> Option<PathBuf> {
 /// Antigravity's CLI where its installer puts it: %LOCALAPPDATA%\agy\bin on Windows,
 /// ~/.local/bin elsewhere.
 fn agy_install() -> Option<PathBuf> {
-    let p = if cfg!(windows) { local_appdata()?.join("agy").join("bin").join("agy.exe") } else { home_dir()?.join(".local").join("bin").join("agy") };
+    let p = if cfg!(windows) { local_appdata()?.join("agy").join("bin").join("agy.exe") } else { crate::paths::home()?.join(".local").join("bin").join("agy") };
     p.is_file().then_some(p)
 }
 
 fn codex_bin() -> Result<PathBuf, String> {
-    let home = home_dir().ok_or("no home dir")?;
+    let home = crate::paths::home().ok_or("no home dir")?;
     if let Ok(cfg) = std::fs::read_to_string(home.join(".codex").join("config.toml")) {
         for line in cfg.lines() {
             if let Some(rest) = line.trim().strip_prefix("CODEX_CLI_PATH") {

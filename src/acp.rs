@@ -530,7 +530,7 @@ fn list(values: &[(String, String)]) -> String {
 /// session is kept in `<TRIO_HOME or ~/.trio>/usage/acp-cost.json`, under an OS lock, replaced by
 /// rename. None when the ledger cannot be kept (the turn is then not charged twice later).
 fn ledger_turn_cost(session: &str, total: f64) -> Option<f64> {
-    let dir = std::env::var_os("TRIO_HOME").map(PathBuf::from).or_else(|| Some(crate::usage::home()?.join(".trio")))?.join("usage");
+    let dir = crate::paths::trio_home()?.join("usage");
     let path = dir.join("acp-cost.json");
     let _held = crate::oslock::hold(&dir.join("acp-cost.json.lock"), Duration::from_secs(10)).ok()?;
     let mut seen = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();

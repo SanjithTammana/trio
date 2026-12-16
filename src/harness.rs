@@ -71,7 +71,7 @@ fn usage_claude() -> Option<Reading> {
 }
 
 fn usage_codex() -> Option<Reading> {
-    let sessions = crate::usage::home()?.join(".codex").join("sessions");
+    let sessions = crate::paths::home()?.join(".codex").join("sessions");
     crate::usage::codex_latest_log(&sessions).and_then(|l| crate::usage::codex_reading(&l))
 }
 

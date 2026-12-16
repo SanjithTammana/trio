@@ -213,15 +213,10 @@ pub fn parse_agy_models(stdout: &str) -> Vec<Model> {
 
 // ---- fetching ----
 
-fn home() -> Result<PathBuf, String> {
-    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).ok_or_else(|| "no home dir".into())
-}
-
 /// At most 200 characters of a CLI's error text, on one line: enough to act on, without
 /// echoing whole account blocks.
 fn clip(s: &str) -> String {
-    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() > 200 { format!("{}…", one.chars().take(200).collect::<String>()) } else { one }
+    crate::model::clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), 201)
 }
 
 /// Run `argv` (argv[0] through `resolve_bin`) with `stdin`. Both pipes are read on their own
@@ -287,7 +282,7 @@ fn probe(argv: &[&str], stdin: &str) -> Result<String, String> {
 fn fetch(harness: &str) -> Result<Catalog, String> {
     let (source, models) = match harness {
         "codex" => {
-            let p = home()?.join(".codex").join("models_cache.json");
+            let p = crate::paths::home().ok_or("no home folder")?.join(".codex").join("models_cache.json");
             let text = std::fs::read_to_string(&p).map_err(|e| format!("~/.codex/models_cache.json: {e} (run Codex once to create it)"))?;
             ("~/.codex/models_cache.json".into(), parse_codex_cache(&text)?)
         }
@@ -306,7 +301,7 @@ fn fetch(harness: &str) -> Result<Catalog, String> {
 }
 
 fn cache_path() -> Result<PathBuf, String> {
-    Ok(home()?.join(".trio").join("models.json"))
+    Ok(crate::paths::trio_home_or_err()?.join("models.json"))
 }
 
 fn read_cache() -> BTreeMap<String, Catalog> {

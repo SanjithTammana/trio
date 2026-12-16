@@ -110,11 +110,7 @@ pub struct Store {
 
 impl Store {
     pub fn from_env() -> Result<Self, String> {
-        if let Some(h) = std::env::var_os("TRIO_HOME") {
-            return Ok(Self { home: PathBuf::from(h) });
-        }
-        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).ok_or("no home dir")?;
-        Ok(Self { home: PathBuf::from(home).join(".trio") })
+        Ok(Self { home: crate::paths::trio_home_or_err()? })
     }
 
     fn session_file(&self, surface: Surface, session: &str) -> PathBuf {

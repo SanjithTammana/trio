@@ -146,13 +146,9 @@ fn next_midnight(now: i64) -> Option<i64> {
 
 // ---- Claude: the status-line copy ---------------------------------------------------------
 
-pub fn home() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)
-}
-
 /// `~/.trio/usage/claude.json`, or under `TRIO_HOME` when set (as the hook store does).
 pub fn claude_file() -> Option<PathBuf> {
-    let trio = std::env::var_os("TRIO_HOME").map(PathBuf::from).or_else(|| Some(home()?.join(".trio")))?;
+    let trio = crate::paths::trio_home()?;
     Some(trio.join("usage").join("claude.json"))
 }
 
