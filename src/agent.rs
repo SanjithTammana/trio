@@ -122,6 +122,9 @@ pub struct AgentConfig {
     /// The model `trio bind` sets up; informational once bound (the wake argv carries it).
     #[serde(default)]
     pub model: Option<String>,
+    /// The reasoning effort `trio bind` set up (low … max, as the harness offers); informational.
+    #[serde(default)]
+    pub effort: Option<String>,
     /// What the agent is allocated to: `@<role>` wakes the best available agent holding it, and
     /// an agent that runs out hands its work to one that shares a role. Default: build, review.
     #[serde(default)]
@@ -437,16 +440,76 @@ impl Agent for CliAgent {
 }
 
 /// `@codex` resolves to CODEX_CLI_PATH from ~/.codex/config.toml, else (Windows) the newest
-/// installed codex.exe, else (macOS/Linux) `codex` on PATH. Anything else is used as given.
+/// installed codex.exe, else (macOS/Linux) `codex` on PATH. `@claude` and `@agy` (and plain
+/// `claude` / `agy` in wakes bound before they existed) resolve through PATH first, then where
+/// their installers put them. Anything else is used as given.
 pub fn resolve_bin(bin: &str) -> Result<PathBuf, String> {
     // `@trio`: this trio (acp-run and other bridges), wherever it is installed.
     if bin == "@trio" {
         return std::env::current_exe().map_err(|e| e.to_string());
     }
-    if bin != "@codex" {
-        return Ok(PathBuf::from(bin));
+    match bin {
+        "@claude" | "claude" => return Ok(on_path("claude").or_else(claude_install).unwrap_or_else(|| PathBuf::from("claude"))),
+        "@agy" | "agy" => return Ok(on_path("agy").or_else(agy_install).unwrap_or_else(|| PathBuf::from("agy"))),
+        "@codex" => {}
+        _ => return Ok(PathBuf::from(bin)),
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).ok_or("no home dir")?;
+    codex_bin()
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)
+}
+
+/// `name` on PATH, with Windows' executable extensions.
+fn on_path(name: &str) -> Option<PathBuf> {
+    let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .flat_map(|d| exts.iter().map(move |e| d.join(format!("{name}{e}"))))
+        .find(|p| p.is_file())
+}
+
+/// The newest file matching `<dir>/*/.../<leaf>` at `depth` levels below `dir`, by modified time.
+fn newest_below(dir: &Path, depth: usize, leaf: &str) -> Option<PathBuf> {
+    let mut level = vec![dir.to_path_buf()];
+    for _ in 0..depth {
+        level = level.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    }
+    level.into_iter().map(|d| d.join(leaf)).filter(|p| p.is_file()).max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+}
+
+/// Claude Code where its installers put it: the native installer (~/.local/bin), WinGet, or the
+/// copy the Claude desktop app ships (Claude-Data/claude_*/claude-code/<version>/<build>).
+fn claude_install() -> Option<PathBuf> {
+    let home = home_dir()?;
+    let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
+    let local = home.join(".local").join("bin").join(exe);
+    if local.is_file() {
+        return Some(local);
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let appdata = home.join("AppData").join("Local");
+    let winget = appdata.join("Microsoft").join("WinGet").join("Packages");
+    let from_winget = std::fs::read_dir(&winget).ok().into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("Anthropic.ClaudeCode_")))
+        .find_map(|p| Some(p.join(exe)).filter(|x| x.is_file()).or_else(|| newest_below(&p, 1, exe)));
+    from_winget.or_else(|| {
+        std::fs::read_dir(appdata.join("Claude-Data")).ok().into_iter().flatten().flatten().map(|e| e.path())
+            .filter_map(|p| newest_below(&p.join("claude-code"), 2, exe))
+            .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+    })
+}
+
+/// Antigravity's CLI where its installer puts it (%LOCALAPPDATA%\agy\bin).
+fn agy_install() -> Option<PathBuf> {
+    let p = home_dir()?.join("AppData").join("Local").join("agy").join("bin").join("agy.exe");
+    p.is_file().then_some(p)
+}
+
+fn codex_bin() -> Result<PathBuf, String> {
+    let home = home_dir().ok_or("no home dir")?;
     if let Ok(cfg) = std::fs::read_to_string(home.join(".codex").join("config.toml")) {
         for line in cfg.lines() {
             if let Some(rest) = line.trim().strip_prefix("CODEX_CLI_PATH") {

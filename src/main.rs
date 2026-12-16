@@ -27,6 +27,7 @@ mod roomid;
 mod server;
 mod setup;
 mod source;
+mod models;
 mod seen;
 mod usage;
 mod work;
@@ -46,6 +47,7 @@ fn main() {
         Some("link") => cmd_link(&args[1..]),
         Some("setup") => setup::cmd_setup(&args[1..]),
         Some("harnesses") => cmd_harnesses(),
+        Some("models") => models::cmd(&args[1..]),
         Some("acp-run") => acp::cmd_run(&args[1..]),
         // Claude Code's status line: never fail it, whatever happens.
         Some("statusline") => {
@@ -60,7 +62,7 @@ fn main() {
             }),
             _ => Err("usage: trio hook <claude|codex> <prompt|stop|session-start>".into()),
         },
-        _ => Err("usage: trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
+        _ => Err("usage: trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
     };
     if let Err(e) = code {
         eprintln!("trio: {e}");
@@ -258,6 +260,8 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
         (_, None) => None,
     };
     let model = flag(args, "--model").or_else(|| existing.and_then(|a| a.model.clone()));
+    let effort = flag(args, "--effort").or_else(|| existing.and_then(|a| a.effort.clone()));
+    let (model, effort) = checked_model(preset, model, effort)?;
     let roles: Option<Vec<String>> = flag(args, "--roles").map(|r| r.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect());
     if let Some(r) = roles.as_ref().and_then(|r| r.iter().find(|r| **r == human || ["both", "all", "trio", "github"].contains(&r.as_str()))) {
         return Err(format!("{r} cannot be a role: it is you or a word Trio uses"));
@@ -287,15 +291,36 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
         room = dir.display()
     );
     let (session, wake) = match (preset.bind, own_wake) {
-        (Some(bind), _) => bind(&harness::Bind { agent: &agent, model: model.as_deref(), cwd: &cwd, context: &context, intro: &intro, launch: launch.as_ref() })?,
+        (Some(bind), _) => bind(&harness::Bind { agent: &agent, model: model.as_deref(), effort: effort.as_deref(), cwd: &cwd, context: &context, intro: &intro, launch: launch.as_ref() })?,
         (None, Some(own)) => own,
         (None, None) => unreachable!("refused above"),
     };
-    let extra = AgentExtra { harness: harness_name.as_deref(), model: model.as_deref(), roles: roles.as_deref(), account: account.as_deref() };
+    let extra = AgentExtra { harness: harness_name.as_deref(), model: model.as_deref(), effort: effort.as_deref(), roles: roles.as_deref(), account: account.as_deref() };
     set_agent(&cfg_path, &agent, &session, &cwd.display().to_string(), &wake, &extra)?;
     let to = if session.is_empty() { String::new() } else { format!(" to session {session}") };
-    println!("bound {agent} ({}{}){to} (cwd {})", preset.label, model.map(|m| format!(", {m}")).unwrap_or_default(), cwd.display());
+    println!("bound {agent} ({}{}){to} (cwd {})", preset.label, model.as_ref().map(|m| format!(", {m}{}", effort.as_ref().map(|e| format!(" ({e})")).unwrap_or_default())).unwrap_or_default(), cwd.display());
     Ok(())
+}
+
+/// The model and effort to bind, checked against the harness's own catalog (`trio models`).
+/// Without --model the preset's default is checked the same way. When the catalog cannot be
+/// read the names go through unchecked, with a warning: the CLI itself still refuses bad ones.
+fn checked_model(preset: &harness::Preset, model: Option<String>, effort: Option<String>) -> Result<(Option<String>, Option<String>), String> {
+    if !models::HARNESSES.contains(&preset.name) {
+        return Ok((model, effort));
+    }
+    let Some(wanted) = model.clone().or_else(|| preset.model.map(str::to_string)) else { return Ok((model, effort)) };
+    match models::load(preset.name, false) {
+        Ok(cat) => {
+            let (m, e) = models::pick(&cat, &wanted, effort.as_deref())?;
+            // Antigravity's effort lives in the id; keep the effort for the record either way.
+            Ok((Some(m), e.or(effort)))
+        }
+        Err(err) => {
+            eprintln!("trio: {err}; {wanted} is not checked against {}'s model list", preset.label);
+            Ok((model, effort))
+        }
+    }
 }
 
 /// A `command` agent's (session, wake argv) from `--wake "<cli> <args>"` and `--session`. The
@@ -351,12 +376,13 @@ fn cmd_harnesses() -> Result<(), String> {
 }
 
 #[cfg(test)]
-const NONE: AgentExtra<'static> = AgentExtra { harness: None, model: None, roles: None, account: None };
+const NONE: AgentExtra<'static> = AgentExtra { harness: None, model: None, effort: None, roles: None, account: None };
 
 /// Settings `trio bind` writes besides the session, when given.
 struct AgentExtra<'a> {
     harness: Option<&'a str>,
     model: Option<&'a str>,
+    effort: Option<&'a str>,
     roles: Option<&'a [String]>,
     account: Option<&'a str>,
 }
@@ -467,7 +493,7 @@ fn with_agent(text: &str, agent: &str, session: &str, cwd: &str, wake: &[String]
     t["session"] = value(session);
     t["cwd"] = value(cwd);
     t["wake"] = value(wake.iter().map(String::as_str).collect::<Array>());
-    for (k, v) in [("harness", extra.harness), ("model", extra.model), ("account", extra.account)] {
+    for (k, v) in [("harness", extra.harness), ("model", extra.model), ("effort", extra.effort), ("account", extra.account)] {
         if let Some(v) = v {
             t[k] = value(v);
         }

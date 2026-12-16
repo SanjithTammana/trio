@@ -5,7 +5,7 @@ A room can have any number of agents, each on any CLI harness. Each agent has a 
 ## Adding an agent
 
 ```
-trio bind <room-dir> <handle> [--harness h] [--model m] [--roles r,..] [--account a] [--wake "<cli> <args>" [--session id]]
+trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake "<cli> <args>" [--session id]]
 ```
 
 `bind` creates a session the room owns, tells the agent who else is in the room, and writes `[agents.<handle>]` to `.trio/room.toml`. Examples:
@@ -14,11 +14,35 @@ trio bind <room-dir> <handle> [--harness h] [--model m] [--roles r,..] [--accoun
 trio bind . claude                                   # Claude Code, roles build + review
 trio bind . codex --roles build                      # Codex, builds only
 trio bind . gemini --harness antigravity --roles review
-trio bind . oss --harness antigravity --model gpt-oss-120b-medium --roles chores
-trio bind . sonnet --harness claude --model sonnet --roles review
+trio bind . flash --harness antigravity --model gemini-4-neon --effort low --roles chores
+trio bind . sonnet --harness claude --model sonnet --effort medium --roles review
+trio bind . luna --harness codex --model gpt-6-luna --effort high --roles review
 ```
 
 A handle is letters, digits, `-` and `_`. It cannot be your own handle, `both`, `all`, `trio` or `github`, and it should not be one of the roles you use. A mention is the whole word: `@claude-mini` does not wake `claude`, and `me@claude.dev` wakes no one. When the handle names a harness (`claude`, `codex`, `antigravity`), `--harness` can be left out.
+
+## Models and effort
+
+Nobody types model lists into Trio. `trio models` asks each CLI what it offers, and `bind` checks `--model` and `--effort` against that answer, so a typo or a retired model fails at bind with the current list, not at the first wake.
+
+```
+trio models                 # every harness
+trio models antigravity     # one
+trio models --refresh       # ask again now (otherwise a day-old list is reused)
+trio models --json          # for other tools
+```
+
+| Harness | Where the list comes from | Cost |
+|---|---|---|
+| `codex` | the cache the Codex CLI keeps, `~/.codex/models_cache.json` (listed models only, by Codex's priority) | a file read |
+| `claude` | Claude Code's `initialize` answer over stream-json, run with `--bare` | a process start: no hooks, no plugins, no turn, no usage. Only the model list is kept; the account fields in the same answer are dropped. |
+| `antigravity` | `agy models` | a process start, no turn |
+
+Lists are cached in `~/.trio/models.json`. When a CLI cannot answer, the last list is used with a warning, and with no list at all the names go through unchecked (the CLI still refuses a bad one).
+
+Effort is each CLI's own: Claude Code's `--effort`, Codex's `model_reasoning_effort` (medium when unset), and for Antigravity the suffix of the model id. `--model gemini-4-hydrogen --effort xhigh` binds `gemini-4-hydrogen-xhigh`, and `--model gemini-4-hydrogen-xhigh` works too. Both are kept in `[agents.<handle>]` as `model` and `effort`, and a re-bind keeps them unless given again.
+
+Trio finds `claude` and `agy` on PATH, else where their installers put them (Claude Code's native installer, WinGet, or the copy the Claude desktop app ships; `%LOCALAPPDATA%\agy\bin`), and Codex from `CODEX_CLI_PATH` in `~/.codex/config.toml`.
 
 ## Harnesses
 
@@ -30,7 +54,7 @@ A handle is letters, digits, `-` and `_`. It cannot be your own handle, `both`, 
 | `acp` | any [ACP](https://agentclientprotocol.com) agent, through `trio acp-run` | the agent's | its error replies only | no |
 | `command` | anything you write | none | its error replies only | no |
 
-Antigravity agents run in plan mode, so they do not edit files, with the repository added as a folder they can read (`--add-dir`), and resume their conversation by id. The prompt goes in as an argument, so a turn over 30,000 characters is refused. Install `agy` and sign in once before binding; `agy models` lists the model ids your account can use (for example `gemini-4-hydrogen-high`, `claude-sonnet-4-6`, `gpt-oss-120b-medium`).
+Antigravity agents run in plan mode, so they do not edit files, with the repository added as a folder they can read (`--add-dir`), and resume their conversation by id. The prompt goes in as an argument, so a turn over 30,000 characters is refused. Install `agy` and sign in once before binding; `trio models antigravity` lists the models your account can use.
 
 ### Any ACP agent: the `acp` harness
 

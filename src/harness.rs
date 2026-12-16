@@ -13,6 +13,8 @@ use std::path::Path;
 pub struct Bind<'a> {
     pub agent: &'a str,
     pub model: Option<&'a str>,
+    /// The reasoning effort, already checked against the harness's catalog when it had one.
+    pub effort: Option<&'a str>,
     /// The agent's own working folder (session files, reply files).
     pub cwd: &'a Path,
     /// The repository or room folder the agent reads.
@@ -76,7 +78,10 @@ fn usage_codex() -> Option<Reading> {
 fn bind_claude(b: &Bind) -> Result<(String, Vec<String>), String> {
     let id = crate::uuid_v4();
     let model = b.model.or(get("claude").and_then(|p| p.model)).unwrap_or("opus");
-    let base = ["claude", "-p", "--model", model, "--permission-mode", "default", "--add-dir", b.context];
+    let mut base: Vec<&str> = vec!["@claude", "-p", "--model", model, "--permission-mode", "default", "--add-dir", b.context];
+    if let Some(e) = b.effort {
+        base.extend(["--effort", e]);
+    }
     let mut first: Vec<String> = base.iter().map(|s| s.to_string()).collect();
     first.extend(["--session-id".into(), id.clone()]);
     run(&first, b.cwd, Some(b.intro))?;
@@ -88,7 +93,8 @@ fn bind_claude(b: &Bind) -> Result<(String, Vec<String>), String> {
 
 fn bind_codex(b: &Bind) -> Result<(String, Vec<String>), String> {
     let model = b.model.or(get("codex").and_then(|p| p.model)).unwrap_or("gpt-6.2-sol");
-    let model = ["-m", model, "-c", "model_reasoning_effort=\"medium\""];
+    let effort = format!("model_reasoning_effort=\"{}\"", b.effort.unwrap_or("medium"));
+    let model = ["-m", model, "-c", effort.as_str()];
     let mut first: Vec<String> = vec!["@codex".into(), "exec".into(), "--json".into()];
     first.extend(model.iter().map(|s| s.to_string()));
     first.extend(["-s", "read-only", "--skip-git-repo-check", "-"].iter().map(|s| s.to_string()));
@@ -111,7 +117,7 @@ fn bind_codex(b: &Bind) -> Result<(String, Vec<String>), String> {
 fn bind_antigravity(b: &Bind) -> Result<(String, Vec<String>), String> {
     let model = b.model.or(get("antigravity").and_then(|p| p.model)).unwrap_or("gemini-4-hydrogen-high");
     let argv = |prompt: &str| -> Vec<String> {
-        ["agy", &format!("-p={prompt}"), "--output-format", "json", "--mode", "plan", "--model", model, "--add-dir", b.context].iter().map(|s| s.to_string()).collect()
+        ["@agy", &format!("-p={prompt}"), "--output-format", "json", "--mode", "plan", "--model", model, "--add-dir", b.context].iter().map(|s| s.to_string()).collect()
     };
     let out = run(&argv(b.intro), b.cwd, None)?;
     let id = serde_json::from_str::<serde_json::Value>(out.trim())
