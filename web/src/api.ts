@@ -76,10 +76,10 @@ async function post(path: string, body: object): Promise<string> {
 export const setAgentModel = (token: string, handle: string, model?: string, effort?: string) => post('/api/agent', { token, handle, model, effort });
 
 /** A supervised agent's changes, waiting for you. */
-export interface Gate { name: string; agent: string; item: string; branch: string; files: number; summary: string }
+export interface Gate { name: string; agent: string; item: string; branch: string; tree: string; files: number; summary: string }
 
-/** Approve (Trio commits on the agent's branch) or reject a gate. */
-export const decideGate = (token: string, name: string, approve: boolean) => post('/api/gate', { token, name, approve });
+/** Approve (Trio commits on the agent's branch) or reject the change this page shows. */
+export const decideGate = (token: string, g: Gate, approve: boolean) => post('/api/gate', { token, name: g.name, tree: g.tree, approve });
 
 /** What changed since the human was last here (server `seen.rs`). */
 export interface Catchup {

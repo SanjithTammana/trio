@@ -38,20 +38,34 @@ impl Mode {
 /// An agent's worktree for one item: branch `<handle>/trio-<item>`, cut from the room's base.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {
+    pub repo: PathBuf,
     pub path: PathBuf,
     pub branch: String,
 }
 
-/// A handle or item id as part of a branch and folder name: lowercase (Windows and macOS fold
-/// case, so `XF1` and `xf1` must not be two folders), a leading `#` dropped, anything other
-/// than letters, digits, `.` and `_` made `-`.
+/// A handle or item id as part of a branch and folder name, one-to-one except for case (Windows
+/// and macOS fold it, so `XF1` and `xf1` are one item here): letters lowercased, digits and
+/// `. - _` kept, a space `+`, `#` `@`, anything else `=<hex>=`.
 fn slug(s: &str) -> Result<String, String> {
-    let out: String = s.trim_start_matches('#').chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_') { c.to_ascii_lowercase() } else { '-' }).collect();
-    let out = out.trim_matches(['-', '.']).to_string();
-    if out.is_empty() || out.len() > 80 || out.contains("..") {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            'a'..='z' | '0'..='9' | '.' | '-' | '_' => out.push(c),
+            'A'..='Z' => out.push(c.to_ascii_lowercase()),
+            ' ' => out.push('+'),
+            '#' => out.push('@'),
+            c => out.push_str(&format!("={:x}=", c as u32)),
+        }
+    }
+    if out.is_empty() || out.len() > 80 || out.starts_with(['-', '.']) || out.ends_with('.') || out.contains("..") || out.ends_with(".lock") {
         return Err(format!("{s}: not usable in a branch name"));
     }
     Ok(out)
+}
+
+/// Two item ids that make the same branch.
+pub fn same_item(a: &str, b: &str) -> bool {
+    slug(a).is_ok_and(|x| slug(b).is_ok_and(|y| x == y))
 }
 
 /// A run with write access: what it works on, where, and how its changes are kept.
@@ -62,46 +76,54 @@ pub struct WriteRun {
     pub mode: Mode,
 }
 
-/// Changes an agent made, frozen as a git tree when the run ended, waiting for your decision.
-/// The branch is never stored: it is `Worktree::branch_for(agent, item)` again at commit time,
-/// so an edited gates file cannot point a commit at another branch.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Changes an agent made, frozen as a git tree on top of `parent` when the run ended, waiting
+/// for your decision. The branch is not stored: it is `Worktree::branch_for(agent, item)` again
+/// at commit time, and it must still be Trio's (`owner`) and still at `parent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gate {
     pub agent: String,
     pub item: String,
+    pub repo: PathBuf,
+    pub parent: String,
     pub tree: String,
     pub files: usize,
     pub summary: String,
 }
 
 impl Gate {
+    /// One gate per agent and item, named like its worktree.
     pub fn name(&self) -> String {
-        format!("{}-{}", self.agent, self.item)
+        Worktree::name(&self.agent, &self.item).unwrap_or_default()
     }
 
     pub fn branch(&self) -> Result<String, String> {
         Worktree::branch_for(&self.agent, &self.item)
     }
 
-    /// Commit the frozen tree on the agent's branch in `repo`: the short sha.
-    pub fn commit(&self, repo: &Path) -> Result<String, String> {
-        commit_tree(repo, &self.branch()?, &self.tree, &format!("{} {}", self.item, self.summary))
+    /// Commit the frozen tree as the next commit of the agent's branch: the short sha.
+    /// Plumbing only (no checkout, no hooks), and the branch moves only from `parent`.
+    pub fn commit(&self, owner: &str) -> Result<String, String> {
+        let branch = self.branch()?;
+        owned(&self.repo, &branch, owner)?;
+        let sha = git_result(&self.repo, &["commit-tree", &self.tree, "-p", &self.parent, "-m", &format!("{} {}", self.item, self.summary)])?;
+        git_result(&self.repo, &["update-ref", "--no-deref", &format!("refs/heads/{branch}"), &sha, &self.parent])
+            .map_err(|_| format!("{branch} moved since this change was made: reject it and ask again"))?;
+        Ok(sha.chars().take(7).collect())
     }
 }
 
-/// Commit `tree` as the next commit of `branch`, moving the branch only if it is still where
-/// it was read (compare-and-swap). Plumbing only: no checkout, no hooks, no other ref touched.
-fn commit_tree(repo: &Path, branch: &str, tree: &str, message: &str) -> Result<String, String> {
-    let r = format!("refs/heads/{branch}");
-    let parent = git_result(repo, &["rev-parse", "--verify", &r])?;
-    let sha = git_result(repo, &["commit-tree", tree, "-p", &parent, "-m", message])?;
-    git_result(repo, &["update-ref", &r, &sha, &parent])?;
-    Ok(sha.chars().take(7).collect())
+/// The mark Trio leaves on a branch it cut: `branch.<name>.trio = <room key>` in the repo's
+/// config, which git removes with the branch.
+fn marker(branch: &str) -> String {
+    format!("branch.{branch}.trio")
 }
 
-/// Two item ids that make the same branch.
-pub fn same_item(a: &str, b: &str) -> bool {
-    slug(a).is_ok_and(|x| slug(b).is_ok_and(|y| x == y))
+/// `branch` carries this room's mark.
+fn owned(repo: &Path, branch: &str, owner: &str) -> Result<(), String> {
+    match git_result(repo, &["config", "--get", &marker(branch)]) {
+        Ok(o) if o == owner => Ok(()),
+        _ => Err(format!("{branch} was not cut by Trio for this room, and Trio only works on branches it cuts: rename or delete it")),
+    }
 }
 
 impl Worktree {
@@ -114,54 +136,70 @@ impl Worktree {
     }
 
     /// The room's worktree for `handle` on `item`: under `dir` when the room sets one, else
-    /// under Trio's home (`paths::worktree`).
+    /// under Trio's home (`paths::worktree`). Owned by the room's key.
     pub fn for_room(repo: &Path, room: &Path, dir: Option<&Path>, handle: &str, item: &str, base: &str) -> Result<Self, String> {
         let name = Self::name(handle, item)?;
         let path = match dir {
             Some(d) => room.join(d).join(&name),
             None => crate::paths::worktree(room, &name).ok_or("no home folder for worktrees")?,
         };
-        Self::ensure(repo, path, handle, item, base)
+        Self::ensure(repo, path, handle, item, base, &crate::paths::room_key(room))
     }
 
-    /// The worktree at `path`: cut now on a new branch, or the one Trio cut there before. A
-    /// branch of that name Trio did not cut, or a folder that is some other checkout, is refused.
-    pub fn ensure(repo: &Path, path: PathBuf, handle: &str, item: &str, base: &str) -> Result<Self, String> {
+    /// The worktree at `path`: cut now on a new branch marked as `owner`'s, or the one cut
+    /// there before. A branch without that mark, or a folder that is some other checkout, is
+    /// refused.
+    pub fn ensure(repo: &Path, path: PathBuf, handle: &str, item: &str, base: &str, owner: &str) -> Result<Self, String> {
         // Git and the agents' CLIs take the plain form, not Windows' `\\?\` one.
         let path = PathBuf::from(crate::roomid::display(&path));
+        let repo = PathBuf::from(crate::roomid::display(repo));
         // A wake fills {…} in its arguments, and Codex reads the path inside a TOML '…' string.
         let shown = path.display().to_string();
         if shown.contains(['{', '}', '\'']) {
             return Err(format!("{shown}: a worktree path cannot hold {{, }} or '"));
         }
-        let wt = Self { path, branch: Self::branch_for(handle, item)? };
+        let wt = Self { repo, path, branch: Self::branch_for(handle, item)? };
+        let exists = git_result(&wt.repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", wt.branch)]).is_ok();
+        if exists {
+            owned(&wt.repo, &wt.branch, owner)?;
+        }
         if wt.path.join(".git").exists() {
-            let head = git_result(&wt.path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
-            let same_repo = |p: &Path| git_result(p, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().and_then(|d| std::fs::canonicalize(d).ok());
-            if head != wt.branch || same_repo(&wt.path).is_none() || same_repo(&wt.path) != same_repo(repo) {
-                return Err(format!("{shown} is not Trio's worktree of {} on {}", wt.branch, repo.display()));
+            let common = |p: &Path| git_result(p, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().and_then(|d| std::fs::canonicalize(d).ok());
+            if !exists || wt.head().as_deref() != Ok(wt.branch.as_str()) || common(&wt.path).is_none() || common(&wt.path) != common(&wt.repo) {
+                return Err(format!("{shown} is not Trio's worktree of {}", wt.branch));
             }
             return Ok(wt);
-        }
-        if git_result(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", wt.branch)]).is_ok() {
-            return Err(format!("branch {} exists, and Trio only works on branches it cuts: rename or delete it", wt.branch));
         }
         if let Some(parent) = wt.path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        git_result(repo, &["worktree", "add", "-b", &wt.branch, &wt.path.to_string_lossy(), base])?;
+        let p = wt.path.to_string_lossy();
+        if exists {
+            git_result(&wt.repo, &["worktree", "add", &p, &wt.branch])?;
+        } else {
+            git_result(&wt.repo, &["worktree", "add", "-b", &wt.branch, &p, base])?;
+            git_result(&wt.repo, &["config", &marker(&wt.branch), owner])?;
+        }
         Ok(wt)
     }
 
-    /// Freeze everything in the worktree as a tree: (tree, files changed), or None when nothing
-    /// changed since its branch's last commit.
-    pub fn snapshot(&self) -> Result<Option<(String, usize)>, String> {
+    fn head(&self) -> Result<String, String> {
+        git_result(&self.path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+    }
+
+    /// Freeze everything in the worktree, staged, as a tree on its branch's tip:
+    /// (tree, parent, files changed), or None when nothing changed.
+    pub fn snapshot(&self) -> Result<Option<(String, String, usize)>, String> {
+        if self.head()? != self.branch {
+            return Err(format!("the worktree is no longer on {}", self.branch));
+        }
         git_result(&self.path, &["add", "-A"])?;
         let files = git_result(&self.path, &["diff", "--cached", "--name-only"])?.lines().count();
         if files == 0 {
             return Ok(None);
         }
-        Ok(Some((git_result(&self.path, &["write-tree"])?, files)))
+        let parent = git_result(&self.path, &["rev-parse", "HEAD"])?;
+        Ok(Some((git_result(&self.path, &["write-tree"])?, parent, files)))
     }
 }
 
@@ -177,12 +215,18 @@ mod tests {
     }
 
     #[test]
-    fn names_fold_case_and_odd_characters() {
+    fn names_are_one_to_one_but_for_case() {
         assert_eq!(Worktree::name("Codex", "XF1").unwrap(), "codex-xf1");
-        assert_eq!(Worktree::branch_for("codex", "#cleanup").unwrap(), "codex/trio-cleanup");
-        assert_eq!(Worktree::name("codex", "item 16").unwrap(), "codex-item-16");
-        assert_eq!(Worktree::name("codex", "web:XF1").unwrap(), "codex-web-xf1");
-        for (h, i) in [("codex", "../"), ("", "XF1"), ("codex", "--"), ("codex", "a..b")] {
+        assert_eq!(Worktree::branch_for("codex", "#cleanup").unwrap(), "codex/trio-@cleanup");
+        assert_eq!(Worktree::name("codex", "item 16").unwrap(), "codex-item+16");
+        let ids = ["#item-16", "item 16", "item-16", "web:XF1", "web-XF1", "web_XF1", "a b", "a+b", "a=2b=", "a@b", "#a"];
+        let mut seen = std::collections::HashMap::new();
+        for id in ids {
+            let s = slug(id).unwrap();
+            assert!(seen.insert(s.clone(), id).is_none(), "{id} and {} share {s}", seen[&s]);
+        }
+        assert!(same_item("XF1", "xf1"));
+        for (h, i) in [("codex", "../"), ("", "XF1"), ("codex", "-x"), ("codex", "a..b"), ("codex", "x.lock")] {
             assert!(Worktree::name(h, i).is_err(), "{h} {i}");
         }
     }
@@ -198,25 +242,31 @@ mod tests {
         g(&["config", "user.name", "T"]);
         g(&["commit", "--allow-empty", "-qm", "base"]);
         let at = home.join("trio").join("codex-XF1");
-        let wt = Worktree::ensure(&repo, at.clone(), "codex", "XF1", "main").unwrap();
+        let ensure = |p: &std::path::PathBuf, item: &str| Worktree::ensure(&repo, p.clone(), "codex", item, "main", "room1");
+        let wt = ensure(&at, "XF1").unwrap();
         assert_eq!(wt.branch, "codex/trio-xf1");
         assert_eq!(wt.snapshot().unwrap(), None, "nothing changed");
         std::fs::write(wt.path.join("a.txt"), "x").unwrap();
-        let (tree, files) = wt.snapshot().unwrap().unwrap();
+        let (tree, parent, files) = wt.snapshot().unwrap().unwrap();
         assert_eq!(files, 1);
         // Edits after the snapshot are not part of what gets committed.
         std::fs::write(wt.path.join("later.txt"), "y").unwrap();
-        let gate = Gate { agent: "codex".into(), item: "XF1".into(), tree, files, summary: "add a".into() };
-        let sha = gate.commit(&repo).unwrap();
-        assert!(!sha.is_empty());
+        let gate = Gate { agent: "codex".into(), item: "XF1".into(), repo: wt.repo.clone(), parent, tree, files, summary: "add a".into() };
+        assert!(gate.commit("room2").unwrap_err().contains("not cut by Trio for this room"));
+        assert!(!gate.commit("room1").unwrap().is_empty());
         assert_eq!(g(&["log", "-1", "--format=%s", "codex/trio-xf1"]), "XF1 add a");
         assert_eq!(g(&["ls-tree", "--name-only", "codex/trio-xf1"]), "a.txt", "only what was frozen");
         assert_eq!(g(&["log", "-1", "--format=%s", "main"]), "base", "main is untouched");
-        assert_eq!(Worktree::ensure(&repo, at.clone(), "codex", "XF1", "main").unwrap(), wt, "reused");
-        // A branch Trio did not cut is never adopted, and another checkout is never taken for its own.
+        assert!(gate.commit("room1").unwrap_err().contains("moved since"), "a gate commits onto the tip it was made on, once");
+        assert_eq!(ensure(&at, "XF1").unwrap(), wt, "reused");
+        // A branch Trio did not cut is never adopted, with or without a checkout where Trio would cut one.
         g(&["branch", "codex/trio-mine"]);
-        assert!(Worktree::ensure(&repo, home.join("trio").join("codex-mine"), "codex", "mine", "main").unwrap_err().contains("only works on branches it cuts"));
-        assert!(Worktree::ensure(&repo, repo.clone(), "codex", "XF1", "main").is_err(), "the main checkout is not codex's worktree");
+        assert!(ensure(&home.join("trio").join("codex-mine"), "mine").unwrap_err().contains("only works on branches it cuts"));
+        let theirs = home.join("trio").join("codex-theirs");
+        g(&["worktree", "add", "-q", "-b", "codex/trio-theirs", &theirs.to_string_lossy(), "main"]);
+        assert!(ensure(&theirs, "theirs").is_err(), "a matching checkout is not proof Trio cut it");
+        assert!(ensure(&repo, "XF1").is_err(), "the main checkout is not codex's worktree");
+        let _ = g(&["worktree", "remove", "--force", &theirs.to_string_lossy()]);
         let _ = g(&["worktree", "remove", "--force", &wt.path.to_string_lossy()]);
         let _ = std::fs::remove_dir_all(home);
     }

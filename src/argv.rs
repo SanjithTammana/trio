@@ -34,9 +34,15 @@ impl Argv {
         Self(wake.to_vec())
     }
 
+    /// The options: everything before `--`, after which nothing is one.
+    fn options(&self) -> &[String] {
+        let end = self.0.iter().position(|a| a == "--").unwrap_or(self.0.len());
+        &self.0[..end]
+    }
+
     /// Index of the argument holding `s`'s value (for a switch, the switch itself).
     fn find(&self, s: Setting) -> Option<usize> {
-        let w = &self.0;
+        let w = self.options();
         match s {
             Setting::Flag(names) => w.iter().position(|a| names.contains(&a.as_str())).map(|i| i + 1).filter(|&i| i < w.len()),
             Setting::Config(key) => (1..w.len()).find(|&i| matches!(w[i - 1].as_str(), "-c" | "--config") && w[i].split_once('=').is_some_and(|(k, _)| k == key)),
@@ -96,11 +102,15 @@ impl Argv {
     pub fn apply(&mut self, edits: &[Edit], v: &str) -> Result<(), String> {
         let mut next = self.clone();
         for e in edits {
-            // `--add-dir a b`: a flag holding several values would keep the others after the edit.
-            if let (Setting::Flag(_), Some(i)) = (e.setting, next.find(e.setting))
-                && next.0.get(i + 1).is_some_and(|a| !a.starts_with('-'))
-            {
-                return Err(format!("its wake gives {} more than one value", next.0[i - 1]));
+            // `--add-dir a b` or `--add-dir a --add-dir b`: an edit replaces one value, and the
+            // others would stay writable.
+            if let Setting::Flag(names) = e.setting {
+                let opts = next.options();
+                let given = opts.iter().filter(|a| names.contains(&a.as_str())).count();
+                let extra = next.find(e.setting).is_some_and(|i| opts.get(i + 1).is_some_and(|a| !a.starts_with('-')));
+                if given > 1 || extra {
+                    return Err(format!("its wake gives {} more than one value", names[names.len() - 1]));
+                }
             }
             if let Some(want) = e.from
                 && next.get(e.setting) != Some(want)
@@ -152,6 +162,10 @@ mod tests {
         assert_eq!(odd, w(&["agy", "--mode", "auto", "--add-dir", "/repo"]), "untouched");
         let mut two = w(&["claude", "--mode", "plan", "--add-dir", "/repo", "/shared", "--resume", "s"]);
         assert!(two.apply(E, "/wt").unwrap_err().contains("more than one value"), "/shared would stay writable");
+        let mut twice = w(&["claude", "--mode", "plan", "--add-dir", "/repo", "--add-dir", "/shared"]);
+        assert!(twice.apply(E, "/wt").is_err(), "the second --add-dir would stay");
+        let after = w(&["acp", "--", "--model", "x"]);
+        assert_eq!(after.get(MODEL), None, "after -- it is the prompt, not an option");
         let mut dashdash = w(&["acp", "--mode", "plan", "--", "{prompt}"]);
         dashdash.set(Setting::Switch("--sandbox"), "");
         assert_eq!(dashdash.0[3], "--sandbox", "options stay before --");

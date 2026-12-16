@@ -143,7 +143,7 @@ function Island({ snap, open, onToggle }: { snap: Snapshot; open: boolean; onTog
           </div>
         );
       })}
-      {snap.gates?.map((g) => <GateRow key={g.name} g={g} snap={snap} />)}
+      {snap.gates?.map((g) => <GateRow key={g.name + g.tree} g={g} snap={snap} />)}
       <div className="actions">
         <span className="mono">{snap.paused ? 'agents will not wake each other' : `wakes ${snap.hop} of ${snap.budget}`}</span>
         <span style={{ display: 'flex', gap: 6 }}>
@@ -206,7 +206,7 @@ function GateRow({ g, snap }: { g: Gate; snap: Snapshot }) {
   const decide = async (approve: boolean) => {
     setBusy(true);
     try {
-      setError(await decideGate(snap.token, g.name, approve));
+      setError(await decideGate(snap.token, g, approve));
     } finally {
       setBusy(false);
     }

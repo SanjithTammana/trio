@@ -927,7 +927,9 @@ impl Room {
         let mut appended = false;
         for i in 0..self.github.len() {
             for e in self.github[i].take() {
-                if self.gh_rows.get(&e.id) == Some(&e) {
+                // A PR's tip row is dated by the PR's last update, which comments and labels also
+                // move: one that only changed its date is not a new observation.
+                if self.gh_rows.get(&e.id).is_some_and(|old| *old == e || (e.id.ends_with(":tip") && old.body == e.body)) {
                     continue;
                 }
                 if let Err(err) = append(&self.ledger, &e) {
@@ -1347,12 +1349,12 @@ impl Room {
     /// a run that answered) or leave it at a gate (`supervised`, or a run that did not answer).
     fn after_write(&mut self, t: &str, w: Option<crate::write::WriteRun>, answer: Option<&str>) {
         let Some(w) = w else { return };
-        let (tree, files) = match w.wt.snapshot() {
+        let (tree, parent, files) = match w.wt.snapshot() {
             Ok(Some(x)) => x,
             Ok(None) => return,
             Err(err) => return self.record("trio", Body::Status { text: clip(&format!("{}'s changes on {} could not be read: {err}", cap(t), w.wt.branch), 160) }),
         };
-        let gate = crate::write::Gate { agent: t.to_string(), item: w.item, tree, files, summary: answer.unwrap_or("(no answer)").to_string() };
+        let gate = crate::write::Gate { agent: t.to_string(), item: w.item, repo: w.wt.repo, parent, tree, files, summary: answer.unwrap_or("(no answer)").to_string() };
         if answer.is_some() && w.mode == crate::write::Mode::Worktree {
             let _ = self.commit_gate(&gate);
             return;
@@ -1364,9 +1366,9 @@ impl Room {
 
     /// Commit a gate's frozen tree on its agent's branch, and say what happened.
     fn commit_gate(&mut self, g: &crate::write::Gate) -> Result<(), String> {
-        let repo = repos_of(&self.cfg, &self.root).into_iter().next().map(|(_, p, _)| p).ok_or("the room has no repository")?;
         let branch = g.branch()?;
-        let res = g.commit(&repo);
+        let watched = repos_of(&self.cfg, &self.root).into_iter().any(|(_, p, _)| crate::roomid::display(&p) == crate::roomid::display(&g.repo));
+        let res = if watched { g.commit(&crate::paths::room_key(&self.root)) } else { Err(format!("{} is no longer a repository of this room", g.repo.display())) };
         let text = match &res {
             Ok(sha) => format!("committed {sha} on {branch}: {} file(s) by {}", g.files, cap(&g.agent)),
             Err(err) => format!("{}'s changes on {branch} not committed: {err}", cap(&g.agent)),
@@ -1377,8 +1379,9 @@ impl Room {
 
     /// Approve (commit what the gate froze) or reject (keep it uncommitted, said in the chat for
     /// the agent's next turn). A commit that fails keeps the gate.
-    pub fn decide(&mut self, name: &str, approve: bool) -> Result<(), String> {
-        let g = self.gates.get(name).cloned().ok_or("no such gate (already decided?)")?;
+    /// `tree` names the change you saw, so a page showing an older one cannot approve a newer one.
+    pub fn decide(&mut self, name: &str, tree: &str, approve: bool) -> Result<(), String> {
+        let g = self.gates.get(name).filter(|g| g.tree == tree).cloned().ok_or("that change is no longer waiting (decided, or replaced by a newer one)")?;
         if approve {
             self.commit_gate(&g)?;
         } else {
@@ -1391,10 +1394,13 @@ impl Room {
         Ok(())
     }
 
+    /// Written whole to a temporary file, then renamed over the old one, so a crash mid-write
+    /// leaves the previous gates rather than a truncated file.
     fn save_gates(&self) {
         let path = crate::paths::RoomDir::of(&self.root).dir().join("gates.json");
+        let tmp = path.with_extension("json.tmp");
         let json = serde_json::to_string_pretty(&self.gates).unwrap_or_default();
-        if let Err(e) = std::fs::write(&path, json) {
+        if let Err(e) = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)) {
             eprintln!("trio: could not save {}: {e}", path.display());
         }
     }
@@ -2838,14 +2844,17 @@ mod tests {
         drop(room);
         let mut room = Room::open(&root).unwrap();
         room.tick();
-        assert!(room.gates.contains_key("gem-XF1"), "kept in .trio/gates.json");
-        assert!(room.decide("gem-XF1", false).is_ok() && room.gates.is_empty());
+        let seen = room.gates.get("gem-xf1").expect("kept in .trio/gates.json").tree.clone();
+        assert!(room.decide("gem-xf1", &seen, false).is_ok() && room.gates.is_empty());
         assert_eq!(commits(), before);
         std::fs::write(&note, "again").unwrap();
         say_and_settle(&root, &mut room, "sanjith", "@gem XF1 revise").await;
-        room.decide("gem-XF1", true).unwrap();
+        let newer = room.gates["gem-xf1"].tree.clone();
+        assert_ne!(newer, seen);
+        assert!(room.decide("gem-xf1", &seen, true).is_err(), "a page showing the older change cannot approve the newer one");
+        room.decide("gem-xf1", &newer, true).unwrap();
         assert_ne!(commits(), before, "approved and committed");
-        assert!(room.decide("gem-XF1", true).is_err(), "decided once");
+        assert!(room.decide("gem-xf1", &newer, true).is_err(), "decided once");
         let _ = git(&root, &["worktree", "remove", "--force", &wts.join("gem-xf1").to_string_lossy()]);
         let _ = std::fs::remove_dir_all(root);
     }

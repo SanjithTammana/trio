@@ -48,7 +48,7 @@ if (rust.length) {
   const lint = run('clippy', 'cargo', ['clippy', '--release', '--workspace', '--all-targets', '--', '-D', 'warnings']);
   if (!lint.ok) console.log(lint.out.split('\n').filter((l) => /^(warning|error)|-->/.test(l)).slice(0, 30).join('\n'));
   // It does not compile: the tests would only say so again, 20 s later.
-  if (!lint.ok && /error\[E\d+\]|could not compile/.test(lint.out)) {
+  if (!lint.ok && /error\[E\d+\]/.test(lint.out)) {
     console.log('FAILED: does not compile');
     process.exit(1);
   }
