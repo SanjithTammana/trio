@@ -6,6 +6,7 @@
 //! whose harness has no preset runs as `command`: its own `wake` argv, its stdout (or its `{out}`
 //! file) posted as the reply. Supporting another CLI is one more entry in `PRESETS`.
 
+use crate::argv::{Edit, Setting};
 use crate::usage::Reading;
 use std::path::Path;
 
@@ -40,14 +41,50 @@ pub struct Preset {
     pub bind: Option<BindFn>,
     /// The account's current usage windows, when the CLI exposes them.
     pub usage: Option<fn() -> Option<Reading>>,
+    /// How a wake takes a reasoning effort.
+    pub effort: Effort,
+    /// The edits that let a wake write in a worktree (`{v}`: its path). Empty: this harness only
+    /// ever reads. Each edit names the read-only value it replaces, so a wake bound some other
+    /// way is refused write access rather than guessed at.
+    pub write: &'static [Edit],
 }
 
+/// How a harness's wake carries a reasoning effort.
+#[derive(Debug, Clone, Copy)]
+pub enum Effort {
+    /// A setting, its value as `to` with `{v}` filled; `default` replaces a cleared effort
+    /// (none: the setting is removed and the CLI's own default applies).
+    Set { setting: Setting, to: &'static str, default: Option<&'static str> },
+    /// Part of the model id (Antigravity's `-high`), so changing the model changes it.
+    InModelId,
+    /// Trio does not know how to set one.
+    Unknown,
+}
+
+const CLAUDE_EFFORT: Effort = Effort::Set { setting: Setting::Flag(&["--effort"]), to: "{v}", default: None };
+const CODEX_EFFORT: Effort = Effort::Set { setting: Setting::Config("model_reasoning_effort"), to: "\"{v}\"", default: Some("medium") };
+const CLAUDE_WRITE: &[Edit] = &[
+    Edit { setting: Setting::Flag(&["--permission-mode"]), from: Some("default"), to: "acceptEdits" },
+    // The worktree replaces the repo it read: acceptEdits applies to every --add-dir.
+    Edit { setting: Setting::Flag(&["--add-dir"]), from: None, to: "{v}" },
+];
+const CODEX_WRITE: &[Edit] = &[
+    Edit { setting: Setting::Config("sandbox_mode"), from: Some("\"read-only\""), to: "\"workspace-write\"" },
+    Edit { setting: Setting::Config("sandbox_workspace_write.writable_roots"), from: None, to: "['{v}']" },
+];
+const AGY_WRITE: &[Edit] = &[
+    Edit { setting: Setting::Flag(&["--mode"]), from: Some("plan"), to: "accept-edits" },
+    Edit { setting: Setting::Flag(&["--add-dir"]), from: None, to: "{v}" },
+    Edit { setting: Setting::Switch("--sandbox"), from: None, to: "" },
+];
+
 pub const PRESETS: &[Preset] = &[
-    Preset { name: "claude", label: "Claude Code", attach: true, model: Some("opus"), bind: Some(bind_claude), usage: Some(usage_claude) },
-    Preset { name: "codex", label: "Codex", attach: true, model: Some("gpt-6.2-sol"), bind: Some(bind_codex), usage: Some(usage_codex) },
-    Preset { name: "antigravity", label: "Antigravity", attach: false, model: Some("gemini-4-hydrogen-high"), bind: Some(bind_antigravity), usage: None },
-    Preset { name: "acp", label: "ACP agent", attach: false, model: None, bind: Some(bind_acp), usage: None },
-    Preset { name: "command", label: "Command", attach: false, model: None, bind: None, usage: None },
+    Preset { name: "claude", label: "Claude Code", attach: true, model: Some("opus"), bind: Some(bind_claude), usage: Some(usage_claude), effort: CLAUDE_EFFORT, write: CLAUDE_WRITE },
+    Preset { name: "codex", label: "Codex", attach: true, model: Some("gpt-6.2-sol"), bind: Some(bind_codex), usage: Some(usage_codex), effort: CODEX_EFFORT, write: CODEX_WRITE },
+    Preset { name: "antigravity", label: "Antigravity", attach: false, model: Some("gemini-4-hydrogen-high"), bind: Some(bind_antigravity), usage: None, effort: Effort::InModelId, write: AGY_WRITE },
+    // acp-run keeps its agent read-only, and a command is the user's own: neither is made writable.
+    Preset { name: "acp", label: "ACP agent", attach: false, model: None, bind: Some(bind_acp), usage: None, effort: Effort::Unknown, write: &[] },
+    Preset { name: "command", label: "Command", attach: false, model: None, bind: None, usage: None, effort: Effort::Unknown, write: &[] },
 ];
 
 pub fn get(name: &str) -> Option<&'static Preset> {

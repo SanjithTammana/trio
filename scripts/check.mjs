@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+// Route changed files to the checks that cover them, run those, and time them.
+//
+//   node scripts/check.mjs            # files changed since HEAD (staged, unstaged, untracked)
+//   node scripts/check.mjs --all      # everything
+//   node scripts/check.mjs --since <rev>
+//
+// Rust: clippy always; then the tests of each changed module (`<module>::`), or the whole suite
+// when a shared module changed (one many others build on). Web: tsc, then the build. Per-test
+// times go to target/check-times.jsonl, and the slowest tests are printed, so slow ones are seen.
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, mkdirSync } from 'node:fs';
+
+// Modules most others depend on: a change there can break any test.
+const SHARED = new Set(['main', 'model', 'argv', 'paths', 'harness', 'agent', 'source']);
+const args = process.argv.slice(2);
+const sinceAt = args.indexOf('--since');
+const all = args.includes('--all');
+
+const git = (...a) => execFileSync('git', a, { encoding: 'utf8' }).split('\n').filter(Boolean);
+const changed = all ? ['src/main.rs', 'web/src/x'] : [
+  ...git('diff', '--name-only', sinceAt >= 0 ? args[sinceAt + 1] : 'HEAD'),
+  ...git('ls-files', '--others', '--exclude-standard'),
+];
+
+// On Windows, Git's own `link` must not shadow the MSVC linker.
+const env = { ...process.env, RUSTC_BOOTSTRAP: '1' };
+env.PATH = (env.PATH || env.Path || '').split(';').filter((p) => !/\\Git\\usr\\bin/i.test(p)).join(';');
+delete env.Path;
+
+const results = [];
+function run(name, cmd, cmdArgs, opts = {}) {
+  const t0 = Date.now();
+  const r = spawnSync(cmd, cmdArgs, { encoding: 'utf8', env, shell: process.platform === 'win32', maxBuffer: 64 << 20, ...opts });
+  const secs = (Date.now() - t0) / 1000;
+  const ok = r.status === 0;
+  results.push({ name, ok, secs });
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${secs.toFixed(1).padStart(6)}s  ${name}`);
+  return { ok, out: (r.stdout || '') + (r.stderr || '') };
+}
+
+const rust = changed.filter((f) => /^(src|tests)\/.*\.rs$/.test(f) || f === 'Cargo.toml');
+const web = changed.filter((f) => f.startsWith('web/src/'));
+
+if (rust.length) {
+  const lint = run('clippy', 'cargo', ['clippy', '--release', '--workspace', '--all-targets', '--', '-D', 'warnings']);
+  if (!lint.ok) console.log(lint.out.split('\n').filter((l) => /^(warning|error)|-->/.test(l)).slice(0, 30).join('\n'));
+  const mods = new Set(rust.map((f) => f.replace(/^src\//, '').replace(/(\/mod)?\.rs$/, '').replace(/\//g, '::')));
+  const full = all || [...mods].some((m) => SHARED.has(m.split('::')[0])) || rust.some((f) => f.startsWith('tests/') || f === 'Cargo.toml');
+  const filters = full ? [] : [...mods].map((m) => `${m}::`);
+  const t = run(`tests ${full ? '(all)' : filters.join(' ')}`, 'cargo', ['test', '--release', '--workspace', ...filters, '--', '-Z', 'unstable-options', '--format', 'json', '--report-time']);
+  const tests = t.out.split('\n').filter((l) => l.startsWith('{')).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((e) => e && e.type === 'test' && e.event !== 'started');
+  const failed = tests.filter((e) => e.event === 'failed');
+  for (const f of failed) console.log(`  failed: ${f.name}\n${(f.stdout || '').split('\n').slice(-8).join('\n')}`);
+  if (!tests.length && !t.ok) console.log(t.out.split('\n').filter((l) => /error|panicked/.test(l)).slice(0, 20).join('\n'));
+  const timed = tests.filter((e) => e.exec_time != null).sort((a, b) => b.exec_time - a.exec_time);
+  console.log(`  ${tests.length - failed.length}/${tests.length} passed; slowest:`);
+  for (const e of timed.slice(0, 5)) console.log(`    ${e.exec_time.toFixed(2)}s  ${e.name}`);
+  mkdirSync('target', { recursive: true });
+  appendFileSync('target/check-times.jsonl', timed.map((e) => JSON.stringify({ at: new Date().toISOString(), name: e.name, secs: e.exec_time })).join('\n') + '\n');
+}
+if (web.length) {
+  run('tsc', 'npx', ['tsc', '--noEmit', '-p', '.'], { cwd: 'web' });
+  run('web build', 'npm', ['run', 'build'], { cwd: 'web' });
+}
+if (!rust.length && !web.length) console.log('nothing to check');
+const bad = results.filter((r) => !r.ok);
+console.log(`${bad.length ? 'FAILED' : 'all green'} in ${results.reduce((s, r) => s + r.secs, 0).toFixed(1)}s`);
+process.exit(bad.length ? 1 : 0);

@@ -114,48 +114,22 @@ pub fn pick_override(preset: &Preset, cat: Option<&Catalog>, current: Option<&st
 /// `wake` with its model (and effort, the harness's way) replaced. Errors when the wake names
 /// no model to replace, or the harness has no effort setting Trio knows.
 pub fn with_model(preset: &Preset, wake: &[String], p: &Picked) -> Result<Vec<String>, String> {
-    let mut w = wake.to_vec();
-    let at = w.iter().position(|a| a == "-m" || a == "--model").ok_or("its wake names no --model to change (re-bind it with --model)")?;
-    if at + 1 >= w.len() {
-        return Err("its wake ends at --model".into());
+    use crate::argv::{Argv, MODEL};
+    use crate::harness::Effort;
+    let mut a = Argv::new(wake);
+    if a.get(MODEL).is_none() {
+        return Err("its wake names no --model to change (re-bind it with --model)".into());
     }
-    w[at + 1] = p.wake.clone();
-    // No effort: the CLI's own default (Codex: Trio's `medium`), not whatever was set before.
-    let Some(effort) = &p.effort else {
-        if preset.name == "claude"
-            && let Some(i) = w.iter().position(|a| a == "--effort")
-        {
-            w.drain(i..(i + 2).min(w.len()));
-        }
-        if preset.name == "codex"
-            && let Some(i) = w.iter().position(|a| a.starts_with("model_reasoning_effort="))
-        {
-            w[i] = "model_reasoning_effort=\"medium\"".into();
-        }
-        return Ok(w);
-    };
-    match preset.name {
-        "claude" => match w.iter().position(|a| a == "--effort") {
-            Some(i) if i + 1 < w.len() => w[i + 1] = effort.clone(),
-            _ => {
-                w.insert(at + 2, "--effort".into());
-                w.insert(at + 3, effort.clone());
-            }
-        },
-        "codex" => {
-            let v = format!("model_reasoning_effort=\"{effort}\"");
-            match w.iter().position(|a| a.starts_with("model_reasoning_effort=")) {
-                Some(i) => w[i] = v,
-                None => {
-                    w.insert(at + 2, "-c".into());
-                    w.insert(at + 3, v);
-                }
-            }
-        }
-        "antigravity" => {} // the effort is in the model id already
-        other => return Err(format!("Trio does not know how to set the effort for {other} agents")),
+    a.set(MODEL, &p.wake);
+    match (preset.effort, p.effort.as_deref()) {
+        (Effort::Set { setting, to, .. }, Some(e)) => a.set(setting, &to.replace("{v}", e)),
+        // No effort: the CLI's own default (Codex: Trio's `medium`), not whatever was set before.
+        (Effort::Set { setting, to, default: Some(d) }, None) => a.set(setting, &to.replace("{v}", d)),
+        (Effort::Set { setting, default: None, .. }, None) => a.remove(setting),
+        (Effort::InModelId, _) | (Effort::Unknown, None) => {}
+        (Effort::Unknown, Some(_)) => return Err(format!("Trio does not know how to set the effort for {} agents", preset.name)),
     }
-    Ok(w)
+    Ok(a.0)
 }
 
 /// `trio agent set <room-dir> <handle> [--model m] [--effort e]`: change the model and effort

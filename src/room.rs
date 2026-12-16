@@ -398,7 +398,6 @@ pub struct Room {
     ledger_replaced: bool,
     /// Ledger rows before this offset were routed already (set by a replay).
     route_from: u64,
-    trio_exe: String,
     /// When the human was last here, for the catch-up (`seen.rs`).
     pub seen: Option<crate::seen::Seen>,
     /// Latest window reading per agent, and when it was read (`usage.rs`).
@@ -490,7 +489,6 @@ impl Room {
             })
             .collect();
         let roster: Vec<(String, Vec<String>)> = order.iter().map(|n| (n.clone(), cfg.agents[n].roles())).collect();
-        let trio_exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "trio".into());
         let named = repos_named(&cfg, &root);
         let relabel = named.first().map(|(main, _, _)| Relabel { main: main.clone(), many: named.len() > 1 });
         let git = repos_of(&cfg, &root)
@@ -540,7 +538,6 @@ impl Room {
             replay: false,
             ledger_replaced: false,
             route_from: 0,
-            trio_exe,
             seen: None,
             readings: HashMap::new(),
             read_at: None,

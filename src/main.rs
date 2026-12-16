@@ -13,6 +13,7 @@
 
 mod acp;
 mod agent;
+mod argv;
 mod gitwatch;
 mod github;
 mod projects;
