@@ -160,13 +160,19 @@ function ModelRow({ handle, snap, cats }: { handle: string; snap: Snapshot; cats
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const cat = a?.harness_id ? cats?.[a.harness_id] : undefined;
-  // Antigravity records the base id; a pinned Claude name is found by its alias target.
-  const current = cat?.models.find((m) => m.id === a?.model || m.resolves_to === a?.model);
+  // An exact id first; a pinned Claude name by its alias target, never the moving `default`
+  // (the server matches the same way).
+  const current = cat?.models.find((m) => m.id === a?.model) ?? cat?.models.find((m) => m.id !== 'default' && m.resolves_to === a?.model);
   const efforts = current?.efforts ?? [];
   const change = async (model?: string, effort?: string) => {
     setBusy(true);
-    setError(await setAgentModel(snap.token, handle, model, effort));
-    setBusy(false);
+    try {
+      setError(await setAgentModel(snap.token, handle, model, effort));
+    } catch (e) {
+      setError(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
   };
   const label = `${a?.harness ?? ''}${a?.model ? ` · ${a.model}` : ''}${a?.effort ? ` · ${a.effort}` : ''}`;
   if (!cat || !a?.model) return <span className="model">{label}</span>;

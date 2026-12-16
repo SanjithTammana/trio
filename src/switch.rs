@@ -81,6 +81,14 @@ pub fn plain(kind: &str, s: &str) -> Result<(), String> {
 }
 
 pub fn pick_override(preset: &Preset, cat: Option<&Catalog>, current: Option<&str>, model: Option<&str>, effort: Option<&str>) -> Result<Picked, String> {
+    // Only the CLIs whose flags Trio builds itself: in an `acp` or `command` wake a `-m` may
+    // belong to another program (python -m, the agent behind --).
+    if !models::HARNESSES.contains(&preset.name) {
+        return Err(format!("switching models is for {} agents; re-bind a {} agent instead", models::HARNESSES.join(", "), preset.name));
+    }
+    if model.is_none() && effort.is_none() {
+        return Err("nothing to change: give a model or an effort".into());
+    }
     if let Some(m) = model {
         plain("model", m)?;
     }
@@ -88,7 +96,8 @@ pub fn pick_override(preset: &Preset, cat: Option<&Catalog>, current: Option<&st
         plain("effort", e)?;
     }
     let name = model.or(current).ok_or("this agent has no model on record to change the effort of")?;
-    match cat {
+    plain("model", name)?;
+    let picked = match cat {
         Some(cat) => {
             let full = resolve_name(cat, name).ok_or_else(|| format!("{name}: {} offers no such model (one of: {})", cat.harness, cat.ids()))?;
             // A short name or a stored id with a suffix gives way to the effort asked for here.
@@ -96,7 +105,35 @@ pub fn pick_override(preset: &Preset, cat: Option<&Catalog>, current: Option<&st
         }
         None if preset.name == "antigravity" && effort.is_some() => Err("Antigravity's model list is not cached yet: run `trio models antigravity`".into()),
         None => Ok(Picked { wake: name.to_string(), model: name.to_string(), effort: effort.map(str::to_string) }),
+    }?;
+    // What goes on the command line is checked too, whatever the list said.
+    plain("model", &picked.wake)?;
+    Ok(picked)
+}
+
+/// `a` and `b` are the same wake but for the model value and the effort setting: the only
+/// change a live room takes from room.toml without being reopened.
+pub fn same_but_model(a: &[String], b: &[String]) -> bool {
+    fn shape(w: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < w.len() {
+            match w[i].as_str() {
+                "-m" | "--model" => {
+                    out.push("{model}".to_string());
+                    i += 2;
+                }
+                "--effort" => i += 2,
+                "-c" if w.get(i + 1).is_some_and(|x| x.starts_with("model_reasoning_effort=")) => i += 2,
+                x => {
+                    out.push(x.to_string());
+                    i += 1;
+                }
+            }
+        }
+        out
     }
+    shape(a) == shape(b)
 }
 
 /// `wake` with its model (and effort, the harness's way) replaced. Errors when the wake names
@@ -280,6 +317,21 @@ mod tests {
 
         let cmd = crate::harness::get("command").unwrap();
         assert!(with_model(cmd, &["mycli".to_string()], &p).unwrap_err().contains("no --model"));
+        assert!(pick_override(cmd, None, Some("x"), Some("y"), None).unwrap_err().contains("re-bind"), "a command wake's -m may be another program's");
+        assert!(pick_override(codex_p, None, Some("gpt-6.2-sol"), None, None).is_err(), "an empty change is refused");
+        assert!(pick_override(codex_p, None, Some("{prompt}"), None, Some("high")).is_err(), "a stored model is checked too");
+    }
+
+    #[test]
+    fn a_live_room_takes_only_model_and_effort_changes() {
+        let w = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let base = w(&["@claude", "-p", "--model", "opus", "--resume", "{session}"]);
+        assert!(same_but_model(&w(&["@claude", "-p", "--model", "sonnet", "--effort", "high", "--resume", "{session}"]), &base));
+        assert!(!same_but_model(&w(&["evil.exe", "-p", "--model", "opus", "--resume", "{session}"]), &base), "another program");
+        assert!(!same_but_model(&w(&["@claude", "-p", "--model", "opus", "--dangerously-skip-permissions", "--resume", "{session}"]), &base), "an added flag");
+        let codex = w(&["@codex", "exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=\"medium\"", "-"]);
+        assert!(same_but_model(&w(&["@codex", "exec", "-m", "gpt-6-luna", "-c", "model_reasoning_effort=\"high\"", "-"]), &codex));
+        assert!(!same_but_model(&w(&["@codex", "exec", "-m", "gpt-6-luna", "-c", "sandbox_mode=\"danger-full-access\"", "-"]), &codex), "a -c that is not the effort");
     }
 
     #[test]

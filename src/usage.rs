@@ -288,6 +288,9 @@ pub struct RunOut {
 pub fn codex_rates(model: &str) -> Option<(f64, f64, f64)> {
     match model {
         "gpt-6.2-sol" => Some((2.0, 0.10, 10.0)),
+        // A Codex model without a known price is counted at the highest known one, so switching
+        // models can never take a run out of the daily budget (an over-count, never an under-).
+        m if m.starts_with("gpt-") || m.starts_with("codex-") => Some((2.0, 0.10, 10.0)),
         _ => None,
     }
 }
