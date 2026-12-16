@@ -161,9 +161,6 @@ fn cmd_say(args: &[String]) -> Result<(), String> {
 fn cmd_quickstart(args: &[String]) -> Result<(), String> {
     let dir = positional(args).into_iter().next().unwrap_or_else(|| ".".into());
     let path = PathBuf::from(&dir);
-    if !path.join(".trio").join("room.toml").exists() {
-        init_room(&path)?;
-    }
     let checks = doctor::check_all();
     let mut agents: Vec<String> = match flag(args, "--agents") {
         // `agy` is Antigravity's handle; the harness is named in full.
@@ -172,7 +169,17 @@ fn cmd_quickstart(args: &[String]) -> Result<(), String> {
         None if args.iter().any(|a| a == "--agents") => return Err("--agents needs a list, such as --agents claude,codex".into()),
         None => doctor::ready_agents(&checks).into_iter().map(str::to_string).collect(),
     };
-    agents.dedup();
+    let mut seen = std::collections::HashSet::new();
+    agents.retain(|a| seen.insert(a.clone()));
+    if agents.is_empty() && flag(args, "--agents").is_some() {
+        return Err("--agents needs a list, such as --agents claude,codex".into());
+    }
+    if let Some(bad) = agents.iter().find(|a| doctor::TOOLS.iter().all(|t| !t.agent || t.name != a.as_str())) {
+        return Err(format!("{bad}: not an agent quickstart adds (claude, codex, antigravity or agy); `trio bind` adds any other"));
+    }
+    if !path.join(".trio").join("room.toml").exists() {
+        init_room(&path)?;
+    }
     if agents.is_empty() {
         print!("{}", doctor::report(&checks));
     }

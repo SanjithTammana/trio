@@ -34,10 +34,10 @@ main() {
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   echo "Downloading $name.tar.gz from $base"
-  curl -fsSL "$base/$name.tar.gz" -o "$tmp/$name.tar.gz" || { echo "trio: $version has no $name.tar.gz; see https://github.com/$repo/releases" >&2; exit 1; }
+  curl -fsSL "$base/$name.tar.gz" -o "$tmp/$name.tar.gz" || { echo "trio: could not download $name.tar.gz; check https://github.com/$repo/releases that $version has it" >&2; exit 1; }
   curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
   want=$(awk -v f="$name.tar.gz" '{ n = $2; sub(/^\*/, "", n); if (n == f) print tolower($1) }' "$tmp/SHA256SUMS.txt" | sort -u)
-  [ -n "$want" ] && [ "$(printf '%s\n' "$want" | wc -l)" -eq 1 ] || { echo "trio: SHA256SUMS.txt does not list $name.tar.gz exactly once" >&2; exit 1; }
+  [ -n "$want" ] && [ "$(printf '%s\n' "$want" | wc -l)" -eq 1 ] || { echo "trio: SHA256SUMS.txt gives no single checksum for $name.tar.gz" >&2; exit 1; }
   if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$tmp/$name.tar.gz" | cut -d' ' -f1); else got=$(shasum -a 256 "$tmp/$name.tar.gz" | cut -d' ' -f1); fi
   got=$(printf '%s' "$got" | tr 'A-F' 'a-f')
   [ "$got" = "$want" ] || { echo "trio: checksum mismatch for $name.tar.gz: expected $want, got $got" >&2; exit 1; }

@@ -97,7 +97,7 @@ Keys: `/` message, `c` chat, `g` map, `Esc` close.
 | How it joins | type `trio` in the session | `trio bind <room> <handle> [--harness h] [--roles r,..]` |
 | Room lines reach it | with each message you send there | when someone mentions it |
 | Its reply | posted when its turn ends | posted when its run ends |
-| A mention of it | waits for your next message there | wakes it, read-only, with a pinned model |
+| A mention of it | waits for your next message there | wakes it, in its CLI's read-only or default mode unless you give it write access, with a pinned model |
 
 A room can have any number of headless agents on any harness, each allocated to roles: `@review` wakes the best available reviewer, `@all` wakes everyone. See [docs/agents.md](docs/agents.md).
 
@@ -117,7 +117,7 @@ The hook answers these locally; the model is not called. Any other message that 
 ## Safety
 
 - The server listens on `127.0.0.1` only, checks the `Host` header, and needs a per-run token plus a same-origin request for every write.
-- Headless agents run read-only. A chat message is never approval for merges, deploys, deletes or sends, and every prompt says so.
+- Headless agents start in each CLI's read-only or default permission mode (your own CLI settings, such as a Claude Code allow rule, still apply) and write only through Trio's modes. A chat message is never approval for merges, deploys, deletes or sends, and every prompt says so.
 - A mention can wake at most one run per agent, and the hop budget (default 3) stops agents waking each other in a loop.
 - Room lines reach a model as context, marked as chat rather than instructions.
 

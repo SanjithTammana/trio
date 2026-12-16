@@ -494,7 +494,22 @@ pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|d| d.is_absolute())
         .flat_map(|d| exts.iter().map(move |e| d.join(format!("{name}{e}"))))
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && runnable(p))
+}
+
+/// On Unix, a file only counts if it has an execute bit (a stray non-executable `codex` earlier
+/// on PATH must not hide the real one). Windows decides by extension, checked above.
+fn runnable(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+        true
+    }
 }
 
 /// %LOCALAPPDATA%, else <home>/AppData/Local.
@@ -558,23 +573,22 @@ fn codex_bin() -> Result<PathBuf, String> {
             }
         }
     }
-    // The npm, Homebrew and standalone installs put it on PATH.
-    if let Some(p) = on_path("codex") {
-        return Ok(p);
-    }
-    if !cfg!(windows) {
-        return Ok(PathBuf::from("codex")); // the desktop install dir below is Windows-only
-    }
+    // Windows: the desktop app's own CLI first, so nothing on PATH displaces a working install.
     let dir = home.join("AppData").join("Local").join("OpenAI").join("Codex").join("bin");
-    std::fs::read_dir(&dir)
+    let desktop = std::fs::read_dir(&dir)
         .ok()
         .into_iter()
         .flatten()
         .flatten()
         .map(|d| d.path().join("codex.exe"))
-        .filter(|p| p.is_file())
-        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-        .ok_or_else(|| "codex.exe not found (no CODEX_CLI_PATH, no install dir)".into())
+        .filter(|p| cfg!(windows) && p.is_file())
+        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    // Then PATH, where the npm, Homebrew and standalone installs put it.
+    match desktop.or_else(|| on_path("codex")) {
+        Some(p) => Ok(p),
+        None if !cfg!(windows) => Ok(PathBuf::from("codex")),
+        None => Err("codex.exe not found (no CODEX_CLI_PATH, no install dir, not on PATH)".into()),
+    }
 }
 
 /// The prompt a woken agent receives: recent chat, the triggering detail, and the reply contract.

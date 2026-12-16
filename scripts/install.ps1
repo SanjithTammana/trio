@@ -16,6 +16,8 @@
     # The OS's architecture, not this PowerShell's: x64 PowerShell under emulation on ARM64 reports AMD64.
     $os = try { [string][System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { '' }
     $arm = $os -eq 'Arm64' -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64'
+    # Windows PowerShell 5.1 under x64 emulation can report X64 everywhere above; the CPU does not (12 = ARM64).
+    if (-not $arm) { $arm = @(Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Where-Object { $_.Architecture -eq 12 }).Count -gt 0 }
     $target = if ($arm) { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
     $version = $env:TRIO_VERSION
     if (-not $version) {
@@ -30,7 +32,7 @@
     try {
         Write-Host "Downloading $name.zip from $base"
         try { Invoke-WebRequest "$base/$name.zip" -OutFile "$tmp\$name.zip" -UseBasicParsing }
-        catch { throw "$version has no $name.zip ($($_.Exception.Message)); see https://github.com/$repo/releases" }
+        catch { throw "could not download $name.zip ($($_.Exception.Message)); check https://github.com/$repo/releases that $version has it" }
         Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile "$tmp\SHA256SUMS.txt" -UseBasicParsing
         $want = @(Get-Content "$tmp\SHA256SUMS.txt" | Where-Object { ($_ -split '\s+\*?')[1] -eq "$name.zip" } | ForEach-Object { ($_ -split '\s+')[0].ToLower() } | Select-Object -Unique)
         if ($want.Count -ne 1) { throw "SHA256SUMS.txt lists $name.zip $($want.Count) different ways" }
