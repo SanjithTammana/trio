@@ -929,7 +929,8 @@ impl Room {
             for e in self.github[i].take() {
                 // A PR's tip row is dated by the PR's last update, which comments and labels also
                 // move: one that only changed its date is not a new observation.
-                if self.gh_rows.get(&e.id).is_some_and(|old| *old == e || (e.id.ends_with(":tip") && old.body == e.body)) {
+                let same_tip = |a: &Body, b: &Body| matches!((a, b), (Body::Commit { sha: x, merged: m, .. }, Body::Commit { sha: y, merged: n, .. }) if x == y && m == n);
+                if self.gh_rows.get(&e.id).is_some_and(|old| *old == e || (e.id.ends_with(":tip") && same_tip(&old.body, &e.body))) {
                     continue;
                 }
                 if let Err(err) = append(&self.ledger, &e) {
@@ -1379,9 +1380,10 @@ impl Room {
 
     /// Approve (commit what the gate froze) or reject (keep it uncommitted, said in the chat for
     /// the agent's next turn). A commit that fails keeps the gate.
-    /// `tree` names the change you saw, so a page showing an older one cannot approve a newer one.
-    pub fn decide(&mut self, name: &str, tree: &str, approve: bool) -> Result<(), String> {
-        let g = self.gates.get(name).filter(|g| g.tree == tree).cloned().ok_or("that change is no longer waiting (decided, or replaced by a newer one)")?;
+    /// `id` names the change you saw (`Gate::id`), so a page showing an older one cannot
+    /// approve a newer one.
+    pub fn decide(&mut self, name: &str, id: &str, approve: bool) -> Result<(), String> {
+        let g = self.gates.get(name).filter(|g| g.id() == id).cloned().ok_or("that change is no longer waiting (decided, or replaced by a newer one)")?;
         if approve {
             self.commit_gate(&g)?;
         } else {
@@ -2794,7 +2796,7 @@ mod tests {
         let root = git_room("modes");
         let wts = root.join("wts");
         // An Antigravity agent whose "CLI" adds a line to a file in its worktree and echoes its argv.
-        let note = wts.join("gem-xf1").join("note.txt");
+        let note = wts.join("gem").join("xf1").join("note.txt");
         #[cfg(windows)]
         let wake = format!(r#"["cmd", "/C", "echo", "hi", ">>", '{}', "&", "echo", "ran", "--mode", "plan", "--add-dir", "repo"]"#, note.display());
         #[cfg(unix)]
@@ -2818,7 +2820,7 @@ mod tests {
         room.tick();
         let l = say_and_settle(&root, &mut room, "sanjith", "@gem XF1 add a note").await;
         let r = reply(&l);
-        assert!(r.contains("--mode accept-edits") && r.contains("--sandbox") && r.contains("gem-xf1") && !r.contains("--add-dir repo"), "{r}\n{}", l.lines().filter(|x| x.contains("status")).collect::<Vec<_>>().join("\n"));
+        assert!(r.contains("--mode accept-edits") && r.contains("--sandbox") && r.contains("xf1") && !r.contains("--add-dir repo"), "{r}\n{}", l.lines().filter(|x| x.contains("status")).collect::<Vec<_>>().join("\n"));
         assert!(l.contains("committed"), "{l}");
         assert_eq!(git(&root, &["log", "-1", "--format=%s", "gem/trio-xf1"]).split_whitespace().next(), Some("XF1"));
         assert_eq!(git(&root, &["status", "--porcelain", "--untracked-files=no"]), "", "main checkout untouched");
@@ -2844,18 +2846,18 @@ mod tests {
         drop(room);
         let mut room = Room::open(&root).unwrap();
         room.tick();
-        let seen = room.gates.get("gem-xf1").expect("kept in .trio/gates.json").tree.clone();
-        assert!(room.decide("gem-xf1", &seen, false).is_ok() && room.gates.is_empty());
+        let seen = room.gates.get("gem/trio-xf1").expect("kept in .trio/gates.json").id();
+        assert!(room.decide("gem/trio-xf1", &seen, false).is_ok() && room.gates.is_empty());
         assert_eq!(commits(), before);
         std::fs::write(&note, "again").unwrap();
         say_and_settle(&root, &mut room, "sanjith", "@gem XF1 revise").await;
-        let newer = room.gates["gem-xf1"].tree.clone();
+        let newer = room.gates["gem/trio-xf1"].id();
         assert_ne!(newer, seen);
-        assert!(room.decide("gem-xf1", &seen, true).is_err(), "a page showing the older change cannot approve the newer one");
-        room.decide("gem-xf1", &newer, true).unwrap();
+        assert!(room.decide("gem/trio-xf1", &seen, true).is_err(), "a page showing the older change cannot approve the newer one");
+        room.decide("gem/trio-xf1", &newer, true).unwrap();
         assert_ne!(commits(), before, "approved and committed");
-        assert!(room.decide("gem-xf1", &newer, true).is_err(), "decided once");
-        let _ = git(&root, &["worktree", "remove", "--force", &wts.join("gem-xf1").to_string_lossy()]);
+        assert!(room.decide("gem/trio-xf1", &newer, true).is_err(), "decided once");
+        let _ = git(&root, &["worktree", "remove", "--force", &wts.join("gem").join("xf1").to_string_lossy()]);
         let _ = std::fs::remove_dir_all(root);
     }
 

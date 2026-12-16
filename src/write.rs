@@ -91,9 +91,14 @@ pub struct Gate {
 }
 
 impl Gate {
-    /// One gate per agent and item, named like its worktree.
+    /// One gate per agent and item, named by its branch.
     pub fn name(&self) -> String {
-        Worktree::name(&self.agent, &self.item).unwrap_or_default()
+        self.branch().unwrap_or_default()
+    }
+
+    /// This change and no other: what it froze, on what.
+    pub fn id(&self) -> String {
+        format!("{}:{}", self.parent, self.tree)
     }
 
     pub fn branch(&self) -> Result<String, String> {
@@ -112,23 +117,29 @@ impl Gate {
     }
 }
 
-/// The mark Trio leaves on a branch it cut: `branch.<name>.trio = <room key>` in the repo's
-/// config, which git removes with the branch.
+/// The mark Trio leaves on a branch it cut: `branch.<name>.trio = <room key> <name>` in the
+/// repo's config. Git drops it with the branch, and a copy (`git branch -c`) carries the old
+/// name in its value, so it does not match.
 fn marker(branch: &str) -> String {
     format!("branch.{branch}.trio")
+}
+
+fn mark(branch: &str, owner: &str) -> String {
+    format!("{owner} {branch}")
 }
 
 /// `branch` carries this room's mark.
 fn owned(repo: &Path, branch: &str, owner: &str) -> Result<(), String> {
     match git_result(repo, &["config", "--get", &marker(branch)]) {
-        Ok(o) if o == owner => Ok(()),
+        Ok(o) if o == mark(branch, owner) => Ok(()),
         _ => Err(format!("{branch} was not cut by Trio for this room, and Trio only works on branches it cuts: rename or delete it")),
     }
 }
 
 impl Worktree {
-    pub fn name(handle: &str, item: &str) -> Result<String, String> {
-        Ok(format!("{}-{}", slug(handle)?, slug(item)?))
+    /// Its folder under the room's worktrees: `<handle>/<item>`, one-to-one like the branch.
+    pub fn folder(handle: &str, item: &str) -> Result<PathBuf, String> {
+        Ok(Path::new(&slug(handle)?).join(slug(item)?))
     }
 
     pub fn branch_for(handle: &str, item: &str) -> Result<String, String> {
@@ -138,10 +149,10 @@ impl Worktree {
     /// The room's worktree for `handle` on `item`: under `dir` when the room sets one, else
     /// under Trio's home (`paths::worktree`). Owned by the room's key.
     pub fn for_room(repo: &Path, room: &Path, dir: Option<&Path>, handle: &str, item: &str, base: &str) -> Result<Self, String> {
-        let name = Self::name(handle, item)?;
+        let folder = Self::folder(handle, item)?;
         let path = match dir {
-            Some(d) => room.join(d).join(&name),
-            None => crate::paths::worktree(room, &name).ok_or("no home folder for worktrees")?,
+            Some(d) => room.join(d).join(&folder),
+            None => crate::paths::worktree(room, &folder).ok_or("no home folder for worktrees")?,
         };
         Self::ensure(repo, path, handle, item, base, &crate::paths::room_key(room))
     }
@@ -178,7 +189,7 @@ impl Worktree {
             git_result(&wt.repo, &["worktree", "add", &p, &wt.branch])?;
         } else {
             git_result(&wt.repo, &["worktree", "add", "-b", &wt.branch, &p, base])?;
-            git_result(&wt.repo, &["config", &marker(&wt.branch), owner])?;
+            git_result(&wt.repo, &["config", &marker(&wt.branch), &mark(&wt.branch, owner)])?;
         }
         Ok(wt)
     }
@@ -216,9 +227,10 @@ mod tests {
 
     #[test]
     fn names_are_one_to_one_but_for_case() {
-        assert_eq!(Worktree::name("Codex", "XF1").unwrap(), "codex-xf1");
+        assert_eq!(Worktree::folder("Codex", "XF1").unwrap(), Path::new("codex").join("xf1"));
         assert_eq!(Worktree::branch_for("codex", "#cleanup").unwrap(), "codex/trio-@cleanup");
-        assert_eq!(Worktree::name("codex", "item 16").unwrap(), "codex-item+16");
+        assert_eq!(Worktree::branch_for("codex", "item 16").unwrap(), "codex/trio-item+16");
+        assert_ne!(Worktree::folder("a", "b-c").unwrap(), Worktree::folder("a-b", "c").unwrap());
         let ids = ["#item-16", "item 16", "item-16", "web:XF1", "web-XF1", "web_XF1", "a b", "a+b", "a=2b=", "a@b", "#a"];
         let mut seen = std::collections::HashMap::new();
         for id in ids {
@@ -227,7 +239,7 @@ mod tests {
         }
         assert!(same_item("XF1", "xf1"));
         for (h, i) in [("codex", "../"), ("", "XF1"), ("codex", "-x"), ("codex", "a..b"), ("codex", "x.lock")] {
-            assert!(Worktree::name(h, i).is_err(), "{h} {i}");
+            assert!(Worktree::folder(h, i).is_err(), "{h} {i}");
         }
     }
 
@@ -265,6 +277,8 @@ mod tests {
         let theirs = home.join("trio").join("codex-theirs");
         g(&["worktree", "add", "-q", "-b", "codex/trio-theirs", &theirs.to_string_lossy(), "main"]);
         assert!(ensure(&theirs, "theirs").is_err(), "a matching checkout is not proof Trio cut it");
+        g(&["branch", "-c", "codex/trio-xf1", "codex/trio-copy"]);
+        assert!(ensure(&home.join("trio").join("codex-copy"), "copy").is_err(), "a copy does not inherit the mark");
         assert!(ensure(&repo, "XF1").is_err(), "the main checkout is not codex's worktree");
         let _ = g(&["worktree", "remove", "--force", &theirs.to_string_lossy()]);
         let _ = g(&["worktree", "remove", "--force", &wt.path.to_string_lossy()]);

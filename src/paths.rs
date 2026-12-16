@@ -48,6 +48,6 @@ pub fn room_key(dir: &Path) -> String {
 
 /// Where Trio cuts an agent's worktree for a room: under Trio's home, outside the repository,
 /// so the main checkout never sees it as untracked files.
-pub fn worktree(room: &Path, name: &str) -> Option<PathBuf> {
+pub fn worktree(room: &Path, name: &Path) -> Option<PathBuf> {
     Some(trio_home()?.join("worktrees").join(room_key(room)).join(name))
 }

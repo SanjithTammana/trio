@@ -152,7 +152,7 @@ fn snapshot(room: &Room, token: &str, room_id: &str) -> serde_json::Value {
         "room_id": room_id,
         "rev": room.rev,
         "paused": room.cfg.paused,
-        "gates": room.gates.iter().map(|(name, g)| serde_json::json!({ "name": name, "agent": g.agent, "item": g.item, "branch": g.branch().unwrap_or_default(), "tree": g.tree, "files": g.files, "summary": g.summary })).collect::<Vec<_>>(),
+        "gates": room.gates.iter().map(|(name, g)| serde_json::json!({ "name": name, "agent": g.agent, "item": g.item, "branch": g.branch().unwrap_or_default(), "id": g.id(), "files": g.files, "summary": g.summary })).collect::<Vec<_>>(),
         "hop": room.hop(),
         "budget": room.cfg.hop_budget,
         "me": room.me(),
@@ -263,7 +263,7 @@ async fn pause(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<Pa
 struct GateReq {
     token: String,
     name: String,
-    tree: String,
+    id: String,
     approve: bool,
 }
 
@@ -272,7 +272,7 @@ async fn gate(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<Gat
     if !allowed(&app, &headers, &r.token) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match change(&app, |room| room.decide(&r.name, &r.tree, r.approve)) {
+    match change(&app, |room| room.decide(&r.name, &r.id, r.approve)) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::CONFLICT, e).into_response(),
     }

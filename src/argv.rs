@@ -106,7 +106,7 @@ impl Argv {
             // others would stay writable.
             if let Setting::Flag(names) = e.setting {
                 let opts = next.options();
-                let given = opts.iter().filter(|a| names.contains(&a.as_str())).count();
+                let given = opts.iter().filter(|a| names.iter().any(|n| *a == n || a.strip_prefix(n).is_some_and(|v| v.starts_with('=')))).count();
                 let extra = next.find(e.setting).is_some_and(|i| opts.get(i + 1).is_some_and(|a| !a.starts_with('-')));
                 if given > 1 || extra {
                     return Err(format!("its wake gives {} more than one value", names[names.len() - 1]));
@@ -164,6 +164,8 @@ mod tests {
         assert!(two.apply(E, "/wt").unwrap_err().contains("more than one value"), "/shared would stay writable");
         let mut twice = w(&["claude", "--mode", "plan", "--add-dir", "/repo", "--add-dir", "/shared"]);
         assert!(twice.apply(E, "/wt").is_err(), "the second --add-dir would stay");
+        let mut eq = w(&["claude", "--mode", "plan", "--add-dir", "/repo", "--add-dir=/shared"]);
+        assert!(eq.apply(E, "/wt").is_err(), "the = spelling counts too");
         let after = w(&["acp", "--", "--model", "x"]);
         assert_eq!(after.get(MODEL), None, "after -- it is the prompt, not an option");
         let mut dashdash = w(&["acp", "--mode", "plan", "--", "{prompt}"]);
