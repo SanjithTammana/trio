@@ -170,10 +170,9 @@ impl Link {
         }
         if self.remote_only {
             let merged = pr.state == "MERGED";
-            // Dated when the branch last moved (the merge, else the PR's last update), so a cold
-            // replay orders a push after anything that happened between it and the opening.
-            let moved = if merged { pr.merged_at.as_deref().and_then(local) } else { None };
-            let at = moved.or_else(|| local(&pr.updated_at)).unwrap_or_else(|| opened.clone());
+            // A merge is dated when it happened; an open PR's tip keeps its opening date, since
+            // `updatedAt` also moves for comments and labels and would re-record an unmoved tip.
+            let at = if merged { pr.merged_at.as_deref().and_then(local).or_else(|| local(&pr.updated_at)).unwrap_or_else(|| opened.clone()) } else { opened.clone() };
             out.push(Event {
                 id: format!("{id}:tip"),
                 at,
@@ -328,10 +327,10 @@ mod tests {
     }
 
     #[test]
-    fn an_open_prs_tip_is_dated_when_it_last_moved() {
+    fn a_tip_is_dated_by_its_merge_and_an_open_one_never_moves_for_metadata() {
         let evs = link(true).events(&pr("OPEN", false, Vec::new()));
         let tip = evs.iter().find(|e| e.id.ends_with(":tip")).expect("tip row");
-        assert_eq!(Some(tip.at.clone()), local("2026-11-24T16:00:00Z"), "updated, not opened: a push sorts after what came between");
+        assert_eq!(Some(tip.at.clone()), local("2026-11-24T15:00:00Z"), "opened: a comment bumping updatedAt must not re-record it");
         let merged = link(true).events(&pr("MERGED", false, Vec::new()));
         assert_eq!(Some(merged.iter().find(|e| e.id.ends_with(":tip")).unwrap().at.clone()), local("2026-11-24T17:00:00Z"));
     }

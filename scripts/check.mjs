@@ -39,14 +39,22 @@ function run(name, cmd, cmdArgs, opts = {}) {
   return { ok, out: (r.stdout || '') + (r.stderr || '') };
 }
 
-const rust = changed.filter((f) => /^(src|tests)\/.*\.rs$/.test(f) || f === 'Cargo.toml');
-const web = changed.filter((f) => f.startsWith('web/src/'));
+// Anything a module filter cannot place (build script, the native app, manifests) runs it all.
+const wide = (f) => /^(build\.rs|Cargo\.(toml|lock)|app\/|tests\/)/.test(f);
+const rust = changed.filter((f) => /^(src|tests|app)\/.*\.rs$/.test(f) || wide(f));
+const web = changed.filter((f) => f.startsWith('web/'));
 
 if (rust.length) {
   const lint = run('clippy', 'cargo', ['clippy', '--release', '--workspace', '--all-targets', '--', '-D', 'warnings']);
   if (!lint.ok) console.log(lint.out.split('\n').filter((l) => /^(warning|error)|-->/.test(l)).slice(0, 30).join('\n'));
+  // It does not compile: the tests would only say so again, 20 s later.
+  if (!lint.ok && /error\[E\d+\]|could not compile/.test(lint.out)) {
+    console.log('FAILED: does not compile');
+    process.exit(1);
+  }
   const mods = new Set(rust.map((f) => f.replace(/^src\//, '').replace(/(\/mod)?\.rs$/, '').replace(/\//g, '::')));
-  const full = all || [...mods].some((m) => SHARED.has(m.split('::')[0])) || rust.some((f) => f.startsWith('tests/') || f === 'Cargo.toml');
+  // Cargo takes one test filter: more than one changed module runs everything.
+  const full = all || mods.size > 1 || [...mods].some((m) => SHARED.has(m.split('::')[0])) || rust.some(wide);
   const filters = full ? [] : [...mods].map((m) => `${m}::`);
   const t = run(`tests ${full ? '(all)' : filters.join(' ')}`, 'cargo', ['test', '--release', '--workspace', ...filters, '--', '-Z', 'unstable-options', '--format', 'json', '--report-time']);
   const tests = t.out.split('\n').filter((l) => l.startsWith('{')).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((e) => e && e.type === 'test' && e.event !== 'started');

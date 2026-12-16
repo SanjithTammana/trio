@@ -39,7 +39,7 @@ impl Argv {
         let w = &self.0;
         match s {
             Setting::Flag(names) => w.iter().position(|a| names.contains(&a.as_str())).map(|i| i + 1).filter(|&i| i < w.len()),
-            Setting::Config(key) => (1..w.len()).find(|&i| w[i - 1] == "-c" && w[i].split_once('=').is_some_and(|(k, _)| k == key)),
+            Setting::Config(key) => (1..w.len()).find(|&i| matches!(w[i - 1].as_str(), "-c" | "--config") && w[i].split_once('=').is_some_and(|(k, _)| k == key)),
             Setting::Switch(name) => w.iter().position(|a| a == name),
         }
     }
@@ -54,13 +54,12 @@ impl Argv {
         })
     }
 
-    /// Where a new setting goes: after the model's value, else before a trailing `-` (stdin),
-    /// else at the end.
+    /// Where a new setting goes: after the model's value, else before `--` (after which nothing
+    /// is an option) or a trailing `-` (stdin), else at the end.
     fn slot(&self) -> usize {
         match self.find(MODEL) {
             Some(i) => i + 1,
-            None if self.0.last().is_some_and(|a| a == "-") => self.0.len() - 1,
-            None => self.0.len(),
+            None => self.0.iter().position(|a| a == "--").unwrap_or(if self.0.last().is_some_and(|a| a == "-") { self.0.len() - 1 } else { self.0.len() }),
         }
     }
 
@@ -97,6 +96,12 @@ impl Argv {
     pub fn apply(&mut self, edits: &[Edit], v: &str) -> Result<(), String> {
         let mut next = self.clone();
         for e in edits {
+            // `--add-dir a b`: a flag holding several values would keep the others after the edit.
+            if let (Setting::Flag(_), Some(i)) = (e.setting, next.find(e.setting))
+                && next.0.get(i + 1).is_some_and(|a| !a.starts_with('-'))
+            {
+                return Err(format!("its wake gives {} more than one value", next.0[i - 1]));
+            }
             if let Some(want) = e.from
                 && next.get(e.setting) != Some(want)
             {
@@ -145,11 +150,18 @@ mod tests {
         let mut odd = w(&["agy", "--mode", "auto", "--add-dir", "/repo"]);
         assert!(odd.apply(E, "/wt").is_err());
         assert_eq!(odd, w(&["agy", "--mode", "auto", "--add-dir", "/repo"]), "untouched");
+        let mut two = w(&["claude", "--mode", "plan", "--add-dir", "/repo", "/shared", "--resume", "s"]);
+        assert!(two.apply(E, "/wt").unwrap_err().contains("more than one value"), "/shared would stay writable");
+        let mut dashdash = w(&["acp", "--mode", "plan", "--", "{prompt}"]);
+        dashdash.set(Setting::Switch("--sandbox"), "");
+        assert_eq!(dashdash.0[3], "--sandbox", "options stay before --");
     }
 
     #[test]
     fn a_config_key_is_matched_whole_and_only_after_dash_c() {
         let a = w(&["codex", "model_reasoning_effort=\"x\"", "-c", "model_reasoning_effort_extra=1"]);
         assert_eq!(a.get(Setting::Config("model_reasoning_effort")), None);
+        let b = w(&["codex", "--config", "model_reasoning_effort=\"high\""]);
+        assert_eq!(b.get(Setting::Config("model_reasoning_effort")), Some("\"high\""), "the long spelling too");
     }
 }

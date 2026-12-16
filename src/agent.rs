@@ -203,6 +203,8 @@ struct Run {
     /// The model this run was started on (an override can differ from the agent's own), for
     /// pricing its tokens.
     model: Option<String>,
+    /// The worktree this run may write in, when it may.
+    write: Option<crate::write::WriteRun>,
 }
 
 /// A finished run. `reply` is set only for a successful, complete answer; anything else is a
@@ -216,6 +218,8 @@ pub struct Reaped {
     pub cost: Option<f64>,
     /// The run failed on a usage limit: out until then.
     pub stop: Option<crate::usage::Stop>,
+    /// The worktree the run could write in: its changes are Trio's to commit or gate.
+    pub write: Option<crate::write::WriteRun>,
 }
 
 const ERR_TAIL: usize = 8 * 1024;
@@ -243,7 +247,7 @@ impl Reaped {
             Some((t, true)) if !t.trim().is_empty() => (Some(t), None),
             _ => (None, Some("finished without a reply".into())),
         };
-        Self { exit, reply, problem, cost: None, stop: None }
+        Self { exit, reply, problem, cost: None, stop: None, write: None }
     }
 }
 
@@ -267,12 +271,15 @@ pub struct CliAgent {
     run: Option<Run>,
     /// A wake for the next run only (a per-message model override); cleared after the attempt.
     pub once: Option<Vec<String>>,
+    /// Write access for the next run only; it belongs to the run once that starts, so an
+    /// attempt that never starts leaves no writer behind.
+    pub write_next: Option<crate::write::WriteRun>,
 }
 
 impl CliAgent {
     pub fn new(name: &str, hue: &'static str, cfg: AgentConfig) -> Self {
         let mirror = FileMirror(cfg.transcript.clone());
-        Self { name: name.to_string(), hue, cfg, mirror, run: None, once: None }
+        Self { name: name.to_string(), hue, cfg, mirror, run: None, once: None, write_next: None }
     }
 
     /// Reap a finished run once. The reply is the run's own `{out}` file when the template has
@@ -319,11 +326,17 @@ impl CliAgent {
         let reply = run.file.as_deref().and_then(read_reply_file).or(stdout);
         let mut r = Reaped::judge(code, reply);
         r.cost = parsed.cost;
+        r.write = run.write.take();
         if code != 0 {
             let plain = if parsed.structured { "" } else { text.as_str() };
             r.stop = crate::usage::limit_stop(&format!("{}\n{err}\n{plain}", parsed.error_text), chrono::Local::now());
         }
         Some(r)
+    }
+
+    /// The worktree the current run may write in.
+    pub fn writing(&self) -> Option<&crate::write::WriteRun> {
+        self.run.as_ref().and_then(|r| r.write.as_ref())
     }
 
     /// Kill the run and everything it started (the CLI's own children included).
@@ -443,7 +456,7 @@ impl Agent for CliAgent {
             let kept = tail.len() - cut;
             (String::from_utf8_lossy(&buf).into_owned(), rest == 0, String::from_utf8_lossy(&tail[cut..]).into_owned(), kept == rest)
         });
-        self.run = Some(Run { child, tree, out, err, file: if uses_file { file } else { None }, exit: None, model });
+        self.run = Some(Run { child, tree, out, err, file: if uses_file { file } else { None }, exit: None, model, write: self.write_next.take() });
         Ok(())
     }
 }

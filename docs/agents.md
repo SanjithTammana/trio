@@ -86,20 +86,22 @@ mode = "supervised"
 | Mode | A run for a message naming an item (`@codex XF1 fix the parser`) |
 |---|---|
 | `read` | Reads, reviews, plans and replies, with the read-only flags it was bound with. |
-| `worktree` | Edits in its own worktree, branch `<handle>/trio-<item>` cut from the base branch. After the run, Trio commits the changes on that branch with the agent's summary as the message. |
-| `supervised` | The same, but the changes wait as a card in the status island: **Approve** commits them, **Reject** leaves them uncommitted for the agent to revise (the chat says so, and it sees that on its next turn). |
+| `worktree` | Edits in its own worktree, branch `<handle>/trio-<item>` (lowercase) cut from the base branch. After the run, Trio commits the changes on that branch with the agent's summary as the message. |
+| `supervised` | The same, but the changes wait as a card in the status island of the browser view (`trio open <dir> --web`): **Approve** commits exactly what the run left, **Reject** leaves it uncommitted for the agent to revise (the chat says so, and it sees that on its next turn). Until you decide, that agent does not write on that item again. Cards are kept in `.trio/gates.json`, so they outlast a restart. |
 
 - A message that names no item, or an item another agent is writing right now, runs read-only and the chat says why.
 - A run that ends without an answer never commits on its own: its changes wait for approval in either mode.
 - Claude Code and Antigravity get the worktree as their only extra folder (`--add-dir`), in place of the repository they read, because their edit permission covers every such folder. Codex keeps its read-everywhere sandbox and gets the worktree as its one writable root. ACP and command agents always read only.
-- Trio never merges, pushes, rebases or deletes a branch. Worktrees stay until you remove them (`git worktree remove <path>`).
+- Trio never merges, pushes, rebases or deletes a branch, and never adopts one it did not cut: if `<handle>/trio-<item>` already exists without Trio's worktree, the run reads only until you rename or delete it. Worktrees stay until you remove them (`git worktree remove <path>`).
+- Trio commits with git plumbing (`write-tree`, `commit-tree`, then `update-ref` only if the branch has not moved). Your commit hooks do not run on these commits, and nothing is checked out.
+- The agent's own session folder (its working directory, which holds no repository) also stays writable.
 
 **What holds, and why:**
 
 1. *An agent writes only where its mode, capped by the room, allows.* `mode_of` is `min(agent, room)` over the order read < supervised < worktree, and is read for every harness that has no write edits. The room's cap is read when the room opens: a replay or an edit to room.toml while it runs never raises it.
 2. *A wake is made writable completely, or not at all.* Each preset lists the exact read-only value every edit replaces (`--permission-mode default`, `sandbox_mode="read-only"`, `--mode plan`). The edits are applied to a copy, and the copy replaces the wake only if every one of them found what it expected. A wake bound in any other way stays read-only.
-3. *Trio commits only on the agent's own branch.* Commits run inside the worktree, whose branch is `<handle>/trio-<item>`. Cutting it with `git worktree add -b` does not move the base branch, and nothing else Trio runs changes a branch.
-4. *One writer per item at a time.* A write run is recorded from its start to its end. A second agent's write run on the same item is refused while that record exists.
+3. *Trio commits only on the agent's own branch, and only what was frozen.* When a run ends, its changes are frozen as a git tree. A commit is that tree on `refs/heads/<handle>/trio-<item>`, a name recomputed from the agent and item at commit time and never read from a file. The branch moves only if it is still where it was read. Cutting a worktree with `git worktree add -b` does not move the base branch, a reused worktree must be on that branch in that repository, and nothing else Trio runs changes a branch.
+4. *One writer per item at a time.* Write access is part of the run itself: it exists only once the run has started, and goes when the run is reaped. A replay keeps it with the running process. A second agent's write run on the same item (compared as branch names) is refused while one exists.
 
 These are checks inside Trio, in the same OS account as the agents. An agent with a shell can still run git itself. That is why Codex keeps its sandbox and the others get edit-only permission modes, but it is not an OS-level boundary.
 

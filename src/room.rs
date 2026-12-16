@@ -316,35 +316,16 @@ fn repos_named(cfg: &RoomCfg, root: &Path) -> Vec<(String, PathBuf, Option<Strin
     all
 }
 
+/// The gates a room left waiting (`.trio/gates.json`); none when there is no such file.
+fn load_gates(root: &Path) -> std::collections::BTreeMap<String, crate::write::Gate> {
+    std::fs::read_to_string(crate::paths::RoomDir::of(root).dir().join("gates.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
 /// Every repo a room watches, labelled when there is more than one.
 pub fn repos_of(cfg: &RoomCfg, root: &Path) -> Vec<(Option<String>, PathBuf, Option<String>)> {
     let all = repos_named(cfg, root);
     let many = all.len() > 1;
     all.into_iter().map(|(name, path, base)| (many.then_some(name), path, base)).collect()
-}
-
-/// An agent's run with write access.
-struct Writing {
-    item: String,
-    wt: crate::write::Worktree,
-    mode: crate::write::Mode,
-}
-
-/// Changes an agent made that wait for your approval.
-#[derive(Debug, Clone, Serialize)]
-pub struct Gate {
-    pub agent: String,
-    pub item: String,
-    #[serde(skip)]
-    pub wt: crate::write::Worktree,
-    pub files: usize,
-    pub summary: String,
-}
-
-impl Gate {
-    pub fn name(&self) -> String {
-        format!("{}-{}", self.agent, self.item)
-    }
 }
 
 #[derive(Default)]
@@ -425,10 +406,8 @@ pub struct Room {
     usage_shown: String,
     /// Model/effort changes in room.toml already refused for a live refresh, so each is said once.
     refused_refresh: std::collections::HashSet<String>,
-    /// Agents running with write access: the item and worktree of each run.
-    writing: HashMap<String, Writing>,
-    /// Changes waiting for your approval, by worktree name.
-    pub gates: std::collections::BTreeMap<String, Gate>,
+    /// Changes waiting for your approval, by gate name; kept in `.trio/gates.json`.
+    pub gates: std::collections::BTreeMap<String, crate::write::Gate>,
     /// An imported file was edited in place, or a file was cut short: replay the room on this tick.
     replay: bool,
     ledger_replaced: bool,
@@ -509,6 +488,7 @@ impl Room {
         if watch {
             crate::model::add_item_prefixes(&cfg.item_prefixes);
         }
+        let gates = load_gates(&root);
         let ledger = dir.join("room.jsonl");
         let mut sources: Vec<Box<dyn Source + Send>> = Vec::new();
         for imp in &cfg.import {
@@ -571,8 +551,7 @@ impl Room {
             relabel,
             usage_shown: String::new(),
             refused_refresh: Default::default(),
-            writing: HashMap::new(),
-            gates: Default::default(),
+            gates,
             replay: false,
             ledger_replaced: false,
             route_from: 0,
@@ -1297,6 +1276,7 @@ impl Room {
             Some(a) => {
                 let d = a.wake_if_allowed(&prompt, &guard);
                 a.once = None; // used by this run, or dropped with the attempt
+                a.write_next = None;
                 d
             }
             None => WakeDecision::Disabled,
@@ -1309,7 +1289,6 @@ impl Room {
                 self.record(&e.from, Body::RunStarted { agent: t.to_string(), hop: self.hop, trigger: e.id.clone() });
             }
             other => {
-                self.writing.remove(t);
                 self.record("trio", Body::Status { text: clip(&format!("{t} not woken: {other:?}"), 120) });
             }
         }
@@ -1328,74 +1307,96 @@ impl Room {
 
     /// Give `t`'s next run write access in its worktree for the item `e` is about, when its mode
     /// allows: the note for its prompt. An error leaves the run read-only (the caller says why).
+    /// The access belongs to the run only once it starts (`CliAgent::write_next`).
     fn prepare_write(&mut self, t: &str, e: &Event) -> Result<Option<String>, String> {
+        use crate::write::{Mode, Worktree, WriteRun};
         let mode = self.mode_of(t);
         if !mode.writes() {
             return Ok(None);
         }
         let Body::Message { items, .. } = &e.body else { return Ok(None) };
         let item = items.first().ok_or("the message names no item to work on")?;
-        if let Some((other, _)) = self.writing.iter().find(|(h, w)| *h != t && w.item == *item) {
-            return Err(format!("{} is writing {item}", cap(other)));
+        use crate::write::same_item;
+        if let Some(other) = self.agents.iter().find(|(h, a)| *h != t && a.writing().is_some_and(|w| same_item(&w.item, item))).map(|(h, _)| h.clone()) {
+            return Err(format!("{} is writing {item}", cap(&other)));
+        }
+        if self.gates.values().any(|g| g.agent == t && same_item(&g.item, item)) {
+            return Err(format!("its last change on {item} waits for your decision"));
         }
         let (_, repo, base) = repos_of(&self.cfg, &self.root).into_iter().next().ok_or("the room has no repository")?;
         let base = crate::gitwatch::base_branch(&repo, base.as_deref()).ok_or("its repository has no base branch")?;
-        let wt = crate::write::Worktree::for_room(&repo, &self.root, self.cfg.worktrees.as_deref(), t, item, &base)?;
+        let wt = Worktree::for_room(&repo, &self.root, self.cfg.worktrees.as_deref(), t, item, &base)?;
         let a = self.agents.get_mut(t).ok_or("no such agent")?;
         let mut argv = crate::argv::Argv::new(a.once.as_deref().unwrap_or(&a.cfg.wake));
         argv.apply(a.cfg.harness(t).write, &wt.path.display().to_string())?;
         a.once = Some(argv.0);
-        let after = if mode == crate::write::Mode::Supervised { format!("once {} approves them", self.me()) } else { "when your turn ends".into() };
+        let after = if mode == Mode::Supervised { format!("once {} approves them", self.me()) } else { "when your turn ends".into() };
         let note = format!(
             "[You may edit files in {}, the worktree of branch {} (cut from {base}). Edit only there. Trio commits your changes {after}, with your summary line as the message: do not commit, merge or push yourself.]",
             wt.path.display(),
             wt.branch
         );
         self.record("trio", Body::Status { text: clip(&format!("{} works on {item} in {} ({})", cap(t), wt.branch, mode.name()), 160) });
-        self.writing.insert(t.to_string(), Writing { item: item.clone(), wt, mode });
+        if let Some(a) = self.agents.get_mut(t) {
+            a.write_next = Some(WriteRun { item: item.clone(), wt, mode });
+        }
         Ok(Some(note))
     }
 
-    /// After a run with write access: commit what it changed (`worktree` mode, a run that
-    /// answered), or leave it waiting at a gate (`supervised`, or a run that did not answer).
-    fn after_write(&mut self, t: &str, answer: Option<&str>) {
-        let Some(w) = self.writing.remove(t) else { return };
-        let files = match w.wt.changes() {
-            Ok(c) if c.is_empty() => return,
-            Ok(c) => c.len(),
-            Err(err) => return self.record("trio", Body::Status { text: clip(&format!("{}'s worktree could not be read: {err}", cap(t)), 160) }),
+    /// After a run with write access: freeze what it changed, then commit it (`worktree` mode,
+    /// a run that answered) or leave it at a gate (`supervised`, or a run that did not answer).
+    fn after_write(&mut self, t: &str, w: Option<crate::write::WriteRun>, answer: Option<&str>) {
+        let Some(w) = w else { return };
+        let (tree, files) = match w.wt.snapshot() {
+            Ok(Some(x)) => x,
+            Ok(None) => return,
+            Err(err) => return self.record("trio", Body::Status { text: clip(&format!("{}'s changes on {} could not be read: {err}", cap(t), w.wt.branch), 160) }),
         };
-        let summary = answer.unwrap_or("(no answer)").to_string();
-        let gate = Gate { agent: t.to_string(), item: w.item, wt: w.wt, files, summary };
-        match answer {
-            Some(_) if w.mode == crate::write::Mode::Worktree => self.commit_gate(gate),
-            _ => {
-                self.record("trio", Body::Status { text: clip(&format!("{} changed {files} file(s) on {}: approve or reject in the window", cap(t), gate.wt.branch), 160) });
-                self.gates.insert(gate.name(), gate);
-            }
+        let gate = crate::write::Gate { agent: t.to_string(), item: w.item, tree, files, summary: answer.unwrap_or("(no answer)").to_string() };
+        if answer.is_some() && w.mode == crate::write::Mode::Worktree {
+            let _ = self.commit_gate(&gate);
+            return;
         }
+        self.record("trio", Body::Status { text: clip(&format!("{} changed {files} file(s) on {}: approve or reject it in the status island", cap(t), w.wt.branch), 160) });
+        self.gates.insert(gate.name(), gate);
+        self.save_gates();
     }
 
-    /// Commit a gate's changes on its branch and say so.
-    fn commit_gate(&mut self, g: Gate) {
-        let text = match g.wt.commit(&format!("{} {}", g.item, g.summary)) {
-            Ok(sha) => format!("committed {sha} on {}: {} file(s) by {}", g.wt.branch, g.files, cap(&g.agent)),
-            Err(err) => format!("{}'s changes on {} not committed: {err}", cap(&g.agent), g.wt.branch),
+    /// Commit a gate's frozen tree on its agent's branch, and say what happened.
+    fn commit_gate(&mut self, g: &crate::write::Gate) -> Result<(), String> {
+        let repo = repos_of(&self.cfg, &self.root).into_iter().next().map(|(_, p, _)| p).ok_or("the room has no repository")?;
+        let branch = g.branch()?;
+        let res = g.commit(&repo);
+        let text = match &res {
+            Ok(sha) => format!("committed {sha} on {branch}: {} file(s) by {}", g.files, cap(&g.agent)),
+            Err(err) => format!("{}'s changes on {branch} not committed: {err}", cap(&g.agent)),
         };
         self.record("trio", Body::Status { text: clip(&text, 160) });
+        res.map(|_| ())
     }
 
-    /// Approve (commit) or reject (keep uncommitted, and say so for the agent's next turn) a gate.
+    /// Approve (commit what the gate froze) or reject (keep it uncommitted, said in the chat for
+    /// the agent's next turn). A commit that fails keeps the gate.
     pub fn decide(&mut self, name: &str, approve: bool) -> Result<(), String> {
-        let g = self.gates.remove(name).ok_or("no such gate (already decided?)")?;
+        let g = self.gates.get(name).cloned().ok_or("no such gate (already decided?)")?;
         if approve {
-            self.commit_gate(g);
+            self.commit_gate(&g)?;
         } else {
-            let text = format!("{} rejected {}'s changes on {}: they stay uncommitted in its worktree for {} to revise", self.me(), cap(&g.agent), g.wt.branch, cap(&g.agent));
+            let text = format!("{} rejected {}'s changes on {}: they stay uncommitted in its worktree for {} to revise", self.me(), cap(&g.agent), g.branch().unwrap_or_default(), cap(&g.agent));
             self.record("trio", Body::Status { text: clip(&text, 160) });
         }
+        self.gates.remove(name);
+        self.save_gates();
         self.rev += 1;
         Ok(())
+    }
+
+    fn save_gates(&self) {
+        let path = crate::paths::RoomDir::of(&self.root).dir().join("gates.json");
+        let json = serde_json::to_string_pretty(&self.gates).unwrap_or_default();
+        if let Err(e) = std::fs::write(&path, json) {
+            eprintln!("trio: could not save {}: {e}", path.display());
+        }
     }
 
     /// Take `t`'s model and effort from room.toml as it is now, so `trio agent set` (or a change
@@ -1694,7 +1695,7 @@ impl Room {
                 }
                 self.record(&n, Body::RunFinished { agent: n.clone(), exit: r.exit, secs, cost: r.cost });
                 let answer = r.reply.as_deref().and_then(split_reply).map(|(s, _)| s);
-                self.after_write(&n, answer.as_deref());
+                self.after_write(&n, r.write.clone(), answer.as_deref());
                 // A usage limit: the agent is out until its reset, and the message it was woken
                 // for goes on by the same rules as a fresh one (rerouted or held).
                 if let Some(stop) = r.stop.clone() {
@@ -2787,7 +2788,7 @@ mod tests {
         let root = git_room("modes");
         let wts = root.join("wts");
         // An Antigravity agent whose "CLI" adds a line to a file in its worktree and echoes its argv.
-        let note = wts.join("gem-XF1").join("note.txt");
+        let note = wts.join("gem-xf1").join("note.txt");
         #[cfg(windows)]
         let wake = format!(r#"["cmd", "/C", "echo", "hi", ">>", '{}', "&", "echo", "ran", "--mode", "plan", "--add-dir", "repo"]"#, note.display());
         #[cfg(unix)]
@@ -2805,17 +2806,17 @@ mod tests {
         assert!(!wts.exists(), "no worktree in read mode");
         drop(room);
 
-        // worktree: write flags, a worktree on gem/trio-XF1, Trio commits; main untouched.
+        // worktree: write flags, a worktree on gem/trio-xf1, Trio commits; main untouched.
         std::fs::write(&toml, cfg("worktree", "worktree")).unwrap();
         let mut room = Room::open(&root).unwrap();
         room.tick();
         let l = say_and_settle(&root, &mut room, "sanjith", "@gem XF1 add a note").await;
         let r = reply(&l);
-        assert!(r.contains("--mode accept-edits") && r.contains("--sandbox") && r.contains("gem-XF1") && !r.contains("--add-dir repo"), "{r}\n{}", l.lines().filter(|x| x.contains("status")).collect::<Vec<_>>().join("\n"));
+        assert!(r.contains("--mode accept-edits") && r.contains("--sandbox") && r.contains("gem-xf1") && !r.contains("--add-dir repo"), "{r}\n{}", l.lines().filter(|x| x.contains("status")).collect::<Vec<_>>().join("\n"));
         assert!(l.contains("committed"), "{l}");
-        assert_eq!(git(&root, &["log", "-1", "--format=%s", "gem/trio-XF1"]).split_whitespace().next(), Some("XF1"));
+        assert_eq!(git(&root, &["log", "-1", "--format=%s", "gem/trio-xf1"]).split_whitespace().next(), Some("XF1"));
         assert_eq!(git(&root, &["status", "--porcelain", "--untracked-files=no"]), "", "main checkout untouched");
-        assert!(git(&root, &["log", "-1", "--format=%s", "main"]) != git(&root, &["log", "-1", "--format=%s", "gem/trio-XF1"]));
+        assert!(git(&root, &["log", "-1", "--format=%s", "main"]) != git(&root, &["log", "-1", "--format=%s", "gem/trio-xf1"]));
         // No item: read only, and it says why.
         let l = say_and_settle(&root, &mut room, "sanjith", "@gem anything new?").await;
         assert!(l.contains("reads only this run: the message names no item"), "{l}");
@@ -2826,11 +2827,18 @@ mod tests {
         let mut room = Room::open(&root).unwrap();
         room.tick();
         std::fs::write(&note, "changed").unwrap();
-        let commits = || git(&root, &["rev-list", "--count", "gem/trio-XF1"]);
+        let commits = || git(&root, &["rev-list", "--count", "gem/trio-xf1"]);
         let before = commits();
         let l = say_and_settle(&root, &mut room, "sanjith", "@gem XF1 again").await;
         assert!(l.contains("approve or reject"), "{l}");
         assert_eq!(commits(), before, "nothing committed before approval");
+        // While it waits, the agent does not write on that item again, and the gate survives a reopen.
+        let l = say_and_settle(&root, &mut room, "sanjith", "@gem XF1 more").await;
+        assert!(l.contains("waits for your decision"), "{l}");
+        drop(room);
+        let mut room = Room::open(&root).unwrap();
+        room.tick();
+        assert!(room.gates.contains_key("gem-XF1"), "kept in .trio/gates.json");
         assert!(room.decide("gem-XF1", false).is_ok() && room.gates.is_empty());
         assert_eq!(commits(), before);
         std::fs::write(&note, "again").unwrap();
@@ -2838,7 +2846,7 @@ mod tests {
         room.decide("gem-XF1", true).unwrap();
         assert_ne!(commits(), before, "approved and committed");
         assert!(room.decide("gem-XF1", true).is_err(), "decided once");
-        let _ = git(&root, &["worktree", "remove", "--force", &wts.join("gem-XF1").to_string_lossy()]);
+        let _ = git(&root, &["worktree", "remove", "--force", &wts.join("gem-xf1").to_string_lossy()]);
         let _ = std::fs::remove_dir_all(root);
     }
 

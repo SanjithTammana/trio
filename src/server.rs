@@ -152,7 +152,7 @@ fn snapshot(room: &Room, token: &str, room_id: &str) -> serde_json::Value {
         "room_id": room_id,
         "rev": room.rev,
         "paused": room.cfg.paused,
-        "gates": room.gates.iter().map(|(name, g)| serde_json::json!({ "name": name, "agent": g.agent, "item": g.item, "branch": g.wt.branch, "files": g.files, "summary": g.summary })).collect::<Vec<_>>(),
+        "gates": room.gates.iter().map(|(name, g)| serde_json::json!({ "name": name, "agent": g.agent, "item": g.item, "branch": g.branch().unwrap_or_default(), "files": g.files, "summary": g.summary })).collect::<Vec<_>>(),
         "hop": room.hop(),
         "budget": room.cfg.hop_budget,
         "me": room.me(),
