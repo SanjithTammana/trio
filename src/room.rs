@@ -679,6 +679,16 @@ impl Room {
         }
         // The operator's pause holds until they lift it, whatever room.toml says.
         fresh.cfg.paused = self.cfg.paused;
+        // A replay re-reads what the room shows, never what governs its runs: the spend caps,
+        // the hop budget, who the human is, and the agents with their routing order stay as the
+        // room opened (agents' model and effort follow room.toml through `refresh_agent`).
+        // Taking these from disk here would let an edit to room.toml plus a rewritten posts file
+        // lift a cap or move an attachment while the room runs. Reopen the room to change them.
+        std::mem::swap(&mut fresh.cfg.budget, &mut self.cfg.budget);
+        fresh.cfg.hop_budget = self.cfg.hop_budget;
+        std::mem::swap(&mut fresh.cfg.me, &mut self.cfg.me);
+        std::mem::swap(&mut fresh.cfg.agents, &mut self.cfg.agents);
+        std::mem::swap(&mut fresh.order, &mut self.order);
         // Arrival numbers keep rising, so a strip drawn before the replay is older than the room.
         fresh.arrival = self.arrival;
         std::mem::swap(&mut fresh.stops, &mut self.stops);
@@ -2182,6 +2192,30 @@ mod tests {
         let c = room.catchup(&crate::work::all(&room.graph, "sanjith")).expect("still unread after the replay");
         assert!(c.messages >= 1, "{c:?}");
         assert!(!room.mark_seen_upto(Some(upto)).unwrap(), "a strip from before the replay is stale");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_replay_keeps_the_caps_the_human_and_the_agents() {
+        let root = temp_room("replay-caps");
+        let toml = root.join(".trio/room.toml");
+        std::fs::write(&toml, "me = 'sanjith'\nrepo = ''\nhop_budget = 2\n[budget]\ncodex_usd_day = 3.0\n[[import]]\nfile = 'claude-posts.md'\nfrom = 'claude'\n[agents.codex]\nenabled = true\nharness = 'codex'\nwake = ['x']\n").unwrap();
+        let file = root.join("claude-posts.md");
+        std::fs::write(&file, "## 2026-11-23 09:00 XF1 started\nworking\n").unwrap();
+        let mut room = Room::open(&root).unwrap();
+        room.tick();
+        // While it runs: lift the cap, raise the hop budget, take the human's handle, add an
+        // agent listed first, then rewrite the posts file so the room replays.
+        std::fs::write(&toml, "me = 'codex'\nrepo = ''\nhop_budget = 99\n[[import]]\nfile = 'claude-posts.md'\nfrom = 'claude'\n[agents.aaa]\nenabled = true\nharness = 'codex'\nwake = ['y']\n[agents.codex]\nenabled = true\nharness = 'codex'\nwake = ['x']\n").unwrap();
+        std::fs::write(&file, "## 2026-11-23 09:00 XF1 started\nworking \n").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(5)).unwrap();
+        room.tick();
+        assert_eq!(room.cfg.budget.codex_usd_day, Some(3.0), "the cap stays");
+        assert_eq!(room.cfg.hop_budget, 2);
+        assert_eq!(room.me(), "sanjith");
+        assert_eq!(room.order, vec!["codex".to_string()], "no agent joins or reorders without a reopen");
+        let _ = room.usage("codex");
+        let _ = room.attached_to("codex");
         let _ = std::fs::remove_dir_all(root);
     }
 
