@@ -103,6 +103,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/models", get(models_list))
         .route("/api/agent", post(agent_model))
         .route("/api/gate", post(gate))
+        .route("/api/control", post(control))
         .route("/api/poke", post(poke))
         .route("/api/is", post(is_room))
         .route("/api/seen", post(seen))
@@ -153,6 +154,8 @@ fn snapshot(room: &Room, token: &str, room_id: &str) -> serde_json::Value {
         "rev": room.rev,
         "paused": room.cfg.paused,
         "gates": room.gates.iter().map(|(name, g)| serde_json::json!({ "name": name, "agent": g.agent, "item": g.item, "branch": g.branch().unwrap_or_default(), "id": g.id(), "files": g.files, "summary": g.summary })).collect::<Vec<_>>(),
+        "holds": room.holds.values().collect::<Vec<_>>(),
+        "constraints": room.constraints.values().collect::<Vec<_>>(),
         "hop": room.hop(),
         "budget": room.cfg.hop_budget,
         "me": room.me(),
@@ -257,6 +260,26 @@ async fn pause(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<Pa
     }
     change(&app, |room| room.set_paused(r.paused));
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(Deserialize)]
+struct ControlReq {
+    token: String,
+    verb: String,
+    item: String,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+/// Steer the work: hold, resume, constrain or clear an item.
+async fn control(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<ControlReq>) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match change(&app, |room| room.control(&r.verb, &r.item, r.text.as_deref())) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
 }
 
 #[derive(Deserialize)]

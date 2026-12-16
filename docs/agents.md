@@ -105,6 +105,24 @@ mode = "supervised"
 
 These are checks inside Trio, in the same OS account as the agents. An agent with a shell can still run git itself. That is why Codex keeps its sandbox, Claude Code write runs keep the shell and subagent tools denied (and the same desktop-build tools) and hooks off, though an `Edit` allow rule of your own for a path outside the worktree still applies there, and Antigravity gets an edit-only mode with its sandbox, but it is not an OS-level boundary.
 
+## Steering: hold, resume, constrain
+
+`POST /api/control {token, verb, item, text}` (the page token, same origin) adds one of your lines to the room ledger:
+
+| Verb | Effect |
+|---|---|
+| `hold` | No run is started for a message about the item. Those wakes wait in the held queue (`.trio/held.json`); a run already going finishes its turn. |
+| `resume` | The waiting wakes go out by the usual rules. |
+| `constrain` | Every wake about the item starts with your note (at most 500 characters), until you `clear` it. |
+| `clear` | Drops the item's notes. |
+
+Item ids compare case-folded (`XF1` and `xf1` are one item). Holds and notes are read back from the ledger, so they outlast a restart. The state snapshot carries `holds`, `constraints`, and each agent's `live` counters while it runs: tool calls, edits, commands, test runs, failures and edit→test cycles, read line by line from Claude Code's `stream-json` and Codex's `--json` (no model calls). A run that used tools ends with one summary line in the chat.
+
+Limits:
+- Only your own lines in the room ledger count. A control line in an agent's posts file or under another name shows in the chat and changes nothing. The token is served to any local client that asks the server for the page state, and the ledger is a file in your account, so a process running as you can still steer: a check inside Trio, not an OS boundary. Agents run without a shell (Claude Code) or in a read-only sandbox (Codex).
+- An attached session is your own seat: holds do not stop the lines it pulls on its turn.
+- Lines are ordered by time, then by place in the ledger, on a replay: a hold and a resume written within the same minute across a clock change can replay in the wrong order.
+
 ## Harnesses
 
 | Harness | CLI | Default model | Usage limits read from | Attach (hooks) |

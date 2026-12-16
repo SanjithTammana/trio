@@ -22,6 +22,7 @@ mod github;
 mod projects;
 mod graph;
 mod harness;
+mod live;
 mod hook;
 mod oslock;
 mod paths;

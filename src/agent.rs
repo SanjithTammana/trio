@@ -195,7 +195,9 @@ struct Run {
     tree: crate::proctree::Tree,
     /// Captured stdout: its first `OUT_CAP` bytes, whether that was all of it, and (when it was
     /// not) its last `OUT_TAIL` bytes, where structured output puts the turn's outcome.
-    out: tokio::task::JoinHandle<(String, bool, String, bool)>,
+    out: tokio::task::JoinHandle<Captured>,
+    /// What the run is doing, updated line by line as its output arrives.
+    live: std::sync::Arc<std::sync::Mutex<crate::live::Live>>,
     /// The last ERR_TAIL bytes of stderr, read only for usage-limit messages.
     err: tokio::task::JoinHandle<String>,
     file: Option<PathBuf>,
@@ -220,6 +222,19 @@ pub struct Reaped {
     pub stop: Option<crate::usage::Stop>,
     /// The worktree the run could write in: its changes are Trio's to commit or gate.
     pub write: Option<crate::write::WriteRun>,
+    /// What the run did, from its structured output.
+    pub live: crate::live::Live,
+}
+
+/// A run's stdout as captured: its first `OUT_CAP` bytes, whether that was all, the last
+/// `OUT_TAIL` bytes and whether they follow the head directly, and the outcome lines its
+/// structured output ended with (`live::Tap::outcome`), kept whole whatever was cut.
+struct Captured {
+    head: String,
+    complete: bool,
+    tail: String,
+    contiguous: bool,
+    outcome: Option<String>,
 }
 
 const ERR_TAIL: usize = 8 * 1024;
@@ -247,7 +262,7 @@ impl Reaped {
             Some((t, true)) if !t.trim().is_empty() => (Some(t), None),
             _ => (None, Some("finished without a reply".into())),
         };
-        Self { exit, reply, problem, cost: None, stop: None, write: None }
+        Self { exit, reply, problem, cost: None, stop: None, write: None, live: Default::default() }
     }
 }
 
@@ -314,24 +329,38 @@ impl CliAgent {
             run.err.abort();
             String::new()
         };
-        // Structured output (`--output-format json`, `--json`) carries the reply, the cost and
-        // any error; plain output is the reply itself.
-        let text: String = stdout.as_ref().map(|(t, _, _, _)| t.clone()).unwrap_or_default();
-        let complete = stdout.as_ref().is_none_or(|s| s.1);
-        let (tail, contiguous) = stdout.as_ref().map(|(_, _, t, c)| (t.as_str(), *c)).unwrap_or(("", true));
-        let parsed = crate::usage::parse_output(&parse_text(&text, complete, tail, contiguous), run.model.as_deref().and_then(crate::usage::codex_rates).or_else(|| (self.cfg.harness(&self.name).name == "codex").then_some(crate::usage::CODEX_TOP_RATES)));
-        let stdout = stdout.map(|(t, c, _, _)| (t, c));
+        // Structured output (`stream-json`, `--json`) carries the reply, the cost and any error;
+        // plain output is the reply itself. Its outcome lines are read whole, so a long run's
+        // reply survives the cap on everything before it.
+        let text: String = stdout.as_ref().map(|c| c.head.clone()).unwrap_or_default();
+        // Only a CLI that speaks one of the tapped protocols has outcome lines; a command whose
+        // output merely contains one keeps its whole stdout as its reply.
+        let structured = matches!(self.cfg.harness(&self.name).name, "claude" | "codex");
+        let outcome = stdout.as_ref().and_then(|c| c.outcome.clone()).filter(|_| structured);
+        let complete = outcome.is_some() || stdout.as_ref().is_none_or(|c| c.complete);
+        let source = match &outcome {
+            Some(o) => o.clone(),
+            None => stdout.as_ref().map(|c| parse_text(&c.head, c.complete, &c.tail, c.contiguous)).unwrap_or_default(),
+        };
+        let parsed = crate::usage::parse_output(&source, run.model.as_deref().and_then(crate::usage::codex_rates).or_else(|| (self.cfg.harness(&self.name).name == "codex").then_some(crate::usage::CODEX_TOP_RATES)));
+        let stdout = stdout.map(|c| (c.head, c.complete));
         let stdout = if parsed.structured { parsed.reply.clone().map(|r| (r, complete)) } else { stdout };
         let code = if parsed.error && code == 0 { 1 } else { code };
         let reply = run.file.as_deref().and_then(read_reply_file).or(stdout);
         let mut r = Reaped::judge(code, reply);
         r.cost = parsed.cost;
         r.write = run.write.take();
+        r.live = run.live.lock().map(|l| l.clone()).unwrap_or_default();
         if code != 0 {
             let plain = if parsed.structured { "" } else { text.as_str() };
             r.stop = crate::usage::limit_stop(&format!("{}\n{err}\n{plain}", parsed.error_text), chrono::Local::now());
         }
         Some(r)
+    }
+
+    /// What the current run has done so far, if one is running.
+    pub fn live(&self) -> Option<crate::live::Live> {
+        self.run.as_ref().and_then(|r| r.live.lock().ok().map(|l| l.clone()))
     }
 
     /// The worktree the current run may write in.
@@ -437,29 +466,45 @@ impl Agent for CliAgent {
             String::from_utf8_lossy(&tail[cut..]).into_owned()
         });
         let stdout = child.stdout.take();
+        let live = std::sync::Arc::new(std::sync::Mutex::new(crate::live::Live::default()));
+        let shared = live.clone();
         let out = tokio::spawn(async move {
             let mut buf = Vec::new();
             let mut tail: Vec<u8> = Vec::new();
             let mut rest = 0usize;
+            let mut tap = crate::live::Tap::default();
             if let Some(mut so) = stdout {
-                let _ = (&mut so).take(OUT_CAP).read_to_end(&mut buf).await;
                 let mut chunk = [0u8; 8192];
                 while let Ok(n) = so.read(&mut chunk).await {
                     if n == 0 {
                         break;
                     }
-                    rest += n;
-                    tail.extend_from_slice(&chunk[..n]);
-                    if tail.len() > 2 * OUT_TAIL {
-                        tail.drain(..tail.len() - OUT_TAIL);
+                    let bytes = &chunk[..n];
+                    tap.feed(bytes);
+                    if let Ok(mut l) = shared.lock() {
+                        l.clone_from(&tap.live);
+                    }
+                    // The first OUT_CAP bytes whole, then a rolling tail.
+                    let room = (OUT_CAP as usize).saturating_sub(buf.len()).min(n);
+                    buf.extend_from_slice(&bytes[..room]);
+                    if room < n {
+                        rest += n - room;
+                        tail.extend_from_slice(&bytes[room..]);
+                        if tail.len() > 2 * OUT_TAIL {
+                            tail.drain(..tail.len() - OUT_TAIL);
+                        }
                     }
                 }
             }
+            tap.finish();
+            if let Ok(mut l) = shared.lock() {
+                l.clone_from(&tap.live);
+            }
             let cut = tail.len().saturating_sub(OUT_TAIL);
             let kept = tail.len() - cut;
-            (String::from_utf8_lossy(&buf).into_owned(), rest == 0, String::from_utf8_lossy(&tail[cut..]).into_owned(), kept == rest)
+            Captured { head: String::from_utf8_lossy(&buf).into_owned(), complete: rest == 0, tail: String::from_utf8_lossy(&tail[cut..]).into_owned(), contiguous: kept == rest, outcome: tap.outcome() }
         });
-        self.run = Some(Run { child, tree, out, err, file: if uses_file { file } else { None }, exit: None, model, write: self.write_next.take() });
+        self.run = Some(Run { child, tree, out, live, err, file: if uses_file { file } else { None }, exit: None, model, write: self.write_next.take() });
         Ok(())
     }
 }

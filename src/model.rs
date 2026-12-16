@@ -71,6 +71,15 @@ pub enum Body {
         cost: Option<f64>,
     },
     Verdict { item: String, outcome: String },
+    /// A steer from the human (`POST /api/control`): `hold` or `resume` an item, `constrain` it
+    /// with a note every wake about it carries, or `clear` its notes. `summary` is the chat line.
+    Control {
+        verb: String,
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        summary: String,
+    },
     Claim { item: String },
     Status { text: String },
     Commit {
@@ -138,6 +147,7 @@ impl Entity for Event {
             Body::RunStarted { .. } => "run_started",
             Body::RunFinished { .. } => "run_finished",
             Body::Verdict { .. } => "verdict",
+            Body::Control { .. } => "control",
             Body::Claim { .. } => "claim",
             Body::Status { .. } => "status",
             Body::Commit { .. } => "commit",
@@ -157,6 +167,7 @@ impl Summarized for Event {
             Body::Message { summary, .. } => Some(summary),
             Body::Status { text } => Some(text),
             Body::Commit { subject, .. } => Some(subject),
+            Body::Control { summary, .. } => Some(summary),
             _ => None,
         }
     }

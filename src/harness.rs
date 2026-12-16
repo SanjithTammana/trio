@@ -82,6 +82,10 @@ impl Preset {
         {
             return Err(format!("its wake names its own --tools {t}, which the lock would replace"));
         }
+        // Only a wake that already asks for structured output is switched to the stream.
+        if a.get(Setting::Flag(&["--output-format"])).is_some_and(|f| f == "json" || f == "stream-json") {
+            a.apply(CLAUDE_STREAM, "")?;
+        }
         if writing {
             return Ok(a.0);
         }
@@ -127,6 +131,12 @@ const TOOLS: Setting = Setting::Flag(&["--tools"]);
 /// Command hooks (SessionStart, UserPromptSubmit, …) run shell commands with no tool call.
 const CLAUDE_NO_HOOKS: &str = r#"{"disableAllHooks":true}"#;
 const DENY: Setting = Setting::Flag(&["--disallowedTools"]);
+/// Claude streams its turn as JSON lines (`live::Tap` reads them as they come); the last line
+/// is the same result object `--output-format json` gives. `-p` needs `--verbose` for it.
+const CLAUDE_STREAM: &[Edit] = &[
+    Edit { setting: Setting::Flag(&["--output-format"]), from: None, to: "stream-json" },
+    Edit { setting: Setting::Switch("--verbose"), from: None, to: "" },
+];
 const CLAUDE_LOCK: &[Edit] = &[
     Edit { setting: Setting::Flag(&["--permission-mode"]), from: None, to: "default" },
     Edit { setting: TOOLS, from: None, to: CLAUDE_READ_TOOLS },
@@ -203,7 +213,7 @@ fn bind_claude(b: &Bind) -> Result<(String, Vec<String>), String> {
     run(&first, b.cwd, Some(b.intro))?;
     let mut wake: Vec<String> = base.iter().map(|s| s.to_string()).collect();
     // JSON output carries the reply, total_cost_usd and is_error (usage.rs).
-    wake.extend(["--output-format".into(), "json".into(), "--resume".into(), "{session}".into()]);
+    wake.extend(["--output-format".into(), "stream-json".into(), "--verbose".into(), "--resume".into(), "{session}".into()]);
     Ok((id, wake))
 }
 

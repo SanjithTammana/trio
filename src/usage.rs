@@ -322,25 +322,41 @@ pub fn parse_output(stdout: &str, rates: Option<(f64, f64, f64)>) -> RunOut {
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(t)
         && (v.get("type").and_then(|x| x.as_str()) == Some("result") || v.get("result").is_some())
     {
-        let error = v.get("is_error").and_then(serde_json::Value::as_bool).unwrap_or(false);
-        let result = v.get("result").and_then(|x| x.as_str()).map(str::to_string);
-        return RunOut {
-            structured: true,
-            // An error payload may carry `errors: [..]` instead of a `result` string.
-            error_text: if error {
-                result.clone().filter(|r| !r.trim().is_empty()).unwrap_or_else(|| {
-                    let errs = v.get("errors").and_then(|e| e.as_array()).map(|a| a.iter().map(|e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string())).collect::<Vec<_>>().join("; "));
-                    errs.unwrap_or_default()
-                })
-            } else {
-                String::new()
-            },
-            reply: result.filter(|_| !error),
-            cost: v.get("total_cost_usd").and_then(serde_json::Value::as_f64),
-            error,
-        };
+        return claude_result(&v);
     }
-    // Codex: JSON lines with typed events.
+    // Claude stream-json: the last `result` line is the outcome.
+    let lines: Vec<serde_json::Value> = t.lines().filter(|l| !l.trim().is_empty()).map_while(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok()).collect();
+    if !lines.is_empty() && lines.len() == t.lines().filter(|l| !l.trim().is_empty()).count()
+        && let Some(v) = lines.iter().rev().find(|v| v.get("type").and_then(|x| x.as_str()) == Some("result"))
+    {
+        return claude_result(v);
+    }
+    codex_lines(t, rates)
+}
+
+/// Claude's result object: the reply, the cost and any error.
+fn claude_result(v: &serde_json::Value) -> RunOut {
+    let error = v.get("is_error").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let result = v.get("result").and_then(|x| x.as_str()).map(str::to_string);
+    RunOut {
+        structured: true,
+        // An error payload may carry `errors: [..]` instead of a `result` string.
+        error_text: if error {
+            result.clone().filter(|r| !r.trim().is_empty()).unwrap_or_else(|| {
+                let errs = v.get("errors").and_then(|e| e.as_array()).map(|a| a.iter().map(|e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string())).collect::<Vec<_>>().join("; "));
+                errs.unwrap_or_default()
+            })
+        } else {
+            String::new()
+        },
+        reply: result.filter(|_| !error),
+        cost: v.get("total_cost_usd").and_then(serde_json::Value::as_f64),
+        error,
+    }
+}
+
+/// Codex: JSON lines with typed events.
+fn codex_lines(t: &str, rates: Option<(f64, f64, f64)>) -> RunOut {
     let mut out = RunOut::default();
     let (mut input, mut cached, mut output) = (0u64, 0u64, 0u64);
     for line in t.lines() {

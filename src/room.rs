@@ -85,6 +85,19 @@ impl Budget {
     }
 }
 
+/// The notes on one item, under the name it was first given.
+#[derive(Debug, Clone, Serialize)]
+pub struct Constraints {
+    pub item: String,
+    pub notes: Vec<String>,
+}
+
+/// The item on hold that `e` is about, if any (ids compared case-folded).
+fn held_item_in(holds: &std::collections::BTreeMap<String, String>, e: &Event) -> Option<String> {
+    let Body::Message { items, .. } = &e.body else { return None };
+    items.iter().find_map(|i| holds.get(&i.trim().to_lowercase()).cloned())
+}
+
 /// A wake waiting for its agent to be available again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Held {
@@ -408,6 +421,13 @@ pub struct Room {
     refused_refresh: std::collections::HashSet<String>,
     /// Changes waiting for your approval, by gate name; kept in `.trio/gates.json`.
     pub gates: std::collections::BTreeMap<String, crate::write::Gate>,
+    /// Items on hold, by lowercased id: no agent is woken for a message about one until it is
+    /// resumed; those wakes wait in `held`. From the human's control lines in the ledger.
+    pub holds: std::collections::BTreeMap<String, String>,
+    /// Notes every wake about an item carries, by lowercased id, in the order given.
+    pub constraints: std::collections::BTreeMap<String, Constraints>,
+    /// The running agents' live counters as last shown, so a change is a new revision.
+    live_shown: String,
     /// An imported file was edited in place, or a file was cut short: replay the room on this tick.
     replay: bool,
     ledger_replaced: bool,
@@ -550,6 +570,9 @@ impl Room {
             prints: HashMap::new(),
             relabel,
             usage_shown: String::new(),
+            holds: Default::default(),
+            constraints: Default::default(),
+            live_shown: String::new(),
             refused_refresh: Default::default(),
             gates,
             replay: false,
@@ -673,6 +696,12 @@ impl Room {
         let presence = self.presence();
         if presence != self.presence {
             self.presence = presence;
+            changed = true;
+        }
+        // A running agent's counters move without a ledger line.
+        let live = self.order.iter().filter_map(|a| self.agents.get(a).and_then(|x| x.live()).map(|l| format!("{a}:{l:?}"))).collect::<Vec<_>>().join("|");
+        if live != self.live_shown {
+            self.live_shown = live;
             changed = true;
         }
         self.live = true;
@@ -966,6 +995,8 @@ impl Room {
             self.graph.apply_at(&e, Some(pos), &self.derivers);
             return true;
         }
+        // Idempotent: a line applied twice (a re-read) changes nothing the second time.
+        self.apply_control(&e);
         let window = if matches!(e.body, Body::Commit { .. }) {
             if crate::gitwatch::is_transition(&e) && self.graph.has_event(&e.id) {
                 return false;
@@ -1015,6 +1046,69 @@ impl Room {
             append(&self.ledger, &Event { id, at: at.clone(), from: from.to_string(), body }).map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    /// Steer the work: append the human's control line to the ledger (the next tick applies it).
+    pub fn control(&self, verb: &str, item: &str, text: Option<&str>) -> Result<(), String> {
+        let item = item.trim();
+        if item.is_empty() || item.chars().count() > 80 || item.contains(['\n', '\r']) {
+            return Err("name one item, on one line".into());
+        }
+        let text = text.map(str::trim).filter(|t| !t.is_empty());
+        let summary = match (verb, text) {
+            ("hold", _) => format!("held {item}: no agent is woken for it until it is resumed"),
+            ("resume", _) => format!("resumed {item}"),
+            ("constrain", Some(t)) if t.chars().count() <= 500 => format!("{item}: {t}"),
+            ("constrain", Some(_)) => return Err("a constraint is at most 500 characters".into()),
+            ("constrain", None) => return Err("a constraint needs its text".into()),
+            ("clear", _) => format!("cleared the constraints on {item}"),
+            _ => return Err(format!("{verb}: not a control (hold, resume, constrain or clear)")),
+        };
+        let body = Body::Control { verb: verb.to_string(), item: item.to_string(), text: text.filter(|_| verb == "constrain").map(str::to_string), summary: clip(&summary, SUMMARY_MAX) };
+        append(&self.ledger, &Event { id: String::new(), at: now(), from: self.me(), body }).map_err(|e| e.to_string())
+    }
+
+    /// A control line takes effect only as the human's own line in the room ledger (`l<offset>`,
+    /// written by `control` behind the page's token). Anything else that looks like one, from an
+    /// agent's posts file or under another name, is shown and ignored. The ledger is a file in
+    /// the same OS account as the agents, so this is a check inside Trio, not an OS boundary.
+    fn apply_control(&mut self, e: &Event) {
+        let Body::Control { verb, item, text, .. } = &e.body else { return };
+        if e.from != self.me() || !e.id.starts_with('l') {
+            return;
+        }
+        let key = item.trim().to_lowercase();
+        match verb.as_str() {
+            "hold" => {
+                self.holds.insert(key, item.clone());
+            }
+            "resume" => {
+                self.holds.remove(&key);
+            }
+            "constrain" => {
+                if let Some(t) = text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                    let c = self.constraints.entry(key).or_insert_with(|| Constraints { item: item.clone(), notes: Vec::new() });
+                    if !c.notes.iter().any(|n| n == t) {
+                        c.notes.push(t.to_string());
+                    }
+                }
+            }
+            "clear" => {
+                self.constraints.remove(&key);
+            }
+            _ => {}
+        }
+    }
+
+    /// The held item `e` is about, if any.
+    fn held_item(&self, e: &Event) -> Option<String> {
+        held_item_in(&self.holds, e)
+    }
+
+    /// The constraints a wake for `e` carries, as prompt lines.
+    fn constraint_lines(&self, e: &Event) -> Vec<String> {
+        let Body::Message { items, .. } = &e.body else { return Vec::new() };
+        items.iter().flat_map(|i| self.constraints.get(&i.trim().to_lowercase()).into_iter().flat_map(|c| c.notes.iter()).map(move |n| format!("- {i}: {n}"))).collect()
     }
 
     fn record(&self, from: &str, body: Body) {
@@ -1202,6 +1296,13 @@ impl Room {
             let _ = self.wake(t, e, recent, detail, &[]); // records "not woken: Disabled"
             return;
         }
+        // An attached session is the human's own seat and pulls on its turn (above); a hold
+        // stops only the runs Trio starts.
+        if let Some(item) = self.held_item(e) {
+            self.hold(t, e, &[]);
+            self.record("trio", Body::Status { text: clip(&format!("held for {}: {item} is on hold", cap(t)), 120) });
+            return;
+        }
         let u = self.usage(t);
         if !u.out() {
             if u.state == "low" {
@@ -1260,6 +1361,10 @@ impl Room {
             recent.insert(0, line);
         }
         let mut prompt = wake_prompt(t, &me, &room, &others, &recent, &since, detail);
+        let notes = self.constraint_lines(e);
+        if !notes.is_empty() {
+            prompt = format!("[{me}'s constraints on this work. They hold until {me} clears them:\n{}]\n\n{prompt}", notes.join("\n"));
+        }
         self.refresh_agent(t);
         // `@<handle>:<model>` in a message you typed: this run only. An agent's message, and a
         // GitHub row read back under your login, never pick an agent's model.
@@ -1537,8 +1642,10 @@ impl Room {
     }
 
     /// Wakes waiting for an agent to come back (the server keeps ticking while there are any).
+    /// A wake waiting only on a hold needs no ticking: a resume arrives as a request, which
+    /// wakes the loop itself.
     pub fn has_held(&self) -> bool {
-        !self.held.is_empty()
+        self.held.iter().any(|h| self.held_item(&h.event).is_none())
     }
 
     /// Wake held agents that are back, oldest first and one at a time per agent: the next waits
@@ -1551,36 +1658,41 @@ impl Room {
         }
         let mut changed = false;
         let mut waiting: Vec<String> = Vec::new();
-        for h in &self.held {
+        // A wake for an item on hold waits until it is resumed, whatever its agent's state.
+        for h in self.held.iter().filter(|h| self.held_item(&h.event).is_none()) {
             if !waiting.contains(&h.agent) {
                 waiting.push(h.agent.clone());
             }
         }
         for agent in waiting {
             let agent = agent.as_str();
-            let Some(i) = self.held.iter().position(|h| h.agent == agent) else { continue };
+            let Some(i) = self.held.iter().position(|h| h.agent == agent && self.held_item(&h.event).is_none()) else { continue };
             if let Some(a) = self.attached_to(agent) {
                 // An attached session pulls unread lines on its next turn: nothing to spawn.
-                let n = self.held.iter().filter(|h| h.agent == agent).count();
-                self.held.retain(|h| h.agent != agent);
+                let holds = self.holds.clone();
+                let on_hold = |h: &Held| held_item_in(&holds, &h.event).is_some();
+                let n = self.held.iter().filter(|h| h.agent == agent && !on_hold(h)).count();
+                self.held.retain(|h| h.agent != agent || on_hold(h));
                 self.save_held();
                 self.record("trio", Body::Status { text: format!("{} is attached: {n} held message(s) wait for you in {}", cap(agent), a.surface.label()) });
                 changed = true;
                 continue;
             }
             if !self.agents.get(agent).is_some_and(|a| a.cfg.enabled) {
-                let gone: Vec<String> = self.held.iter().filter(|h| h.agent == agent).map(|h| h.event.id.clone()).collect();
+                let holds = self.holds.clone();
+                let on_hold = |h: &Held| held_item_in(&holds, &h.event).is_some();
+                let gone: Vec<String> = self.held.iter().filter(|h| h.agent == agent && !on_hold(h)).map(|h| h.event.id.clone()).collect();
                 for id in &gone {
                     self.undeliver(id, agent);
                 }
-                self.held.retain(|h| h.agent != agent);
+                self.held.retain(|h| h.agent != agent || on_hold(h));
                 self.save_held();
                 self.record("trio", Body::Status { text: format!("dropped {} held message(s) for {}: it is turned off", gone.len(), cap(agent)) });
                 changed = true;
                 continue;
             }
             if self.usage(agent).out() {
-                let mine: Vec<usize> = (i..self.held.len()).filter(|&k| self.held[k].agent == agent).collect();
+                let mine: Vec<usize> = (i..self.held.len()).filter(|&k| self.held[k].agent == agent && self.held_item(&self.held[k].event).is_none()).collect();
                 for k in mine {
                     if self.reroute_held(k) {
                         changed = true;
@@ -1702,6 +1814,9 @@ impl Room {
                     self.undeliver(&e.id, &n); // it never answered: the message is not delivered
                 }
                 self.record(&n, Body::RunFinished { agent: n.clone(), exit: r.exit, secs, cost: r.cost });
+                if let Some(s) = r.live.summary() {
+                    self.record("trio", Body::Status { text: clip(&format!("{}: {s}", cap(&n)), 160) });
+                }
                 let answer = r.reply.as_deref().and_then(split_reply).map(|(s, _)| s);
                 self.after_write(&n, r.write.clone(), answer.as_deref());
                 // A usage limit: the agent is out until its reset, and the message it was woken
@@ -1823,6 +1938,7 @@ impl Room {
                 "enabled": a.cfg.enabled, "running": a.is_running(), "hue": crate::agent::Participant::hue(a),
                 "glyph": glyph, "harness": h.label, "harness_id": h.name, "model": a.cfg.model, "effort": a.cfg.effort, "mode": self.mode_of(n).name(), "roles": a.cfg.roles(), "order": i,
                 "attached": self.attached_to(n).map(|x| x.surface),
+                "live": a.live(),
             }));
         }
         // An attached session on a harness no configured agent runs on shows as its own lane.
@@ -3030,6 +3146,60 @@ mod tests {
         assert!(ledger.contains("Claude is back"), "{ledger}");
         assert!(ledger.contains("\"summary\":\"Reviewed.\""), "{ledger}");
         assert_eq!(room.held_for("claude"), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_held_item_waits_for_resume_and_its_constraints_ride_every_wake() {
+        let (root, mut room) = room_with("control", &[("claude", "Done.", 0)]);
+        room.tick();
+        assert!(room.control("pause", "XF1", None).is_err(), "only the four verbs");
+        assert!(room.control("constrain", "XF1", None).is_err(), "a constraint needs text");
+        assert!(room.control("hold", "", None).is_err());
+        // Case folds like a branch name: a hold on xf1 covers a message about XF1.
+        room.control("hold", "xf1", None).unwrap();
+        room.tick();
+        assert_eq!(room.holds.get("xf1").map(String::as_str), Some("xf1"));
+        room.say(&room.me(), "@claude look at XF1", None).unwrap();
+        room.tick();
+        assert_eq!(room.held_for("claude"), 1);
+        assert!(!room.any_running(), "a held item wakes nobody");
+        // A message about another item still goes out.
+        room.say(&room.me(), "@claude and XF2", None).unwrap();
+        room.tick();
+        assert!(room.any_running());
+        settle(&mut room).await;
+        assert_eq!(room.held_for("claude"), 1, "the held item's wake still waits");
+        // Only the human's own ledger line counts: an agent's control line is shown, not obeyed.
+        let ledger = root.join(".trio").join("room.jsonl");
+        let forged = Event { id: String::new(), at: now(), from: "claude".into(), body: Body::Control { verb: "resume".into(), item: "XF1".into(), text: None, summary: "resumed XF1".into() } };
+        append(&ledger, &forged).unwrap();
+        room.tick();
+        assert!(room.holds.contains_key("xf1"), "a forged resume changes nothing");
+        room.control("constrain", "XF1", Some("only touch src/parse.rs")).unwrap();
+        room.control("constrain", "XF1", Some("only touch src/parse.rs")).unwrap();
+        room.tick();
+        assert_eq!(room.constraints.get("xf1").map(|c| c.notes.len()), Some(1), "the same note once");
+        assert_eq!(room.constraints["xf1"].item, "XF1", "shown under the name it was given");
+        let about = |text: &str| Event { id: "x".into(), at: now(), from: room.me(), body: Body::Message { summary: text.into(), detail: None, mentions: vec![], items: crate::model::item_ids(text) } };
+        assert_eq!(room.constraint_lines(&about("look at XF1")), vec!["- XF1: only touch src/parse.rs".to_string()]);
+        assert!(room.constraint_lines(&about("look at XF2")).is_empty());
+        // Holds and notes are read back from the ledger: they outlast a restart.
+        drop(room);
+        let mut room = Room::open(&root).unwrap();
+        room.tick();
+        assert!(room.holds.contains_key("xf1") && room.constraints.contains_key("xf1"));
+        assert_eq!(room.held_for("claude"), 1);
+        room.control("resume", "XF1", None).unwrap();
+        room.tick();
+        assert_eq!(room.held_for("claude"), 0, "resume releases the wake");
+        assert!(room.any_running());
+        settle(&mut room).await;
+        room.control("clear", "xf1", None).unwrap();
+        room.tick();
+        assert!(room.constraints.is_empty());
+        let log = std::fs::read_to_string(&ledger).unwrap();
+        assert_eq!(log.matches("\"kind\":\"run_started\"").count(), 2, "{log}");
         let _ = std::fs::remove_dir_all(root);
     }
 
