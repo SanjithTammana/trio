@@ -279,14 +279,14 @@ async fn agent_model(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): J
         Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e).into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let rev = {
+    let (rev, taken) = {
         let mut room = app.room.lock().expect("room lock");
-        room.agent_changed(&handle, &picked);
-        room.rev
+        let taken = room.agent_changed(&handle, &picked);
+        (room.rev, taken)
     };
     let _ = app.tx.send(rev);
     app.wake.notify_one();
-    StatusCode::NO_CONTENT.into_response()
+    if taken { StatusCode::NO_CONTENT.into_response() } else { (StatusCode::CONFLICT, "saved, but the open room cannot take it: see the chat").into_response() }
 }
 
 /// Every room you have, for the project switcher. Replays each room's files off the runtime.

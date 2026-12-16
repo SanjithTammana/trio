@@ -111,31 +111,6 @@ pub fn pick_override(preset: &Preset, cat: Option<&Catalog>, current: Option<&st
     Ok(picked)
 }
 
-/// `a` and `b` are the same wake but for the model value and the effort setting: the only
-/// change a live room takes from room.toml without being reopened.
-pub fn same_but_model(a: &[String], b: &[String]) -> bool {
-    fn shape(w: &[String]) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < w.len() {
-            match w[i].as_str() {
-                "-m" | "--model" => {
-                    out.push("{model}".to_string());
-                    i += 2;
-                }
-                "--effort" => i += 2,
-                "-c" if w.get(i + 1).is_some_and(|x| x.starts_with("model_reasoning_effort=")) => i += 2,
-                x => {
-                    out.push(x.to_string());
-                    i += 1;
-                }
-            }
-        }
-        out
-    }
-    shape(a) == shape(b)
-}
-
 /// `wake` with its model (and effort, the harness's way) replaced. Errors when the wake names
 /// no model to replace, or the harness has no effort setting Trio knows.
 pub fn with_model(preset: &Preset, wake: &[String], p: &Picked) -> Result<Vec<String>, String> {
@@ -320,18 +295,6 @@ mod tests {
         assert!(pick_override(cmd, None, Some("x"), Some("y"), None).unwrap_err().contains("re-bind"), "a command wake's -m may be another program's");
         assert!(pick_override(codex_p, None, Some("gpt-6.2-sol"), None, None).is_err(), "an empty change is refused");
         assert!(pick_override(codex_p, None, Some("{prompt}"), None, Some("high")).is_err(), "a stored model is checked too");
-    }
-
-    #[test]
-    fn a_live_room_takes_only_model_and_effort_changes() {
-        let w = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let base = w(&["@claude", "-p", "--model", "opus", "--resume", "{session}"]);
-        assert!(same_but_model(&w(&["@claude", "-p", "--model", "sonnet", "--effort", "high", "--resume", "{session}"]), &base));
-        assert!(!same_but_model(&w(&["evil.exe", "-p", "--model", "opus", "--resume", "{session}"]), &base), "another program");
-        assert!(!same_but_model(&w(&["@claude", "-p", "--model", "opus", "--dangerously-skip-permissions", "--resume", "{session}"]), &base), "an added flag");
-        let codex = w(&["@codex", "exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=\"medium\"", "-"]);
-        assert!(same_but_model(&w(&["@codex", "exec", "-m", "gpt-6-luna", "-c", "model_reasoning_effort=\"high\"", "-"]), &codex));
-        assert!(!same_but_model(&w(&["@codex", "exec", "-m", "gpt-6-luna", "-c", "sandbox_mode=\"danger-full-access\"", "-"]), &codex), "a -c that is not the effort");
     }
 
     #[test]

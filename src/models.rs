@@ -104,7 +104,9 @@ pub fn pick(cat: &Catalog, model: &str, effort: Option<&str>, effort_wins: bool)
         let e = effort.or_else(|| m.default_effort.clone()).or_else(|| m.efforts.first().cloned());
         return Ok(Picked { wake: e.as_ref().map(|e| format!("{}-{e}", m.id)).unwrap_or_else(|| m.id.clone()), model: m.id.clone(), effort: e });
     }
-    let given = model.trim().to_string();
+    // Kept as asked for (a pinned `claude-opus-5-5` is not swapped for `opus`), in the list's
+    // own spelling, so every reader matches it exactly.
+    let given = if m.id.eq_ignore_ascii_case(model.trim()) { m.id.clone() } else { m.resolves_to.clone().filter(|r| r.eq_ignore_ascii_case(model.trim())).unwrap_or_else(|| model.trim().to_string()) };
     Ok(Picked { wake: given.clone(), model: given, effort })
 }
 

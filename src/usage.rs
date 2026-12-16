@@ -287,13 +287,14 @@ pub struct RunOut {
 /// Dollars per million tokens: (input, cached input, output), from the published price list.
 pub fn codex_rates(model: &str) -> Option<(f64, f64, f64)> {
     match model {
-        "gpt-6.2-sol" => Some((2.0, 0.10, 10.0)),
-        // A Codex model without a known price is counted at the highest known one, so switching
-        // models can never take a run out of the daily budget (an over-count, never an under-).
-        m if m.starts_with("gpt-") || m.starts_with("codex-") => Some((2.0, 0.10, 10.0)),
+        "gpt-6.2-sol" => Some(CODEX_TOP_RATES),
         _ => None,
     }
 }
+
+/// The highest known Codex price: what a Codex run on a model without a known price is counted
+/// at, so switching models never takes runs out of the daily budget (an over-count, never under).
+pub const CODEX_TOP_RATES: (f64, f64, f64) = (2.0, 0.10, 10.0);
 
 /// The model a wake template names (`-m x` or `-c model="x"`).
 pub fn model_of(wake: &[String]) -> Option<String> {

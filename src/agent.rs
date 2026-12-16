@@ -308,7 +308,7 @@ impl CliAgent {
         let text: String = stdout.as_ref().map(|(t, _, _, _)| t.clone()).unwrap_or_default();
         let complete = stdout.as_ref().is_none_or(|s| s.1);
         let (tail, contiguous) = stdout.as_ref().map(|(_, _, t, c)| (t.as_str(), *c)).unwrap_or(("", true));
-        let parsed = crate::usage::parse_output(&parse_text(&text, complete, tail, contiguous), run.model.as_deref().and_then(crate::usage::codex_rates));
+        let parsed = crate::usage::parse_output(&parse_text(&text, complete, tail, contiguous), run.model.as_deref().and_then(crate::usage::codex_rates).or_else(|| (self.cfg.harness(&self.name).name == "codex").then_some(crate::usage::CODEX_TOP_RATES)));
         let stdout = stdout.map(|(t, c, _, _)| (t, c));
         let stdout = if parsed.structured { parsed.reply.clone().map(|r| (r, complete)) } else { stdout };
         let code = if parsed.error && code == 0 { 1 } else { code };

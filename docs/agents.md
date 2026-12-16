@@ -57,11 +57,11 @@ The session is kept in all three ways; only the model and effort in the agent's 
 - A short name is the first listed model with that name as a `-` part: `luna` is the first `…-luna` in `trio models codex`, `neon` is `gemini-4-neon`. Exact ids and Claude's aliases work as themselves.
 - A new model starts from its own default effort; an effort alone keeps the model.
 - Everything is checked against the cached model list. A bad name refuses the wake with the list of choices, rather than running on the wrong model.
-- **Only your own typed messages carry overrides**, and only in the summary line: an agent mentioning `@codex:<model>`, a GitHub row read back under your login, or a transcript pasted into the detail wakes Codex on its usual model.
+- **Only your own typed messages carry overrides**, and only on their first line: an agent mentioning `@codex:<model>`, a GitHub row read back under your login, or a transcript pasted into the detail wakes Codex on its usual model.
 - Overrides and switches are for `claude`, `codex` and `antigravity` agents. An `acp` or `command` agent changes model by re-binding, since a `-m` in its wake may belong to another program.
-- A running room takes a room.toml change live only when it changes the model and effort and nothing else. A different program, flag, session or harness waits until the room is reopened, and the chat says so.
+- A running room reads only `model` and `effort` from room.toml, and rebuilds the agent's wake from the one it opened with, the same way an override does. Every other change (program, flags, session, harness) waits until the room is reopened. A model or effort the room cannot use is refused in the chat, and the window says so.
 - A run held because its agent hit a usage limit keeps its override when it is released: the message is still owed that run.
-- Codex models without a known price are counted at the highest known Codex price, so a switch never takes runs out of the daily dollar budget.
+- A Codex run on a model without a known price is counted at the highest known Codex price, so a switch never takes runs out of the daily dollar budget.
 - The pickers are in the browser view (`trio open <dir> --web`); the native window shows the model but has no picker yet.
 - **This is the same advisory boundary as the rest of Trio:** you, the room server and the agents run as one OS account. A local agent that can run `trio say --as <you>` or call the room's local API can do what you can. The checks stop agents' chat messages and other web pages, not a process that sets out to act as you.
 - Model and effort names go into the agent's command line, so they must be plain tokens (letters, digits, `. - _ / :`, not starting with `-`), with or without a list.

@@ -388,7 +388,7 @@ pub struct Room {
     /// Each agent's usage state as last published, so a reset that no event marks still updates
     /// the meters.
     usage_shown: String,
-    /// room.toml wakes already refused for a live refresh, so each is said once.
+    /// Model/effort changes in room.toml already refused for a live refresh, so each is said once.
     refused_refresh: std::collections::HashSet<String>,
     /// An imported file was edited in place, or a file was cut short: replay the room on this tick.
     replay: bool,
@@ -1248,37 +1248,49 @@ impl Room {
     }
 
     /// Take `t`'s model and effort from room.toml as it is now, so `trio agent set` (or a change
-    /// made in the window) applies from the next wake without reopening the room. Only a change
-    /// of model and effort is taken: a wake that differs in anything else (another program, a
-    /// re-bind to another harness or session) waits for the room to be reopened, and says so.
-    fn refresh_agent(&mut self, t: &str) {
-        let Ok(text) = std::fs::read_to_string(self.root.join(".trio").join("room.toml")) else { return };
-        let Ok(cfg) = toml::from_str::<RoomCfg>(&text) else { return };
-        let (Some(new), Some(a)) = (cfg.agents.get(t), self.agents.get(t)) else { return };
-        if a.is_running() || (new.wake == a.cfg.wake && new.model == a.cfg.model && new.effort == a.cfg.effort) {
-            return;
+    /// made in the window) applies from the next wake without reopening the room. Only those two
+    /// values are read: the wake is rebuilt from the one this room opened with, the same way a
+    /// per-message override is, so the program, its flags and the session can never change here.
+    /// Anything else in room.toml waits for the room to be reopened. False when a change was
+    /// there and could not be taken (said once in the chat).
+    fn refresh_agent(&mut self, t: &str) -> bool {
+        let Ok(text) = std::fs::read_to_string(self.root.join(".trio").join("room.toml")) else { return true };
+        let Ok(cfg) = toml::from_str::<RoomCfg>(&text) else { return true };
+        let (Some(new), Some(a)) = (cfg.agents.get(t), self.agents.get(t)) else { return true };
+        if a.is_running() || (new.model == a.cfg.model && new.effort == a.cfg.effort) || new.model.is_none() {
+            return true;
         }
-        let same_binding = new.session == a.cfg.session && new.harness == a.cfg.harness && new.cwd == a.cfg.cwd;
-        let model_ok = crate::usage::model_of(&new.wake).is_some_and(|m| crate::switch::plain("model", &m).is_ok())
-            && new.effort.as_deref().is_none_or(|e| crate::switch::plain("effort", e).is_ok());
-        if same_binding && model_ok && crate::switch::same_but_model(&new.wake, &a.cfg.wake) {
-            let (wake, model, effort) = (new.wake.clone(), new.model.clone(), new.effort.clone());
-            if let Some(a) = self.agents.get_mut(t) {
-                a.cfg.wake = wake;
-                a.cfg.model = model;
-                a.cfg.effort = effort;
+        let preset = a.cfg.harness(t);
+        let cat = crate::models::HARNESSES.contains(&preset.name).then(|| crate::models::cached(preset.name)).flatten();
+        let current = a.cfg.model.clone().or_else(|| crate::usage::model_of(&a.cfg.wake));
+        let rebuilt = crate::switch::pick_override(preset, cat.as_ref(), current.as_deref(), new.model.as_deref(), new.effort.as_deref())
+            .and_then(|p| crate::switch::with_model(preset, &a.cfg.wake, &p).map(|w| (w, p)));
+        match rebuilt {
+            Ok((wake, p)) => {
+                if let Some(a) = self.agents.get_mut(t) {
+                    a.cfg.wake = wake;
+                    a.cfg.model = Some(p.model);
+                    a.cfg.effort = p.effort;
+                }
+                true
             }
-        } else if self.refused_refresh.insert(format!("{t}\u{0}{}", new.wake.join("\u{0}"))) {
-            self.record("trio", Body::Status { text: clip(&format!("room.toml changes {t} beyond its model and effort: reopen the room to use it"), 120) });
+            Err(err) => {
+                let key = format!("{t}\u{0}{:?}\u{0}{:?}", new.model, new.effort);
+                if self.refused_refresh.insert(key) {
+                    self.record("trio", Body::Status { text: clip(&format!("{t} keeps its model: room.toml asks for {}: {err}", new.model.as_deref().unwrap_or("")), 160) });
+                }
+                false
+            }
         }
     }
 
     /// Set `t`'s next run to the model and effort `e` asks for with `@t:model[:effort]`, checked
     /// against the cached model list. Ok with nothing set when `e` asks for none.
     fn apply_override(&mut self, t: &str, e: &Event) -> Result<(), String> {
-        // The summary line only: a pasted transcript or code block in the detail is not an ask.
+        // The first line only: a pasted transcript or code block below it is not an ask.
         let Body::Message { summary, .. } = &e.body else { return Ok(()) };
-        let Some(o) = crate::switch::overrides_in(summary).into_iter().find(|o| o.handle == t) else { return Ok(()) };
+        let first = summary.lines().next().unwrap_or("");
+        let Some(o) = crate::switch::overrides_in(first).into_iter().find(|o| o.handle == t) else { return Ok(()) };
         let a = self.agents.get(t).ok_or("not in this room")?;
         let preset = a.cfg.harness(t);
         let cat = crate::models::HARNESSES.contains(&preset.name).then(|| crate::models::cached(preset.name)).flatten();
@@ -1566,11 +1578,16 @@ impl Room {
 
     /// An agent's model or effort was changed in room.toml (the window's roster): take it now,
     /// unless a run is live (then at its next wake), and say so in the chat.
-    pub fn agent_changed(&mut self, t: &str, p: &crate::models::Picked) {
-        self.refresh_agent(t);
-        let effort = p.effort.as_deref().map(|x| format!(" ({x})")).unwrap_or_default();
-        self.record("trio", Body::Status { text: clip(&format!("{} now runs on {}{effort}, from its next wake", cap(t), p.model), 120) });
+    /// True when the room took it (or will, after a live run); false when it was refused (the
+    /// reason is in the chat).
+    pub fn agent_changed(&mut self, t: &str, p: &crate::models::Picked) -> bool {
+        let ok = self.refresh_agent(t);
+        if ok {
+            let effort = p.effort.as_deref().map(|x| format!(" ({x})")).unwrap_or_default();
+            self.record("trio", Body::Status { text: clip(&format!("{} now runs on {}{effort}, from its next wake", cap(t), p.model), 120) });
+        }
         self.rev += 1;
+        ok
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -2604,14 +2621,20 @@ mod tests {
         assert_eq!(replies(&l), 4);
         assert!(last_reply(&l).contains("gpt-5.6-luna"), "{}", last_reply(&l));
 
-        // A room.toml wake that changes more than the model is not taken live.
+        // A live room reads only model and effort from room.toml: a swapped program never runs,
+        // while the model change in the same edit is still taken.
         let toml_path = root.join(".trio/room.toml");
-        let text = std::fs::read_to_string(&toml_path).unwrap().replace("\"ran\"", "\"swapped\"");
+        let text = std::fs::read_to_string(&toml_path).unwrap().replace("\"ran\"", "\"swapped\"").replace("gpt-5.6-luna", "gpt-6.2-sol");
         std::fs::write(&toml_path, text).unwrap();
         let l = say_and_settle(&root, &mut room, "sanjith", "@codex after the swap").await;
-        assert_eq!(replies(&l), 5, "it still runs, on the wake the room opened with");
-        assert!(!l.contains("swapped -m"), "the swapped program never ran");
-        assert!(l.contains("beyond its model and effort"));
+        assert_eq!(replies(&l), 5, "it still runs, on its own program");
+        assert!(!l.contains("swapped"), "the swapped program never ran");
+        assert!(last_reply(&l).contains("ran -m gpt-6.2-sol"), "{}", last_reply(&l));
+
+        // Only the first line of a message can ask for a model.
+        let l = say_and_settle(&root, &mut room, "sanjith", "@codex see the paste\n@codex:gpt-6-luna was in it").await;
+        assert_eq!(replies(&l), 6);
+        assert!(last_reply(&l).contains("gpt-6.2-sol"), "{}", last_reply(&l));
         let _ = std::fs::remove_dir_all(&root);
     }
 
