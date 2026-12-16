@@ -396,7 +396,14 @@ impl Graph {
     /// verdicts to the items it implemented first, so their Done and story survive the cleanup.
     fn drop_item(&mut self, id: &str) {
         *self.retired.entry(id.into()).or_default() += 1;
-        let targets = self.implemented.remove(id).unwrap_or_default();
+        let mut targets = self.implemented.remove(id).unwrap_or_default();
+        targets.retain(|t| t != id);
+        // Branches that implemented this item no longer point at it.
+        for branch in self.implementers.remove(id).unwrap_or_default() {
+            if let Some(list) = self.implemented.get_mut(&branch) {
+                list.retain(|t| t != id);
+            }
+        }
         if let Some(b) = self.items.remove(id) {
             for target in &targets {
                 if let Some(it) = self.items.get_mut(target) {
@@ -436,6 +443,10 @@ impl Graph {
     }
 
     fn link(&mut self, branch: &str, item: &str) -> bool {
+        // A branch named like its own item (`P1` whose commit says P1) does not implement itself.
+        if branch == item {
+            return false;
+        }
         if self.edge(branch, item, "implements") {
             self.implementers.entry(item.into()).or_default().insert(branch.into());
             self.implemented.entry(branch.into()).or_default().push(item.into());
@@ -470,7 +481,9 @@ impl Graph {
                 facts.ask = ask.cloned();
             }
         }
-        self.items.get_mut(id).expect("linked item").branches = facts;
+        // A target removed since it was linked has nothing left to refresh.
+        let Some(it) = self.items.get_mut(id) else { return };
+        it.branches = facts;
         self.dirty.push(id.into());
     }
 
@@ -871,6 +884,31 @@ mod tests {
         assert!(!g.items.contains_key("claude/x") && !g.touches.contains_key("claude/x"));
         assert!(!g.edges.iter().any(|e| e.from == "claude/x" || e.to == "claude/x"));
         assert!(g.items.contains_key("XF1"), "the work item itself stays");
+    }
+
+    #[test]
+    fn a_branch_named_like_its_item_can_close_and_go() {
+        let d = derivers();
+        let mut g = Graph::default();
+        let tip = |gone: bool| Body::Commit { branch: "P1".into(), sha: if gone { "".into() } else { "abc".into() }, subject: "P1 fix".into(), touches: vec![], merged: false, gone };
+        g.apply(&ev("gh:o/r#1", "2026-11-23T09:00", "pat", tip(false)), &d);
+        assert!(!g.edges.iter().any(|e| e.from == "P1" && e.to == "P1"), "no self-link");
+        g.apply(&ev("gh:o/r#1", "2026-11-23T09:30", "pat", tip(true)), &d);
+        assert!(!g.items.contains_key("P1"));
+    }
+
+    #[test]
+    fn a_branch_outlives_a_removed_item_it_implemented() {
+        let d = derivers();
+        let mut g = Graph::default();
+        let tip = |branch: &str, sha: &str, subject: &str, gone: bool| Body::Commit { branch: branch.into(), sha: sha.into(), subject: subject.into(), touches: vec![], merged: sha == "ccc", gone };
+        // Branch `P2` is itself an item; `codex/fix` implements it; then branch P2 is deleted.
+        g.apply(&ev("git:P2", "2026-11-23T09:00", "pat", tip("P2", "aaa", "start", false)), &d);
+        g.apply(&ev("git:codex/fix", "2026-11-23T09:05", "codex", tip("codex/fix", "bbb", "P2 fix", false)), &d);
+        g.apply(&ev("git:P2", "2026-11-23T09:10", "pat", tip("P2", "", "start", true)), &d);
+        // The implementing branch moves on: this used to panic on the removed target.
+        g.apply(&ev("git:codex/fix", "2026-11-23T09:20", "codex", tip("codex/fix", "ccc", "merge", false)), &d);
+        assert!(g.items.contains_key("codex/fix") && !g.items.contains_key("P2"));
     }
 
 }
