@@ -1091,7 +1091,9 @@ impl Room {
         if !h.attach {
             return None;
         }
-        let first = self.order.iter().find(|n| self.agents[n.as_str()].cfg.harness(n).name == h.name).map(String::as_str).unwrap_or(a);
+        // The same agent `attached_agent` gives the hook: never one named as the human.
+        let me = self.me();
+        let first = self.order.iter().find(|n| **n != me && **n != self.cfg.me && self.agents[n.as_str()].cfg.harness(n).name == h.name).map(String::as_str).unwrap_or(a);
         if first != a {
             return None;
         }
@@ -2239,6 +2241,13 @@ mod tests {
         let root = temp_room("attach-me");
         std::fs::write(root.join(".trio/room.toml"), "me = 'pat'\nrepo = ''\n[agents.pat]\nharness = 'codex'\nwake = ['x']\n[agents.codex]\nharness = 'codex'\nwake = ['x']\n").unwrap();
         assert_eq!(attached_agent(&root, "codex").0, "codex");
+        // With a Codex session attached, the server gives it to the same agent the hook posts as.
+        std::fs::create_dir_all(root.join(".trio/attached")).unwrap();
+        std::fs::write(root.join(".trio/attached/codex.json"), r#"{"surface":"codex","session":"s","since":"2026-12-16T00:00"}"#).unwrap();
+        let room = Room::open(&root).unwrap();
+        assert!(room.attached_to("codex").is_some(), "codex holds the session");
+        assert!(room.attached_to("pat").is_none(), "pat, listed first, is not the attached one");
+        drop(room);
         let _ = std::fs::remove_dir_all(root);
     }
 
