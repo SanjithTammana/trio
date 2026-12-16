@@ -28,6 +28,30 @@ pub struct Snapshot {
     /// Each agent's availability (server `usage.rs`).
     #[serde(default)]
     pub usage: BTreeMap<String, Usage>,
+    /// Supervised agents' changes waiting for your approval (server `write.rs`).
+    #[serde(default)]
+    pub gates: Vec<Gate>,
+}
+
+/// A supervised agent's change, frozen when its run ended. `id` names this change and no
+/// other, so approving a card commits what the card showed.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Gate {
+    pub name: String,
+    pub id: String,
+    pub agent: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub files: usize,
+    #[serde(default)]
+    pub summary: String,
+}
+
+impl Gate {
+    pub fn line(&self, me: &str) -> String {
+        format!("{} changed {} file{} on {}: {}", name_of(&self.agent, me), self.files, if self.files == 1 { "" } else { "s" }, self.branch, self.summary)
+    }
 }
 
 /// One of your rooms (server `projects.rs`), for the project switcher.

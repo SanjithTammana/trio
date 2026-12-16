@@ -87,7 +87,7 @@ mode = "supervised"
 |---|---|
 | `read` | Reads, reviews, plans and replies, with the read-only flags it was bound with. |
 | `worktree` | Edits in its own worktree, branch `<handle>/trio-<item>` cut from the base branch (lowercase; a space becomes `+`, `#` becomes `@`, so `item 16` is `trio-item+16` and `#cleanup` is `trio-@cleanup`). After the run, Trio commits the changes on that branch with the agent's summary as the message. |
-| `supervised` | The same, but the changes wait as a card in the status island of the browser view (`trio open <dir> --web`): **Approve** commits exactly what the run left, **Reject** leaves it uncommitted (staged) in the worktree, and the agent's next run on that item starts from it (the chat says so, and the agent sees that on its next turn). Until you decide, that agent does not write on that item again. Cards are kept in `.trio/gates.json`, so they outlast a restart. |
+| `supervised` | The same, but the changes wait as a card in the status island (native window and browser view alike): **Approve** commits exactly what the run left, **Reject** leaves it uncommitted (staged) in the worktree, and the agent's next run on that item starts from it (the chat says so, and the agent sees that on its next turn). Until you decide, that agent does not write on that item again. Cards are kept in `.trio/gates.json`, so they outlast a restart. |
 
 - A message that names no item, or an item another agent is writing right now, runs read-only and the chat says why.
 - A run that ends without an answer never commits on its own: its changes wait for approval in either mode.

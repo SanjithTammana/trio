@@ -517,6 +517,7 @@ impl TrioApp {
         };
         let narrow = center_x.is_none();
         let hop = if snap.paused { "paused".to_string() } else { format!("{}/{}", snap.hop, snap.budget) };
+        let hop = if snap.gates.is_empty() { hop } else { format!("{hop} · {} to approve", snap.gates.len()) };
         let lane = lanes(me);
 
         // Closed capsule geometry.
@@ -547,7 +548,10 @@ impl TrioApp {
             .collect();
         let row_w = open_w - 32.0 - 88.0;
         let rows_h: f32 = rows.iter().map(|r| paint::wrapped(ui, r, theme::sans(12.5), t.bg, row_w).size().y.max(20.0) + 8.0).sum();
-        let open_h = 12.0 + rows_h + 8.0 + 26.0 + 12.0;
+        // Each waiting change: its line, then Approve and Reject.
+        let gate_lines: Vec<String> = snap.gates.iter().map(|g| g.line(me)).collect();
+        let gates_h: f32 = gate_lines.iter().map(|l| paint::wrapped(ui, l, theme::sans(12.5), t.bg, open_w - 32.0).size().y + 6.0 + 26.0 + 10.0).sum();
+        let open_h = 12.0 + rows_h + gates_h + 8.0 + 26.0 + 12.0;
         let open_x = if narrow { (top.left() + 16.0).min(top.right() - open_w - 8.0) } else { cx - open_w / 2.0 };
         let open_rect = Rect::from_min_size(pos2(open_x, top.center().y - 16.0 - 2.0), vec2(open_w, open_h));
 
@@ -653,6 +657,29 @@ impl TrioApp {
                 iu.interact(row, Id::unique(("island-usage", wn)), egui::Sense::hover()).on_hover_text(u.source_line(day));
             }
             y += h + 8.0;
+        }
+        for (g, line) in snap.gates.iter().zip(&gate_lines) {
+            let lg = paint::wrapped(&iu, line, theme::sans(12.5), ink_on(0.85), inner.width());
+            let h = lg.size().y;
+            p.galley(pos2(inner.left(), y), lg, t.bg);
+            y += h + 6.0;
+            let mut gx = inner.left();
+            for (label, approve) in [("Approve", true), ("Reject", false)] {
+                let lg = paint::line(&iu, label, theme::sans(13.0), if approve { t.accent } else { t.bg }, 200.0);
+                let r = Rect::from_min_size(pos2(gx, y), vec2(lg.size().x + 22.0, 26.0));
+                gx = r.right() + 6.0;
+                let hit = Hit::new(&iu, r, Id::unique(("island-gate", g.id.as_str(), approve)), label);
+                p.rect_stroke(r, 13.0, Stroke::new(1.0, if approve { t.accent } else { ink_on(0.35) }), StrokeKind::Inside);
+                p.galley(pos2(r.left() + 11.0, r.center().y - lg.size().y / 2.0), lg, t.bg);
+                paint::focus_ring(&p, &hit.resp, t, 13.0);
+                if hit.clicked() {
+                    let (c, token, gate) = (self.client.clone(), snap.token.clone(), g.clone());
+                    // A refusal (the change was replaced or decided elsewhere) needs no reply here:
+                    // the next snapshot shows the card as it now is, and a failed commit says why in the chat.
+                    crate::net::background(move || c.gate(&token, &gate, approve), |_| ());
+                }
+            }
+            y += 26.0 + 10.0;
         }
         p.line_segment([pos2(inner.left(), y), pos2(inner.right(), y)], Stroke::new(1.0, ink_on(0.18)));
         y += 8.0;

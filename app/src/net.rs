@@ -177,6 +177,11 @@ impl Client {
         self.post("/api/pause", token, body)
     }
 
+    /// Approve (Trio commits it on the agent's branch) or reject the change `gate` shows.
+    pub fn gate(&self, token: &str, gate: &crate::model::Gate, approve: bool) -> Result<(), String> {
+        self.post("/api/gate", token, serde_json::json!({ "token": token, "name": gate.name, "id": gate.id, "approve": approve }))
+    }
+
     fn post(&self, path: &str, token: &str, body: serde_json::Value) -> Result<(), String> {
         let write_target = || {
             let shared = self.shared();
