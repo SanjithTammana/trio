@@ -327,7 +327,12 @@ fn checked_model(preset: &harness::Preset, model_flag: Option<String>, effort_fl
         }
         Err(err) => {
             eprintln!("trio: {err}; {model} is not checked against {}'s model list", preset.label);
-            Ok(Some(models::Picked { wake: model.clone(), model, effort }))
+            // Antigravity takes the effort in the id: put a stored effort back unless it is there.
+            let wake = match &effort {
+                Some(e) if preset.name == "antigravity" && !model.ends_with(&format!("-{e}")) => format!("{model}-{e}"),
+                _ => model.clone(),
+            };
+            Ok(Some(models::Picked { wake, model, effort }))
         }
     }
 }
@@ -506,6 +511,10 @@ fn with_agent(text: &str, agent: &str, session: &str, cwd: &str, wake: &[String]
         if let Some(v) = v {
             t[k] = value(v);
         }
+    }
+    // A bind that sets the model also settles the effort: none means none, not the old one.
+    if extra.model.is_some() && extra.effort.is_none() {
+        t.remove("effort");
     }
     if let Some(r) = extra.roles {
         t["roles"] = value(r.iter().map(String::as_str).collect::<Array>());
@@ -713,6 +722,18 @@ mod tests {
         // A room with no agents table yet.
         let fresh = with_agent("hop_budget = 3\n", "codex", "t", "C:/w", &[], &NONE).unwrap();
         assert!(toml::from_str::<room::RoomCfg>(&fresh).unwrap().agents["codex"].enabled);
+    }
+
+    #[test]
+    fn a_new_model_without_effort_drops_the_old_effort() {
+        let with = |model, effort| AgentExtra { harness: Some("antigravity"), model, effort, roles: None, account: None };
+        let one = with_agent("", "gem", "s", "C:/w", &[], &with(Some("gemini-4-hydrogen"), Some("high"))).unwrap();
+        assert!(one.contains("effort = \"high\""));
+        let two = with_agent(&one, "gem", "s", "C:/w", &[], &with(Some("gemini-pro-orchestrator"), None)).unwrap();
+        assert!(!two.contains("effort"), "a stale effort would be inherited by the next re-bind: {two}");
+        // A write that does not set the model (a hook join) leaves the effort alone.
+        let three = with_agent(&one, "gem", "s2", "C:/w", &[], &NONE).unwrap();
+        assert!(three.contains("effort = \"high\""));
     }
 
     #[test]
