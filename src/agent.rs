@@ -374,7 +374,10 @@ impl Agent for CliAgent {
         self.run.is_some()
     }
     fn spawn(&mut self, prompt: &str) -> Result<(), String> {
-        let wake = self.once.take().unwrap_or_else(|| self.cfg.wake.clone());
+        let mut wake = self.once.take().unwrap_or_else(|| self.cfg.wake.clone());
+        // A read run is locked here, at the one place every run starts, so a wake bound before
+        // the lock existed (or edited by hand) gets it too. A write run carries its own edits.
+        wake = self.cfg.harness(&self.name).locked(&wake, self.write_next.is_some()).map_err(|e| format!("not run: {e}"))?;
         if self.cfg.session.is_empty() && wake.iter().any(|a| a.contains("{session}")) {
             return Err("no session bound".into());
         }

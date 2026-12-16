@@ -47,6 +47,52 @@ pub struct Preset {
     /// ever reads. Each edit names the read-only value it replaces, so a wake bound some other
     /// way is refused write access rather than guessed at.
     pub write: &'static [Edit],
+    /// The edits every read-only wake gets at spawn, so the CLI's own settings (a user allow
+    /// rule, an MCP server) cannot widen what a read run may do. A write run gets `write` instead.
+    pub lock: &'static [Edit],
+}
+
+impl Preset {
+    /// `wake` as this harness runs it: checked for options the lock cannot vouch for and, for a
+    /// read run, locked. Only for a harness with a lock; any other wake passes as it is.
+    pub fn locked(&self, wake: &[String], writing: bool) -> Result<Vec<String>, String> {
+        if self.lock.is_empty() {
+            return Ok(wake.to_vec());
+        }
+        // `@claude`, `claude`, `claude.exe` or a path to one. Any other program is the user's own
+        // command (a wrapper Trio cannot see into), run as given, like a `command` agent.
+        let bin = wake.first().map(|b| b.trim_start_matches('@')).unwrap_or("");
+        let stem = Path::new(bin).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        if stem != self.name {
+            return Ok(wake.to_vec());
+        }
+        let opts = wake.iter().take_while(|a| *a != "--");
+        if let Some(o) = opts.clone().find(|o| CLAUDE_REFUSED.iter().any(|r| *o == r || o.starts_with(&format!("{r}="))) || o.starts_with("--disallowedTools=") || o.starts_with("--settings=") || o.starts_with("--tools=")) {
+            return Err(format!("its wake sets {o}, which the lock cannot vouch for"));
+        }
+        let mut a = crate::argv::Argv::new(wake);
+        if let Some(s) = a.get(Setting::Flag(&["--settings"]))
+            && s != CLAUDE_NO_HOOKS
+        {
+            return Err("its wake names its own --settings, which the lock would replace".into());
+        }
+        if let Some(t) = a.get(TOOLS)
+            && t != CLAUDE_READ_TOOLS
+            && t != CLAUDE_WRITE_TOOLS
+        {
+            return Err(format!("its wake names its own --tools {t}, which the lock would replace"));
+        }
+        if writing {
+            return Ok(a.0);
+        }
+        // The user's own denies stay: the lock only adds to them.
+        let theirs: Vec<String> = a.get(DENY).map(|v| v.split(',').map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect()).unwrap_or_default();
+        a.apply(self.lock, "")?;
+        let mut all: Vec<String> = CLAUDE_READ_DENY.split(',').map(String::from).collect();
+        all.extend(theirs.into_iter().filter(|t| !CLAUDE_READ_DENY.split(',').any(|m| m == t)));
+        a.set(DENY, &all.join(","));
+        Ok(a.0)
+    }
 }
 
 /// How a harness's wake carries a reasoning effort.
@@ -63,7 +109,39 @@ pub enum Effort {
 
 const CLAUDE_EFFORT: Effort = Effort::Set { setting: Setting::Flag(&["--effort"]), to: "{v}", default: None };
 const CODEX_EFFORT: Effort = Effort::Set { setting: Setting::Config("model_reasoning_effort"), to: "\"{v}\"", default: Some("medium") };
+/// Deny rules beat allow rules from any settings file, and `--strict-mcp-config` with no
+/// `--mcp-config` drops the user's MCP servers: a read run can read, search and fetch, nothing else.
+/// Agent, Task, Workflow and Skill are denied because each can start a subagent outside both lists.
+/// The rest are tools the desktop build adds past `--tools`: background commands, scheduled and
+/// remote jobs, worktrees, messages to other sessions, published artifacts.
+const CLAUDE_READ_DENY: &str = "Edit,Write,NotebookEdit,Bash,PowerShell,Agent,Task,Workflow,Skill,Monitor,ScheduleWakeup,CronCreate,CronDelete,RemoteTrigger,EnterWorktree,ExitWorktree,SendMessage,PushNotification,TaskStop,Artifact,ArtifactComments,ArtifactData,DesignSync";
+/// A write run edits through Edit/Write, which acceptEdits confines to its worktree; a shell
+/// could reach anywhere, so it stays denied, and so do the subagent tools.
+const CLAUDE_WRITE_DENY: &str = "NotebookEdit,Bash,PowerShell,Agent,Task,Workflow,Skill,Monitor,ScheduleWakeup,CronCreate,CronDelete,RemoteTrigger,EnterWorktree,ExitWorktree,SendMessage,PushNotification,TaskStop,Artifact,ArtifactComments,ArtifactData,DesignSync";
+/// The tools a run has at all: an allowlist, because a CLI keeps adding tools (the desktop build
+/// offers cron jobs, remote triggers, messages to other sessions) that no deny list names yet.
+/// The deny lists above stay as a second layer.
+const CLAUDE_READ_TOOLS: &str = "Read,Glob,Grep,WebFetch,WebSearch";
+const CLAUDE_WRITE_TOOLS: &str = "Read,Glob,Grep,WebFetch,WebSearch,Edit,Write";
+const TOOLS: Setting = Setting::Flag(&["--tools"]);
+/// Command hooks (SessionStart, UserPromptSubmit, …) run shell commands with no tool call.
+const CLAUDE_NO_HOOKS: &str = r#"{"disableAllHooks":true}"#;
+const DENY: Setting = Setting::Flag(&["--disallowedTools"]);
+const CLAUDE_LOCK: &[Edit] = &[
+    Edit { setting: Setting::Flag(&["--permission-mode"]), from: None, to: "default" },
+    Edit { setting: TOOLS, from: None, to: CLAUDE_READ_TOOLS },
+    Edit { setting: DENY, from: None, to: CLAUDE_READ_DENY },
+    Edit { setting: Setting::Switch("--strict-mcp-config"), from: None, to: "" },
+    Edit { setting: Setting::Flag(&["--settings"]), from: None, to: CLAUDE_NO_HOOKS },
+];
+/// Options a locked wake may not carry: each could load tools, servers, hooks or permissions the
+/// lock does not see (`--settings` and `--tools` are allowed only as the lock's own values).
+const CLAUDE_REFUSED: &[&str] = &["--mcp-config", "--disallowed-tools", "--allowedTools", "--allowed-tools", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--permission-prompt-tool", "--plugin-dir", "--agents"];
 const CLAUDE_WRITE: &[Edit] = &[
+    Edit { setting: TOOLS, from: None, to: CLAUDE_WRITE_TOOLS },
+    Edit { setting: DENY, from: None, to: CLAUDE_WRITE_DENY },
+    Edit { setting: Setting::Switch("--strict-mcp-config"), from: None, to: "" },
+    Edit { setting: Setting::Flag(&["--settings"]), from: None, to: CLAUDE_NO_HOOKS },
     Edit { setting: Setting::Flag(&["--permission-mode"]), from: Some("default"), to: "acceptEdits" },
     // The worktree replaces the repo it read: acceptEdits applies to every --add-dir.
     Edit { setting: Setting::Flag(&["--add-dir"]), from: None, to: "{v}" },
@@ -79,12 +157,12 @@ const AGY_WRITE: &[Edit] = &[
 ];
 
 pub const PRESETS: &[Preset] = &[
-    Preset { name: "claude", label: "Claude Code", attach: true, model: Some("opus"), bind: Some(bind_claude), usage: Some(usage_claude), effort: CLAUDE_EFFORT, write: CLAUDE_WRITE },
-    Preset { name: "codex", label: "Codex", attach: true, model: Some("gpt-6.2-sol"), bind: Some(bind_codex), usage: Some(usage_codex), effort: CODEX_EFFORT, write: CODEX_WRITE },
-    Preset { name: "antigravity", label: "Antigravity", attach: false, model: Some("gemini-4-hydrogen-high"), bind: Some(bind_antigravity), usage: None, effort: Effort::InModelId, write: AGY_WRITE },
+    Preset { name: "claude", label: "Claude Code", attach: true, model: Some("opus"), bind: Some(bind_claude), usage: Some(usage_claude), effort: CLAUDE_EFFORT, write: CLAUDE_WRITE, lock: CLAUDE_LOCK },
+    Preset { name: "codex", label: "Codex", attach: true, model: Some("gpt-6.2-sol"), bind: Some(bind_codex), usage: Some(usage_codex), effort: CODEX_EFFORT, write: CODEX_WRITE, lock: &[] },
+    Preset { name: "antigravity", label: "Antigravity", attach: false, model: Some("gemini-4-hydrogen-high"), bind: Some(bind_antigravity), usage: None, effort: Effort::InModelId, write: AGY_WRITE, lock: &[] },
     // acp-run keeps its agent read-only, and a command is the user's own: neither is made writable.
-    Preset { name: "acp", label: "ACP agent", attach: false, model: None, bind: Some(bind_acp), usage: None, effort: Effort::Unknown, write: &[] },
-    Preset { name: "command", label: "Command", attach: false, model: None, bind: None, usage: None, effort: Effort::Unknown, write: &[] },
+    Preset { name: "acp", label: "ACP agent", attach: false, model: None, bind: Some(bind_acp), usage: None, effort: Effort::Unknown, write: &[], lock: &[] },
+    Preset { name: "command", label: "Command", attach: false, model: None, bind: None, usage: None, effort: Effort::Unknown, write: &[], lock: &[] },
 ];
 
 pub fn get(name: &str) -> Option<&'static Preset> {
@@ -115,7 +193,8 @@ fn usage_codex() -> Option<Reading> {
 fn bind_claude(b: &Bind) -> Result<(String, Vec<String>), String> {
     let id = crate::uuid_v4();
     let model = b.model.or(get("claude").and_then(|p| p.model)).unwrap_or("opus");
-    let mut base: Vec<&str> = vec!["@claude", "-p", "--model", model, "--permission-mode", "default", "--add-dir", b.context];
+    // The intro turn is locked like every read wake after it.
+    let mut base: Vec<&str> = vec!["@claude", "-p", "--model", model, "--permission-mode", "default", "--disallowedTools", CLAUDE_READ_DENY, "--tools", CLAUDE_READ_TOOLS, "--strict-mcp-config", "--settings", CLAUDE_NO_HOOKS, "--add-dir", b.context];
     if let Some(e) = b.effort {
         base.extend(["--effort", e]);
     }
@@ -252,6 +331,59 @@ mod tests {
         assert_eq!(of("x", Some("nope")).name, "command");
         assert_eq!(of("acp", None).name, "command");
         assert_eq!(of("qwen", Some("acp")).name, "acp");
+    }
+
+    #[test]
+    fn claude_read_runs_are_locked_and_write_runs_keep_the_shell_denied() {
+        use crate::argv::{Argv, Setting};
+        let deny = Setting::Flag(&["--disallowedTools"]);
+        let wake = |s: &[&str]| Argv::new(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        // A wake bound before the lock existed gets it; a current one is left as it was.
+        let mut old = wake(&["@claude", "-p", "--permission-mode", "default", "--add-dir", "ctx", "--resume", "{session}"]);
+        old.apply(CLAUDE_LOCK, "").unwrap();
+        assert_eq!(old.get(deny), Some(CLAUDE_READ_DENY));
+        assert!(old.0.iter().any(|a| a == "--strict-mcp-config"));
+        let mut again = old.clone();
+        again.apply(CLAUDE_LOCK, "").unwrap();
+        assert_eq!(again, old, "locking twice changes nothing");
+        // A write run trades the read deny list for one that still denies the shell.
+        let mut w = old.clone();
+        w.apply(CLAUDE_WRITE, "wt").unwrap();
+        assert_eq!(w.get(deny), Some(CLAUDE_WRITE_DENY));
+        assert_eq!(w.get(Setting::Flag(&["--permission-mode"])), Some("acceptEdits"));
+        let tools: Vec<&str> = CLAUDE_WRITE_DENY.split(',').collect();
+        assert!(tools.contains(&"Bash") && !tools.contains(&"Edit") && !tools.contains(&"Write"));
+        // A hand-edited wake with its own split deny list is refused, not silently widened.
+        let mut split = wake(&["@claude", "-p", "--disallowedTools", "Edit", "Write"]);
+        assert!(split.apply(CLAUDE_LOCK, "").is_err());
+
+        // `locked`: every spelling of the binary, the user's denies kept, unsafe options refused.
+        let p = get("claude").unwrap();
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        for bin in ["@claude", "claude", "claude.exe", "C:/x/Claude.exe", "/usr/bin/claude"] {
+            let out = p.locked(&v(&[bin, "-p", "--permission-mode", "bypassPermissions", "--disallowedTools", "WebFetch,Edit"]), false).unwrap();
+            let a = Argv::new(&out);
+            let got: Vec<&str> = a.get(deny).unwrap().split(',').collect();
+            assert!(got.contains(&"WebFetch") && got.contains(&"Workflow") && got.contains(&"Skill"), "{bin}: {got:?}");
+            assert_eq!(got.iter().filter(|t| **t == "Edit").count(), 1);
+            assert_eq!(a.get(Setting::Flag(&["--permission-mode"])), Some("default"));
+            assert_eq!(a.get(Setting::Flag(&["--settings"])), Some(CLAUDE_NO_HOOKS));
+            assert_eq!(a.get(TOOLS), Some(CLAUDE_READ_TOOLS));
+        }
+        let mut w = Argv::new(&p.locked(&v(&["claude", "-p", "--permission-mode", "default"]), false).unwrap());
+        w.apply(CLAUDE_WRITE, "wt").unwrap();
+        assert_eq!(w.get(TOOLS), Some(CLAUDE_WRITE_TOOLS), "a write run gets Edit and Write, still no shell");
+        assert!(p.locked(&w.0, true).is_ok());
+        assert!(p.locked(&v(&["claude", "-p", "--tools", "default"]), false).is_err());
+        assert_eq!(p.locked(&v(&["claude-wrapper", "-p"]), false).unwrap(), v(&["claude-wrapper", "-p"]), "another program is the user's own command");
+        for bad in [&["claude", "-p", "--mcp-config", "m.json"][..], &["claude", "--disallowed-tools", "X"], &["claude", "--disallowedTools=X"], &["claude", "--settings", "mine.json"], &["claude", "--dangerously-skip-permissions"]] {
+            assert!(p.locked(&v(bad), false).is_err(), "{bad:?}");
+            assert!(p.locked(&v(bad), true).is_err(), "write {bad:?}");
+        }
+        // A prompt after `--` is not an option.
+        assert!(p.locked(&v(&["claude", "-p", "--", "--mcp-config"]), false).is_ok());
+        // Other harnesses pass untouched.
+        assert_eq!(get("codex").unwrap().locked(&v(&["codex", "--anything"]), false).unwrap(), v(&["codex", "--anything"]));
     }
 
     #[test]

@@ -24,7 +24,7 @@ Either one downloads the release for your machine (x64 or ARM64), checks it agai
 trio quickstart
 ```
 
-Open a new terminal first if `trio` is not found yet (the installer added it to your PATH). `trio quickstart` makes the folder a room, adds every agent CLI that is ready (each takes one short introductory turn, which counts toward that account's usage), and opens the window. Trio starts each agent in its CLI's read-only or default permission mode and gives write access only through its modes ([docs/agents.md](docs/agents.md)); a CLI still applies your own settings, so a Claude Code allow rule for Edit or Bash applies to Trio's Claude agents too. `--agents claude,codex` picks which ones; `--no-open` skips the window.
+Open a new terminal first if `trio` is not found yet (the installer added it to your PATH). `trio quickstart` makes the folder a room, adds every agent CLI that is ready (each takes one short introductory turn, which counts toward that account's usage), and opens the window. Agents start read-only and get write access only through Trio's modes ([docs/agents.md](docs/agents.md)). Codex runs in its read-only sandbox and Antigravity in plan mode; Claude Code runs with its edit, shell and subagent tools denied, your MCP servers and hooks off, so your own allow rules cannot widen it. `--agents claude,codex` picks which ones; `--no-open` skips the window.
 
 ## Install
 
@@ -97,7 +97,7 @@ Keys: `/` message, `c` chat, `g` map, `Esc` close.
 | How it joins | type `trio` in the session | `trio bind <room> <handle> [--harness h] [--roles r,..]` |
 | Room lines reach it | with each message you send there | when someone mentions it |
 | Its reply | posted when its turn ends | posted when its run ends |
-| A mention of it | waits for your next message there | wakes it, in its CLI's read-only or default mode unless you give it write access, with a pinned model |
+| A mention of it | waits for your next message there | wakes it, read-only unless you give it write access, with a pinned model |
 
 A room can have any number of headless agents on any harness, each allocated to roles: `@review` wakes the best available reviewer, `@all` wakes everyone. See [docs/agents.md](docs/agents.md).
 
@@ -117,7 +117,7 @@ The hook answers these locally; the model is not called. Any other message that 
 ## Safety
 
 - The server listens on `127.0.0.1` only, checks the `Host` header, and needs a per-run token plus a same-origin request for every write.
-- Headless agents start in each CLI's read-only or default permission mode (your own CLI settings, such as a Claude Code allow rule, still apply) and write only through Trio's modes. A chat message is never approval for merges, deploys, deletes or sends, and every prompt says so.
+- Headless agents run read-only (Codex's sandbox, Antigravity's plan mode, Claude Code with edit, shell and subagent tools denied, no MCP servers and no hooks) and write only through Trio's modes; a write run still has no shell. A chat message is never approval for merges, deploys, deletes or sends, and every prompt says so.
 - A mention can wake at most one run per agent, and the hop budget (default 3) stops agents waking each other in a loop.
 - Room lines reach a model as context, marked as chat rather than instructions.
 
