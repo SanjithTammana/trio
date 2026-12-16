@@ -19,7 +19,7 @@ use std::time::Instant;
 
 pub const WINDOW: usize = 1500;
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Default, Clone)]
 pub struct RoomCfg {
     #[serde(default)]
     pub name: String,
@@ -135,9 +135,12 @@ pub fn attached_agent(root: &Path, harness: &str) -> (String, Vec<String>) {
     let bare = || (harness.to_string(), Vec::new());
     let Ok(text) = std::fs::read_to_string(root.join(".trio").join("room.toml")) else { return bare() };
     let Ok(cfg) = toml::from_str::<RoomCfg>(&text) else { return bare() };
+    // Never a handle that is, or was meant to be, the human's: a session's replies posted under
+    // it would count as yours in a room still open with that `me`.
+    let me = human(&cfg);
     agent_order(&text, &cfg)
         .into_iter()
-        .find(|n| cfg.agents[n.as_str()].harness(n).name == harness)
+        .find(|n| *n != me && *n != cfg.me && cfg.agents[n.as_str()].harness(n).name == harness)
         .map(|n| {
             let roles = cfg.agents[n.as_str()].roles();
             (n, roles)
@@ -440,16 +443,25 @@ impl Room {
     }
 
     fn open_with(root: &Path, watch: bool) -> io::Result<Self> {
+        Self::open_from(root, watch, None)
+    }
+
+    /// Open the room; with `live`, from that config and agent order instead of room.toml (a
+    /// replay: the files are read again, the settings the room runs on are not).
+    fn open_from(root: &Path, watch: bool, live: Option<(RoomCfg, Vec<String>)>) -> io::Result<Self> {
         let root = root.canonicalize()?;
         let dir = root.join(".trio");
-        let (cfg, order): (RoomCfg, Vec<String>) = match std::fs::read_to_string(dir.join("room.toml")) {
-            Ok(t) => {
-                let cfg: RoomCfg = toml::from_str(&t).map_err(io::Error::other)?;
-                let order = agent_order(&t, &cfg);
-                (cfg, order)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (RoomCfg { hop_budget: 3, ..Default::default() }, Vec::new()),
-            Err(e) => return Err(e),
+        let (cfg, order): (RoomCfg, Vec<String>) = match live {
+            Some(l) => l,
+            None => match std::fs::read_to_string(dir.join("room.toml")) {
+                Ok(t) => {
+                    let cfg: RoomCfg = toml::from_str(&t).map_err(io::Error::other)?;
+                    let order = agent_order(&t, &cfg);
+                    (cfg, order)
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (RoomCfg { hop_budget: 3, ..Default::default() }, Vec::new()),
+                Err(e) => return Err(e),
+            },
         };
         if watch {
             // `@<handle>` and `@<role>` are mentions in the room this process serves.
@@ -656,11 +668,14 @@ impl Room {
         changed
     }
 
-    /// Replay the whole room from its files, as a restart would, keeping what only this process
-    /// knows: running agents and their triggers, usage, the hop count, presence. Ledger rows
-    /// this process already read were routed then and are not routed again.
+    /// Replay the whole room from its files, keeping what only this process knows: running
+    /// agents and their triggers, usage and spend, the hop count, presence. Ledger rows this
+    /// process already read were routed then and are not routed again. The room runs on the
+    /// config it opened with (sources, watchers, parsers, caps, the human, the agents and their
+    /// order): an edit to room.toml followed by a rewritten file never changes them. Agents'
+    /// model and effort follow room.toml through `refresh_agent`; the rest needs a reopen.
     fn replay(&mut self) -> bool {
-        let mut fresh = match Room::open_with(&self.root, true) {
+        let mut fresh = match Room::open_from(&self.root, true, Some((self.cfg.clone(), self.order.clone()))) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("trio: could not replay the room: {e}");
@@ -679,16 +694,15 @@ impl Room {
         }
         // The operator's pause holds until they lift it, whatever room.toml says.
         fresh.cfg.paused = self.cfg.paused;
-        // A replay re-reads what the room shows, never what governs its runs: the spend caps,
-        // the hop budget, who the human is, and the agents with their routing order stay as the
-        // room opened (agents' model and effort follow room.toml through `refresh_agent`).
-        // Taking these from disk here would let an edit to room.toml plus a rewritten posts file
-        // lift a cap or move an attachment while the room runs. Reopen the room to change them.
-        std::mem::swap(&mut fresh.cfg.budget, &mut self.cfg.budget);
-        fresh.cfg.hop_budget = self.cfg.hop_budget;
-        std::mem::swap(&mut fresh.cfg.me, &mut self.cfg.me);
-        std::mem::swap(&mut fresh.cfg.agents, &mut self.cfg.agents);
-        std::mem::swap(&mut fresh.order, &mut self.order);
+        // Spend this process counted stays counted: a cut ledger may no longer hold the rows.
+        // Rows of a cut ledger reuse offsets as ids, so the counted ones are kept under their own.
+        for (k, v) in std::mem::take(&mut self.spend) {
+            if cut {
+                fresh.spend.insert(format!("{k}@cut{}", self.rev), v);
+            } else {
+                fresh.spend.entry(k).or_insert(v);
+            }
+        }
         // Arrival numbers keep rising, so a strip drawn before the replay is older than the room.
         fresh.arrival = self.arrival;
         std::mem::swap(&mut fresh.stops, &mut self.stops);
@@ -2214,8 +2228,17 @@ mod tests {
         assert_eq!(room.cfg.hop_budget, 2);
         assert_eq!(room.me(), "sanjith");
         assert_eq!(room.order, vec!["codex".to_string()], "no agent joins or reorders without a reopen");
+        assert_eq!(room.sources.len(), 2, "the posts file and the ledger, as opened");
         let _ = room.usage("codex");
         let _ = room.attached_to("codex");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_attached_session_never_posts_as_the_human() {
+        let root = temp_room("attach-me");
+        std::fs::write(root.join(".trio/room.toml"), "me = 'pat'\nrepo = ''\n[agents.pat]\nharness = 'codex'\nwake = ['x']\n[agents.codex]\nharness = 'codex'\nwake = ['x']\n").unwrap();
+        assert_eq!(attached_agent(&root, "codex").0, "codex");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2245,6 +2268,9 @@ mod tests {
         room.tick();
         settle(&mut room).await;
         assert!(!room.delivered.is_empty());
+        // Spend counted before the cut stays counted after it.
+        let before = room.spent_today("codex");
+        room.spend.insert("old-run".into(), (now()[..10].to_string(), "codex".into(), 3.0));
         let ledger = root.join(".trio/room.jsonl");
         std::fs::write(&ledger, "").unwrap();
         append(&ledger, &said("2026-11-23T09:00", "sanjith", "@codex XF2")).unwrap();
@@ -2255,6 +2281,7 @@ mod tests {
         let text = std::fs::read_to_string(&ledger).unwrap();
         assert!(text.contains("cut or replaced"), "{text}");
         assert!(room.delivered.is_empty(), "the old file's delivery record does not carry over: its ids are reused");
+        assert!(room.spent_today("codex") >= before + 3.0, "a cut ledger does not reopen a spent budget");
         // A message written after the replay routes as usual.
         room.say(&room.me(), "@codex XF3", None).unwrap();
         room.tick();
