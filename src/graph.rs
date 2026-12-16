@@ -430,6 +430,9 @@ impl Graph {
                 branches.remove(id);
             }
             self.refresh_branches(&target);
+            // A target that is itself a branch (`P2`) now carries the handed-over merge and
+            // verdicts: what it implements is refreshed too.
+            self.branch_changed(&target);
         }
     }
 
@@ -906,6 +909,19 @@ mod tests {
         assert!(g.items["P1"].branches.merged.is_some(), "{:?}", g.items["P1"].branches);
         g.apply(&ev("gh:o/r#1", "2026-11-23T09:30", "pat", tip(true)), &d);
         assert!(!g.items.contains_key("P1"));
+    }
+
+    #[test]
+    fn a_handed_over_verdict_reaches_what_the_target_branch_implements() {
+        let d = derivers();
+        let mut g = Graph::default();
+        let tip = |branch: &str, sha: &str, subject: &str, gone: bool| Body::Commit { branch: branch.into(), sha: sha.into(), subject: subject.into(), touches: vec![], merged: false, gone };
+        // Branch P2 implements XF1; codex/fix implements P2 and passes review; then it is deleted.
+        g.apply(&ev("git:P2", "2026-11-23T09:00", "pat", tip("P2", "aaa", "XF1 work", false)), &d);
+        g.apply(&ev("git:codex/fix", "2026-11-23T09:05", "codex", tip("codex/fix", "bbb", "P2 fix", false)), &d);
+        g.apply(&ev("v1", "2026-11-23T09:10", "claude", Body::Verdict { item: "codex/fix".into(), outcome: "pass".into() }), &d);
+        g.apply(&ev("git:codex/fix", "2026-11-23T09:20", "codex", tip("codex/fix", "", "P2 fix", true)), &d);
+        assert_eq!(g.items["XF1"].branches.verdict.as_ref().map(|v| v.outcome.as_str()), Some("pass"), "{:?}", g.items["XF1"].branches);
     }
 
     #[test]

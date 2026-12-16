@@ -170,10 +170,13 @@ impl Link {
         }
         if self.remote_only {
             let merged = pr.state == "MERGED";
-            let at = pr.merged_at.as_deref().and_then(local).or_else(|| local(&pr.updated_at)).unwrap_or_else(|| opened.clone());
+            // Dated when the branch last moved (the merge, else the PR's last update), so a cold
+            // replay orders a push after anything that happened between it and the opening.
+            let moved = if merged { pr.merged_at.as_deref().and_then(local) } else { None };
+            let at = moved.or_else(|| local(&pr.updated_at)).unwrap_or_else(|| opened.clone());
             out.push(Event {
                 id: format!("{id}:tip"),
-                at: if merged { at } else { opened.clone() },
+                at,
                 from: author.clone(),
                 body: Body::Commit { branch: branch.clone(), sha: pr.head_ref_oid.clone(), subject: pr.title.clone(), touches: Vec::new(), merged, gone: false },
             });
@@ -322,6 +325,15 @@ mod tests {
         assert_eq!(mentions, &["ana".to_string()], "the card waits on the requested reviewer; never an agent");
         assert_eq!(evs[1].body, Body::Verdict { item: "web:feature/login".into(), outcome: "changes".into() });
         assert_eq!(evs[1].from, "ana");
+    }
+
+    #[test]
+    fn an_open_prs_tip_is_dated_when_it_last_moved() {
+        let evs = link(true).events(&pr("OPEN", false, Vec::new()));
+        let tip = evs.iter().find(|e| e.id.ends_with(":tip")).expect("tip row");
+        assert_eq!(Some(tip.at.clone()), local("2026-11-24T16:00:00Z"), "updated, not opened: a push sorts after what came between");
+        let merged = link(true).events(&pr("MERGED", false, Vec::new()));
+        assert_eq!(Some(merged.iter().find(|e| e.id.ends_with(":tip")).unwrap().at.clone()), local("2026-11-24T17:00:00Z"));
     }
 
     #[test]
