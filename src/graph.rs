@@ -456,6 +456,10 @@ impl Graph {
     }
 
     fn branch_changed(&mut self, branch: &str) {
+        // A branch named like an item (`P1`) is that item's own work.
+        if crate::model::item_ids(branch).iter().any(|i| i == branch) {
+            self.refresh_branches(branch);
+        }
         if let Some(targets) = self.implemented.get(branch).cloned() {
             for id in targets {
                 self.refresh_branches(&id);
@@ -465,7 +469,10 @@ impl Graph {
 
     fn refresh_branches(&mut self, id: &str) {
         let mut facts = BranchFacts::default();
-        for branch in self.implementers.get(id).into_iter().flatten().filter_map(|b| self.items.get(b)) {
+        // Its implementing branches, and the item itself when it is a branch named like an item
+        // (no self-link is kept for that: see `link`).
+        let own = self.items.get(id).filter(|it| !it.tip_sha.is_empty() && crate::model::item_ids(id).iter().any(|i| i == id));
+        for branch in self.implementers.get(id).into_iter().flatten().filter_map(|b| self.items.get(b)).chain(own) {
             facts.count += 1;
             facts.unmerged += usize::from(branch.merged_at.is_none());
             if branch.merged_at > facts.merged {
@@ -893,6 +900,10 @@ mod tests {
         let tip = |gone: bool| Body::Commit { branch: "P1".into(), sha: if gone { "".into() } else { "abc".into() }, subject: "P1 fix".into(), touches: vec![], merged: false, gone };
         g.apply(&ev("gh:o/r#1", "2026-11-23T09:00", "pat", tip(false)), &d);
         assert!(!g.edges.iter().any(|e| e.from == "P1" && e.to == "P1"), "no self-link");
+        // Merged, it still counts as its own item's work: Done.
+        let merged = Body::Commit { branch: "P1".into(), sha: "abd".into(), subject: "P1 fix".into(), touches: vec![], merged: true, gone: false };
+        g.apply(&ev("gh:o/r#1", "2026-11-23T09:20", "pat", merged), &d);
+        assert!(g.items["P1"].branches.merged.is_some(), "{:?}", g.items["P1"].branches);
         g.apply(&ev("gh:o/r#1", "2026-11-23T09:30", "pat", tip(true)), &d);
         assert!(!g.items.contains_key("P1"));
     }
