@@ -222,7 +222,7 @@ fn clip(s: &str) -> String {
 /// Run `argv` (argv[0] through `resolve_bin`) with `stdin`. Both pipes are read on their own
 /// threads and the whole probe, output included, is bounded by PROBE_TIMEOUT: a helper that
 /// keeps stdout open, or a full stderr pipe, cannot hold Trio past it. A non-zero exit is an error.
-fn probe(argv: &[&str], stdin: &str) -> Result<String, String> {
+pub(crate) fn probe(argv: &[&str], stdin: &str) -> Result<String, String> {
     use std::sync::mpsc::RecvTimeoutError;
     let bin = crate::agent::resolve_bin(argv[0])?;
     let mut cmd = std::process::Command::new(&bin);
@@ -254,7 +254,7 @@ fn probe(argv: &[&str], stdin: &str) -> Result<String, String> {
     let timed_out = |child: &mut std::process::Child| {
         let _ = child.kill();
         let _ = child.wait();
-        format!("{} gave no model list within {}s", argv[0], PROBE_TIMEOUT.as_secs())
+        format!("{} did not answer within {}s", argv[0], PROBE_TIMEOUT.as_secs())
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     for _ in 0..2 {

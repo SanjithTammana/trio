@@ -9,11 +9,14 @@
 //!   trio hook <claude|codex> <prompt|stop|session-start>   attached mode (called by the plugins)
 //!   trio setup [--bin-dir <dir>] [--no-path]   install trio where the plugin hooks can run it
 //!   trio harnesses                         the harness presets, as JSON
+//!   trio doctor [--json]                   which agent CLIs, git and gh are installed and signed in
+//!   trio quickstart [dir] [--agents a,b] [--no-open]   a room with every ready agent CLI, opened
 #![allow(dead_code)] // interface methods kept for implementors and future views
 
 mod acp;
 mod agent;
 mod argv;
+mod doctor;
 mod gitwatch;
 mod github;
 mod projects;
@@ -50,6 +53,8 @@ fn main() {
         Some("bind") => cmd_bind(&args[1..]),
         Some("link") => cmd_link(&args[1..]),
         Some("setup") => setup::cmd_setup(&args[1..]),
+        Some("doctor") => doctor::cmd(&args[1..]),
+        Some("quickstart") => cmd_quickstart(&args[1..]),
         Some("harnesses") => cmd_harnesses(),
         Some("models") => models::cmd(&args[1..]),
         Some("agent") => switch::cmd(&args[1..]),
@@ -67,7 +72,7 @@ fn main() {
             }),
             _ => Err("usage: trio hook <claude|codex> <prompt|stop|session-start>".into()),
         },
-        _ => Err("usage: trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
+        _ => Err("usage: trio quickstart [dir] [--agents a,b] [--no-open] | trio doctor [--json] | trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
     };
     if let Err(e) = code {
         eprintln!("trio: {e}");
@@ -148,6 +153,43 @@ fn cmd_say(args: &[String]) -> Result<(), String> {
     let text = positional(args).into_iter().next().ok_or("missing summary text")?;
     let room = room::Room::open(&PathBuf::from(dir)).map_err(|e| e.to_string())?;
     room.say(&who.to_ascii_lowercase(), &text, flag(args, "--detail"))
+}
+
+/// `trio quickstart [dir] [--agents a,b] [--no-open]`: a room for the folder (the current one by
+/// default) with every ready agent CLI bound, read-only, then opened. Each bind is one short
+/// introductory turn on that CLI's account, said before it runs.
+fn cmd_quickstart(args: &[String]) -> Result<(), String> {
+    let dir = positional(args).into_iter().next().unwrap_or_else(|| ".".into());
+    let path = PathBuf::from(&dir);
+    if !path.join(".trio").join("room.toml").exists() {
+        init_room(&path)?;
+    }
+    let checks = doctor::check_all();
+    let agents: Vec<String> = match flag(args, "--agents") {
+        Some(list) => list.split(',').map(|a| a.trim().to_ascii_lowercase()).filter(|a| !a.is_empty()).collect(),
+        None => doctor::ready_agents(&checks).into_iter().map(str::to_string).collect(),
+    };
+    if agents.is_empty() {
+        print!("{}", doctor::report(&checks));
+    }
+    let cfg: room::RoomCfg = toml::from_str(&std::fs::read_to_string(path.join(".trio").join("room.toml")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    for harness in &agents {
+        let preset = harness::get(harness).ok_or_else(|| format!("unknown agent {harness} (one of: {})", harness::names()))?;
+        // The handle you type: @claude, @codex, @agy.
+        let handle = if harness == "antigravity" { "agy" } else { harness.as_str() };
+        if cfg.agents.get(handle).is_some_and(|a| a.enabled) {
+            println!("@{handle} is already in this room");
+            continue;
+        }
+        println!("adding @{handle} ({}): one short introductory turn on your {} account ...", preset.label, preset.label);
+        if let Err(e) = cmd_bind(&[dir.clone(), handle.to_string(), "--harness".into(), harness.clone()]) {
+            println!("  @{handle} not added: {e}");
+        }
+    }
+    if args.iter().any(|a| a == "--no-open") {
+        return Ok(());
+    }
+    cmd_open(&[dir])
 }
 
 fn cmd_init(args: &[String]) -> Result<(), String> {

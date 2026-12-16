@@ -41,9 +41,11 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, archive: zip }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, archive: zip }
           - { os: macos-latest, target: aarch64-apple-darwin, archive: tar.gz }
           - { os: macos-latest, target: x86_64-apple-darwin, archive: tar.gz }
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, archive: tar.gz }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, archive: tar.gz }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -78,8 +80,8 @@ jobs:
           if [[ "${{ matrix.archive }}" == zip ]]; then 7z a -tzip "$name.zip" "$name" > /dev/null; else tar -czf "$name.tar.gz" "$name"; fi
           rm -rf "$name"
           ls -l
-      - name: Installer (Windows)
-        if: runner.os == 'Windows'
+      - name: Installer (Windows x64; ARM64 installs from the zip with scripts/install.ps1)
+        if: matrix.target == 'x86_64-pc-windows-msvc'
         shell: pwsh
         run: |
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
@@ -93,7 +95,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-ChildItem dist
       - name: Installer smoke test (the runner's clean profile)
-        if: runner.os == 'Windows'
+        if: matrix.target == 'x86_64-pc-windows-msvc'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -147,4 +149,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --notes "Unsigned builds; verify with SHA256SUMS.txt. Windows: run trio-$GITHUB_REF_NAME-x86_64-pc-windows-msvc-setup.exe (no administrator rights needed). macOS and Linux: unpack the archive and run trio setup (see README)."
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --notes "Unsigned builds; verify with SHA256SUMS.txt. One line, any platform: see Install in the README (scripts/install.ps1 or install.sh download, verify and set up). Windows x64: run trio-$GITHUB_REF_NAME-x86_64-pc-windows-msvc-setup.exe (no administrator rights needed). macOS and Linux: unpack the archive and run trio setup (see README)."

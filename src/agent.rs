@@ -489,7 +489,7 @@ pub fn resolve_bin(bin: &str) -> Result<PathBuf, String> {
 
 /// `name` in PATH's absolute entries, with Windows' executable extensions. Relative and empty
 /// entries (`.`) are skipped, so the result never depends on the current folder.
-fn on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|d| d.is_absolute())

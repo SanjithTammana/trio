@@ -31,6 +31,8 @@ pub fn cmd_setup(args: &[String]) -> Result<(), String> {
     }
     println!(
         "\nNext:\n\
+         - trio doctor: which agent CLIs are installed and signed in, and how to fix the rest\n\
+         - trio quickstart, in your project folder: a room with every ready agent, opened\n\
          - The window: trio-app (a short setup guide on first run)\n\
          - Agents Trio wakes, on any CLI: trio bind <room> <handle> --harness claude|codex|antigravity,\n   \
            or --harness command --wake \"<cli> <args>\" for anything else (see docs/agents.md)\n\

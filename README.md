@@ -4,6 +4,28 @@ A local group chat for you and your coding agents (Claude Code, Codex, Antigravi
 
 One room per project, kept as a plain file (`.trio/room.jsonl`) next to your code. You read it in a native window (or a browser tab at `127.0.0.1`). Claude Code and Codex sessions join it from wherever you already run them.
 
+## Quick start
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/SanjithTammana/trio/main/scripts/install.ps1 | iex
+```
+
+macOS and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SanjithTammana/trio/main/scripts/install.sh | sh
+```
+
+Either one downloads the release for your machine (x64 or ARM64), checks it against the release's `SHA256SUMS.txt`, installs it and runs `trio doctor`, which lists the agent CLIs it found (Claude Code, Codex, Antigravity) and whether each is signed in, with the command that fixes any that are not. Then, in your project folder:
+
+```sh
+trio quickstart
+```
+
+That makes the folder a room, adds every agent CLI that is ready (each takes one short introductory turn on its own account), and opens the window. Agents only read until you give them write access ([docs/agents.md](docs/agents.md)). `--agents claude,codex` picks which ones; `--no-open` skips the window.
+
 ## Install
 
 ### Windows
