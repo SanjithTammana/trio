@@ -196,6 +196,9 @@ struct Run {
     err: tokio::task::JoinHandle<String>,
     file: Option<PathBuf>,
     exit: Option<(i32, Instant)>,
+    /// The model this run was started on (an override can differ from the agent's own), for
+    /// pricing its tokens.
+    model: Option<String>,
 }
 
 /// A finished run. `reply` is set only for a successful, complete answer; anything else is a
@@ -258,12 +261,14 @@ pub struct CliAgent {
     pub cfg: AgentConfig,
     mirror: FileMirror,
     run: Option<Run>,
+    /// A wake for the next run only (a per-message model override); cleared after the attempt.
+    pub once: Option<Vec<String>>,
 }
 
 impl CliAgent {
     pub fn new(name: &str, hue: &'static str, cfg: AgentConfig) -> Self {
         let mirror = FileMirror(cfg.transcript.clone());
-        Self { name: name.to_string(), hue, cfg, mirror, run: None }
+        Self { name: name.to_string(), hue, cfg, mirror, run: None, once: None }
     }
 
     /// Reap a finished run once. The reply is the run's own `{out}` file when the template has
@@ -303,7 +308,7 @@ impl CliAgent {
         let text: String = stdout.as_ref().map(|(t, _, _, _)| t.clone()).unwrap_or_default();
         let complete = stdout.as_ref().is_none_or(|s| s.1);
         let (tail, contiguous) = stdout.as_ref().map(|(_, _, t, c)| (t.as_str(), *c)).unwrap_or(("", true));
-        let parsed = crate::usage::parse_output(&parse_text(&text, complete, tail, contiguous), crate::usage::model_of(&self.cfg.wake).as_deref().and_then(crate::usage::codex_rates));
+        let parsed = crate::usage::parse_output(&parse_text(&text, complete, tail, contiguous), run.model.as_deref().and_then(crate::usage::codex_rates));
         let stdout = stdout.map(|(t, c, _, _)| (t, c));
         let stdout = if parsed.structured { parsed.reply.clone().map(|r| (r, complete)) } else { stdout };
         let code = if parsed.error && code == 0 { 1 } else { code };
@@ -352,22 +357,22 @@ impl Agent for CliAgent {
         self.run.is_some()
     }
     fn spawn(&mut self, prompt: &str) -> Result<(), String> {
-        if self.cfg.session.is_empty() && self.cfg.wake.iter().any(|a| a.contains("{session}")) {
+        let wake = self.once.take().unwrap_or_else(|| self.cfg.wake.clone());
+        if self.cfg.session.is_empty() && wake.iter().any(|a| a.contains("{session}")) {
             return Err("no session bound".into());
         }
         // A prompt passed as an argument must fit the OS command line (32K chars on Windows).
-        if self.cfg.wake.iter().any(|a| a.contains("{prompt}")) && prompt.len() > 30_000 {
+        if wake.iter().any(|a| a.contains("{prompt}")) && prompt.len() > 30_000 {
             return Err("prompt too long to pass as an argument".into());
         }
         // A fresh reply file per run, so a stale or half-written one is never read as this reply.
         let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let file = self.cfg.cwd.as_ref().map(|d| d.join(format!("{}.reply.{stamp}.md", self.name)));
-        let uses_file = self.cfg.wake.iter().any(|a| a.contains("{out}"));
-        let prompt_arg = self.cfg.wake.iter().any(|a| a.contains("{prompt}"));
+        let uses_file = wake.iter().any(|a| a.contains("{out}"));
+        let prompt_arg = wake.iter().any(|a| a.contains("{prompt}"));
+        let model = crate::usage::model_of(&wake);
         let out_path = file.as_ref().map(|f| f.display().to_string()).unwrap_or_default();
-        let argv: Vec<String> = self
-            .cfg
-            .wake
+        let argv: Vec<String> = wake
             .iter()
             .map(|a| a.replace("{session}", &self.cfg.session).replace("{out}", &out_path).replace("{prompt}", prompt))
             .collect();
@@ -434,7 +439,7 @@ impl Agent for CliAgent {
             let kept = tail.len() - cut;
             (String::from_utf8_lossy(&buf).into_owned(), rest == 0, String::from_utf8_lossy(&tail[cut..]).into_owned(), kept == rest)
         });
-        self.run = Some(Run { child, tree, out, err, file: if uses_file { file } else { None }, exit: None });
+        self.run = Some(Run { child, tree, out, err, file: if uses_file { file } else { None }, exit: None, model });
         Ok(())
     }
 }

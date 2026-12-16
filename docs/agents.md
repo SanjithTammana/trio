@@ -44,6 +44,23 @@ Effort is each CLI's own: Claude Code's `--effort`, Codex's `model_reasoning_eff
 
 Trio finds `claude` and `agy` on PATH, else where their installers put them (Claude Code's native installer, WinGet, or the copy the Claude desktop app ships; `%LOCALAPPDATA%\agy\bin`), and Codex from `CODEX_CLI_PATH` in `~/.codex/config.toml`.
 
+### Switching models without a re-bind
+
+The session is kept in all three ways; only the model and effort in the agent's wake change.
+
+| How | Lasts | Example |
+|---|---|---|
+| In a message: `@<handle>:<model>`, `@<handle>:<model>:<effort>`, `@<handle>::<effort>` | that one run | `@codex:luna review this`, `@gem:neon:low`, `@claude::max` |
+| The room window: open the status island at the top, pick a model or effort on the agent's row | from its next wake | (said in the chat) |
+| `trio agent set <room-dir> <handle> [--model m] [--effort e]` | from its next wake | `trio agent set . codex --model gpt-6-luna --effort high` |
+
+- A short name is the first listed model with that name as a `-` part: `luna` is the first `…-luna` in `trio models codex`, `neon` is `gemini-4-neon`. Exact ids and Claude's aliases work as themselves.
+- A new model starts from its own default effort; an effort alone keeps the model.
+- Everything is checked against the cached model list. A bad name refuses the wake with the list of choices, rather than running on the wrong model.
+- **Only your own messages carry overrides.** An agent mentioning `@codex:<model>` wakes Codex on its usual model, so no agent can move another onto a costlier one.
+- Model and effort names go into the agent's command line, so they must be plain tokens (letters, digits, `. - _ / :`, not starting with `-`), with or without a list.
+- The room window and the server never start a CLI to refresh a list; they use what `trio models` cached.
+
 ## Harnesses
 
 | Harness | CLI | Default model | Usage limits read from | Attach (hooks) |

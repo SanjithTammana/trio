@@ -29,6 +29,7 @@ mod setup;
 mod source;
 mod models;
 mod seen;
+mod switch;
 mod usage;
 mod work;
 
@@ -48,6 +49,7 @@ fn main() {
         Some("setup") => setup::cmd_setup(&args[1..]),
         Some("harnesses") => cmd_harnesses(),
         Some("models") => models::cmd(&args[1..]),
+        Some("agent") => switch::cmd(&args[1..]),
         Some("acp-run") => acp::cmd_run(&args[1..]),
         // Claude Code's status line: never fail it, whatever happens.
         Some("statusline") => {
@@ -62,7 +64,7 @@ fn main() {
             }),
             _ => Err("usage: trio hook <claude|codex> <prompt|stop|session-start>".into()),
         },
-        _ => Err("usage: trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
+        _ => Err("usage: trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
     };
     if let Err(e) = code {
         eprintln!("trio: {e}");
@@ -311,6 +313,12 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
 /// (the CLI still refuses bad ones), except an Antigravity --effort, which lives in the model
 /// id and cannot be applied blind. None: no model at all (an `acp` or `command` agent with none).
 fn checked_model(preset: &harness::Preset, model_flag: Option<String>, effort_flag: Option<String>, existing: Option<&agent::AgentConfig>) -> Result<Option<models::Picked>, String> {
+    if let Some(m) = &model_flag {
+        switch::plain("--model", m)?;
+    }
+    if let Some(e) = &effort_flag {
+        switch::plain("--effort", e)?;
+    }
     let explicit_model = model_flag.is_some();
     let model = model_flag.or_else(|| existing.and_then(|a| a.model.clone())).or_else(|| preset.model.map(str::to_string));
     let effort = effort_flag.clone().or_else(|| if explicit_model { None } else { existing.and_then(|a| a.effort.clone()) });

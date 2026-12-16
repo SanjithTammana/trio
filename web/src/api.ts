@@ -52,7 +52,24 @@ export interface Touch { part: string; lines: number; files: number }
 /** One agent of the room: `glyph` is the shape it is drawn with, `order` its place in room.toml. */
 export interface AgentState {
   enabled: boolean; running: boolean; hue: string; attached?: string | null;
-  glyph?: string; harness?: string; model?: string | null; roles?: string[]; order?: number;
+  glyph?: string; harness?: string; harness_id?: string; model?: string | null; effort?: string | null; roles?: string[]; order?: number;
+}
+
+/** One harness's models, as `trio models` cached them. */
+export interface ModelInfo { id: string; label: string; efforts?: string[]; default_effort?: string; resolves_to?: string; effort_in_id?: boolean }
+export type Catalogs = Record<string, { harness: string; fetched_at: string; models: ModelInfo[] }>;
+
+/** The cached model lists (never refreshed by the page: `trio models --refresh` does that). */
+export async function fetchModels(): Promise<Catalogs> {
+  const r = await fetch('/api/models');
+  if (!r.ok) throw new Error(`models: ${r.status}`);
+  return r.json();
+}
+
+/** Change an agent's model or effort from its next wake. Resolves to an error message, or ''. */
+export async function setAgentModel(token: string, handle: string, model?: string, effort?: string): Promise<string> {
+  const r = await fetch('/api/agent', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, handle, model, effort }) });
+  return r.ok ? '' : (await r.text()) || `failed (${r.status})`;
 }
 
 /** What changed since the human was last here (server `seen.rs`). */

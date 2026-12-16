@@ -1214,8 +1214,21 @@ impl Room {
             recent.insert(0, line);
         }
         let prompt = wake_prompt(t, &me, &room, &others, &recent, &since, detail);
+        self.refresh_agent(t);
+        // `@<handle>:<model>` in your own message: this run only. An agent's message never picks
+        // another agent's model.
+        if e.from == me
+            && let Err(err) = self.apply_override(t, e)
+        {
+            self.record("trio", Body::Status { text: clip(&format!("{t} not woken: {err}"), 160) });
+            return WakeDecision::Failed(err);
+        }
         let decision = match self.agents.get_mut(t) {
-            Some(a) => a.wake_if_allowed(&prompt, &guard),
+            Some(a) => {
+                let d = a.wake_if_allowed(&prompt, &guard);
+                a.once = None; // used by this run, or dropped with the attempt
+                d
+            }
             None => WakeDecision::Disabled,
         };
         match &decision {
@@ -1228,6 +1241,42 @@ impl Room {
             other => self.record("trio", Body::Status { text: clip(&format!("{t} not woken: {other:?}"), 120) }),
         }
         decision
+    }
+
+    /// Take `t`'s wake, model and effort from room.toml as it is now, so `trio agent set` (or a
+    /// change made in the window) applies from the next wake without reopening the room. The
+    /// session and everything else stay as the room opened them.
+    fn refresh_agent(&mut self, t: &str) {
+        let Ok(text) = std::fs::read_to_string(self.root.join(".trio").join("room.toml")) else { return };
+        let Ok(cfg) = toml::from_str::<RoomCfg>(&text) else { return };
+        if let (Some(new), Some(a)) = (cfg.agents.get(t), self.agents.get_mut(t))
+            && !a.is_running()
+        {
+            a.cfg.wake = new.wake.clone();
+            a.cfg.model = new.model.clone();
+            a.cfg.effort = new.effort.clone();
+        }
+    }
+
+    /// Set `t`'s next run to the model and effort `e` asks for with `@t:model[:effort]`, checked
+    /// against the cached model list. Ok with nothing set when `e` asks for none.
+    fn apply_override(&mut self, t: &str, e: &Event) -> Result<(), String> {
+        let Body::Message { summary, detail, .. } = &e.body else { return Ok(()) };
+        let text = format!("{summary}\n{}", detail.as_deref().unwrap_or(""));
+        let Some(o) = crate::switch::overrides_in(&text).into_iter().find(|o| o.handle == t) else { return Ok(()) };
+        let a = self.agents.get(t).ok_or("not in this room")?;
+        let preset = a.cfg.harness(t);
+        let cat = crate::models::HARNESSES.contains(&preset.name).then(|| crate::models::cached(preset.name)).flatten();
+        let current = a.cfg.model.clone().or_else(|| crate::usage::model_of(&a.cfg.wake));
+        let asked = format!("@{t}:{}{}", o.model.as_deref().unwrap_or(""), o.effort.as_deref().map(|x| format!(":{x}")).unwrap_or_default());
+        let p = crate::switch::pick_override(preset, cat.as_ref(), current.as_deref(), o.model.as_deref(), o.effort.as_deref()).map_err(|err| format!("{asked}: {err}"))?;
+        let wake = crate::switch::with_model(preset, &a.cfg.wake, &p).map_err(|err| format!("{asked}: {err}"))?;
+        let effort = p.effort.as_deref().map(|x| format!(" ({x})")).unwrap_or_default();
+        self.record("trio", Body::Status { text: clip(&format!("{} takes this one on {}{effort}", cap(t), p.model), 120) });
+        if let Some(a) = self.agents.get_mut(t) {
+            a.once = Some(wake);
+        }
+        Ok(())
     }
 
     /// A wake that found `t` mid-run (or its own session busy) waits for that to end. True when
@@ -1500,6 +1549,15 @@ impl Room {
         changed
     }
 
+    /// An agent's model or effort was changed in room.toml (the window's roster): take it now,
+    /// unless a run is live (then at its next wake), and say so in the chat.
+    pub fn agent_changed(&mut self, t: &str, p: &crate::models::Picked) {
+        self.refresh_agent(t);
+        let effort = p.effort.as_deref().map(|x| format!(" ({x})")).unwrap_or_default();
+        self.record("trio", Body::Status { text: clip(&format!("{} now runs on {}{effort}, from its next wake", cap(t), p.model), 120) });
+        self.rev += 1;
+    }
+
     pub fn set_paused(&mut self, paused: bool) {
         self.cfg.paused = paused;
         self.rev += 1;
@@ -1569,7 +1627,7 @@ impl Room {
             let h = a.cfg.harness(n);
             m.insert(n.clone(), serde_json::json!({
                 "enabled": a.cfg.enabled, "running": a.is_running(), "hue": crate::agent::Participant::hue(a),
-                "glyph": glyph, "harness": h.label, "model": a.cfg.model, "roles": a.cfg.roles(), "order": i,
+                "glyph": glyph, "harness": h.label, "harness_id": h.name, "model": a.cfg.model, "effort": a.cfg.effort, "roles": a.cfg.roles(), "order": i,
                 "attached": self.attached_to(n).map(|x| x.surface),
             }));
         }
@@ -2479,6 +2537,58 @@ mod tests {
         std::fs::write(root.join(".trio").join("room.toml"), cfg).unwrap();
         let room = Room::open(&root).unwrap();
         (root, room)
+    }
+
+    /// Post `text` as `from`, tick until no run is live, and return the ledger.
+    async fn say_and_settle(root: &Path, room: &mut Room, from: &str, text: &str) -> String {
+        room.say(from, text, None).unwrap();
+        room.tick();
+        for _ in 0..200 {
+            if !room.any_running() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            room.tick();
+        }
+        std::fs::read_to_string(root.join(".trio").join("room.jsonl")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_model_override_lasts_one_run_and_only_the_human_can_ask() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("trio-room-override-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(root.join(".trio")).unwrap();
+        // A Codex agent whose "CLI" echoes its arguments: the reply shows the model it ran on.
+        #[cfg(windows)]
+        let wake = r#"["cmd", "/C", "echo", "ran", "-m", "gpt-6.2-sol"]"#;
+        #[cfg(unix)]
+        let wake = r#"["echo", "ran", "-m", "gpt-6.2-sol"]"#;
+        std::fs::write(root.join(".trio/room.toml"), format!("me = 'sanjith'\nhop_budget = 3\n[agents.codex]\nenabled = true\nsession = 's'\nmodel = 'gpt-6.2-sol'\nwake = {wake}\n")).unwrap();
+        let mut room = Room::open(&root).unwrap();
+        room.tick();
+        let replies = |ledger: &str| ledger.lines().filter(|l| l.contains("\"from\":\"codex\"") && l.contains("ran")).count();
+        let last_reply = |ledger: &str| ledger.lines().rev().find(|l| l.contains("\"from\":\"codex\"") && l.contains("ran")).unwrap_or("").to_string();
+
+        let l = say_and_settle(&root, &mut room, "sanjith", "@codex:gpt-6-luna look at this").await;
+        assert_eq!(replies(&l), 1);
+        assert!(last_reply(&l).contains("gpt-6-luna"), "the override applies to this run: {}", last_reply(&l));
+        assert!(l.contains("takes this one on gpt-6-luna"));
+
+        let l = say_and_settle(&root, &mut room, "sanjith", "@codex and again").await;
+        assert_eq!(replies(&l), 2);
+        assert!(last_reply(&l).contains("gpt-6.2-sol"), "the next run is back on its own model: {}", last_reply(&l));
+
+        // An agent's message never picks another agent's model.
+        let l = say_and_settle(&root, &mut room, "claude", "@codex:gpt-6-luna you too").await;
+        assert_eq!(replies(&l), 3, "codex must actually run for this to show anything");
+        assert!(last_reply(&l).contains("gpt-6.2-sol"), "{}", last_reply(&l));
+
+        // `trio agent set` on the file applies from the next wake, without reopening the room.
+        crate::switch::set(&root, "codex", Some("gpt-5.6-luna"), None, true).unwrap();
+        let l = say_and_settle(&root, &mut room, "sanjith", "@codex once more").await;
+        assert_eq!(replies(&l), 4);
+        assert!(last_reply(&l).contains("gpt-5.6-luna"), "{}", last_reply(&l));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Tick until the claude run started by a mention has been reaped; returns the ledger text

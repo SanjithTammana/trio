@@ -331,6 +331,12 @@ fn save(c: &Catalog) {
     }
 }
 
+/// The cached catalog, however old, without asking the CLI: for the room server, which must
+/// never wait on a probe.
+pub fn cached(harness: &str) -> Option<Catalog> {
+    read_cache().remove(harness)
+}
+
 /// The harness's catalog: cached when under a day old (unless `refresh`), else fetched and
 /// cached. A failed fetch falls back to an older cached copy, with a warning.
 pub fn load(harness: &str, refresh: bool) -> Result<Catalog, String> {

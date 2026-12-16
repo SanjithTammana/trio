@@ -8,7 +8,7 @@ import { Graph, type Pick } from './Graph';
 import { Markdown } from './Detail';
 import { State, Who } from './glyph';
 import { morph, unmorph } from './motion';
-import { STATE_LABEL, components, fetchDetail, fetchRooms, hhmm, openRoom, lanes, nameOf, setPaused, timeLabel, usageSource, usageWhy, useSnapshot, type Message, type RoomSummary, type Snapshot, type Usage } from './api';
+import { STATE_LABEL, components, fetchDetail, fetchModels, fetchRooms, hhmm, openRoom, lanes, nameOf, setAgentModel, setPaused, timeLabel, usageSource, usageWhy, useSnapshot, type Catalogs, type Message, type RoomSummary, type Snapshot, type Usage } from './api';
 
 type Panel = { kind: 'message'; m: Message; key: string } | (Pick & { key: string }) | null;
 type View = 'chat' | 'map';
@@ -109,6 +109,12 @@ function Island({ snap, open, onToggle }: { snap: Snapshot; open: boolean; onTog
     return { live: false, text: now?.text || 'idle' };
   };
   const hop = snap.paused ? 'paused' : `${snap.hop}/${snap.budget}`;
+  // The model lists load when the island opens; they change at most daily.
+  const [cats, setCats] = useState<Catalogs | null>(null);
+  useEffect(() => {
+    if (!open || cats) return;
+    fetchModels().then(setCats, () => setCats({}));
+  }, [open, cats]);
   if (!open) {
     return (
       <button className="island" onClick={(e) => onToggle(e.detail > 0)} aria-expanded={false} aria-label="Room status">
@@ -131,6 +137,7 @@ function Island({ snap, open, onToggle }: { snap: Snapshot; open: boolean; onTog
             <Who who={w} me={me} />
             <span className="nm">{nameOf(w, me)}</span>
             <span className="st">{s.text}{snap.graph.now[w]?.at ? ` · ${timeLabel(snap.graph.now[w].at)}` : ''}</span>
+            {snap.agents[w]?.enabled && <ModelRow handle={w} snap={snap} cats={cats} />}
             {snap.usage?.[w] && <UsageRow u={snap.usage[w]} />}
           </div>
         );
@@ -143,6 +150,41 @@ function Island({ snap, open, onToggle }: { snap: Snapshot; open: boolean; onTog
         </span>
       </div>
     </div>
+  );
+}
+
+/** An agent's model and effort, changeable in place: the pick applies from its next wake and
+ * is said in the chat. Without a cached list for its harness it is shown, not offered. */
+function ModelRow({ handle, snap, cats }: { handle: string; snap: Snapshot; cats: Catalogs | null }) {
+  const a = snap.agents[handle];
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const cat = a?.harness_id ? cats?.[a.harness_id] : undefined;
+  // Antigravity records the base id; a pinned Claude name is found by its alias target.
+  const current = cat?.models.find((m) => m.id === a?.model || m.resolves_to === a?.model);
+  const efforts = current?.efforts ?? [];
+  const change = async (model?: string, effort?: string) => {
+    setBusy(true);
+    setError(await setAgentModel(snap.token, handle, model, effort));
+    setBusy(false);
+  };
+  const label = `${a?.harness ?? ''}${a?.model ? ` · ${a.model}` : ''}${a?.effort ? ` · ${a.effort}` : ''}`;
+  if (!cat || !a?.model) return <span className="model">{label}</span>;
+  return (
+    <span className="model">
+      <span>{a.harness}</span>
+      <select aria-label={`${nameOf(handle, snap.me)} model`} disabled={busy} value={current?.id ?? a.model} onChange={(e) => change(e.target.value)}>
+        {!current && <option value={a.model}>{a.model}</option>}
+        {cat.models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+      </select>
+      {efforts.length > 0 && (
+        <select aria-label={`${nameOf(handle, snap.me)} effort`} disabled={busy} value={a.effort ?? current?.default_effort ?? ''} onChange={(e) => change(undefined, e.target.value)}>
+          {!a.effort && !current?.default_effort && <option value="">default</option>}
+          {efforts.map((x) => <option key={x} value={x}>{x}</option>)}
+        </select>
+      )}
+      {error && <span className="err" role="alert">{error}</span>}
+    </span>
   );
 }
 

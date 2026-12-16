@@ -100,6 +100,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/events", get(events))
         .route("/api/say", post(say))
         .route("/api/pause", post(pause))
+        .route("/api/models", get(models_list))
+        .route("/api/agent", post(agent_model))
         .route("/api/poke", post(poke))
         .route("/api/is", post(is_room))
         .route("/api/seen", post(seen))
@@ -237,6 +239,49 @@ async fn pause(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<Pa
     let rev = {
         let mut room = app.room.lock().expect("room lock");
         room.set_paused(r.paused);
+        room.rev
+    };
+    let _ = app.tx.send(rev);
+    app.wake.notify_one();
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// The cached model lists, for the roster's model picker. Never starts a CLI to refresh them
+/// (`trio models --refresh` does that).
+async fn models_list() -> Response {
+    let cats: serde_json::Map<String, serde_json::Value> = crate::models::HARNESSES
+        .iter()
+        .filter_map(|h| crate::models::cached(h).map(|c| (h.to_string(), serde_json::to_value(c).unwrap_or_default())))
+        .collect();
+    Json(cats).into_response()
+}
+
+#[derive(Deserialize)]
+struct AgentReq {
+    token: String,
+    handle: String,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+/// Change an agent's model and effort from the window: the same change as `trio agent set`,
+/// checked against the cached list, kept in room.toml, and said in the chat.
+async fn agent_model(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<AgentReq>) -> Response {
+    if r.token != app.token || !same_origin(&app, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let root = app.room.lock().expect("room lock").root.clone();
+    let handle = r.handle.to_ascii_lowercase();
+    let h = handle.clone();
+    let res = tokio::task::spawn_blocking(move || crate::switch::set(&root, &h, r.model.as_deref(), r.effort.as_deref(), true)).await;
+    let picked = match res {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let rev = {
+        let mut room = app.room.lock().expect("room lock");
+        room.agent_changed(&handle, &picked);
         room.rev
     };
     let _ = app.tx.send(rev);
