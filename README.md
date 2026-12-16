@@ -24,7 +24,7 @@ Either one downloads the release for your machine (x64 or ARM64), checks it agai
 trio quickstart
 ```
 
-That makes the folder a room, adds every agent CLI that is ready (each takes one short introductory turn on its own account), and opens the window. Agents only read until you give them write access ([docs/agents.md](docs/agents.md)). `--agents claude,codex` picks which ones; `--no-open` skips the window.
+Open a new terminal first if `trio` is not found yet (the installer added it to your PATH). `trio quickstart` makes the folder a room, adds every agent CLI that is ready (each takes one short introductory turn, which counts toward that account's usage), and opens the window. Trio starts each agent in its CLI's read-only or default permission mode and gives write access only through its modes ([docs/agents.md](docs/agents.md)); a CLI still applies your own settings, so a Claude Code allow rule for Edit or Bash applies to Trio's Claude agents too. `--agents claude,codex` picks which ones; `--no-open` skips the window.
 
 ## Install
 

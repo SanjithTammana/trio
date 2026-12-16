@@ -558,8 +558,12 @@ fn codex_bin() -> Result<PathBuf, String> {
             }
         }
     }
+    // The npm, Homebrew and standalone installs put it on PATH.
+    if let Some(p) = on_path("codex") {
+        return Ok(p);
+    }
     if !cfg!(windows) {
-        return Ok(PathBuf::from("codex")); // PATH lookup; the desktop install dir below is Windows-only
+        return Ok(PathBuf::from("codex")); // the desktop install dir below is Windows-only
     }
     let dir = home.join("AppData").join("Local").join("OpenAI").join("Codex").join("bin");
     std::fs::read_dir(&dir)

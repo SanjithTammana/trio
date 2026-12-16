@@ -6,38 +6,47 @@
 # Optional environment: TRIO_VERSION (a tag such as v0.3.0; default the latest release),
 # TRIO_DOWNLOAD_BASE (where the archives are; default that release on GitHub),
 # TRIO_BIN_DIR (install folder), TRIO_NO_PATH=1 (leave PATH alone).
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue' # Windows PowerShell 5.1 downloads far slower with a progress bar
-[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+# Everything runs in its own scope: `irm | iex` leaves your session's variables and preferences as they were.
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue' # Windows PowerShell 5.1 downloads far slower with a progress bar
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$repo = 'SanjithTammana/trio'
-$arm = $env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64'
-$target = if ($arm) { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-$version = $env:TRIO_VERSION
-if (-not $version) { $version = (Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing).tag_name }
-$base = if ($env:TRIO_DOWNLOAD_BASE) { $env:TRIO_DOWNLOAD_BASE.TrimEnd('/') } else { "https://github.com/$repo/releases/download/$version" }
-$name = "trio-$version-$target"
+    $repo = 'SanjithTammana/trio'
+    # The OS's architecture, not this PowerShell's: x64 PowerShell under emulation on ARM64 reports AMD64.
+    $os = try { [string][System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { '' }
+    $arm = $os -eq 'Arm64' -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64'
+    $target = if ($arm) { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+    $version = $env:TRIO_VERSION
+    if (-not $version) {
+        try { $version = (Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing).tag_name }
+        catch { throw "could not ask GitHub for the latest release ($($_.Exception.Message)); set TRIO_VERSION to a tag from https://github.com/$repo/releases and run again" }
+    }
+    $base = if ($env:TRIO_DOWNLOAD_BASE) { $env:TRIO_DOWNLOAD_BASE.TrimEnd('/') } else { "https://github.com/$repo/releases/download/$version" }
+    $name = "trio-$version-$target"
 
-$tmp = Join-Path ([IO.Path]::GetTempPath()) ("trio-install-" + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $tmp | Out-Null
-try {
-    Write-Host "Downloading $name.zip from $base"
-    Invoke-WebRequest "$base/$name.zip" -OutFile "$tmp\$name.zip" -UseBasicParsing
-    Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile "$tmp\SHA256SUMS.txt" -UseBasicParsing
-    $line = Get-Content "$tmp\SHA256SUMS.txt" | Where-Object { ($_ -split '\s+\*?')[1] -eq "$name.zip" } | Select-Object -First 1
-    if (-not $line) { throw "$name.zip is not listed in SHA256SUMS.txt" }
-    $want = ($line -split '\s+')[0]
-    $got = (Get-FileHash "$tmp\$name.zip" -Algorithm SHA256).Hash
-    if ($got -ne $want) { throw "checksum mismatch for $name.zip: expected $want, got $got" }
-    Write-Host "Checksum ok"
-    Expand-Archive "$tmp\$name.zip" -DestinationPath $tmp
-    $setup = @('setup')
-    if ($env:TRIO_BIN_DIR) { $setup += @('--bin-dir', $env:TRIO_BIN_DIR) }
-    if ($env:TRIO_NO_PATH) { $setup += '--no-path' }
-    & "$tmp\$name\trio.exe" @setup
-    if ($LASTEXITCODE) { throw "trio setup exited $LASTEXITCODE" }
-    Write-Host ""
-    & "$tmp\$name\trio.exe" doctor
-} finally {
-    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("trio-install-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    try {
+        Write-Host "Downloading $name.zip from $base"
+        try { Invoke-WebRequest "$base/$name.zip" -OutFile "$tmp\$name.zip" -UseBasicParsing }
+        catch { throw "$version has no $name.zip ($($_.Exception.Message)); see https://github.com/$repo/releases" }
+        Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile "$tmp\SHA256SUMS.txt" -UseBasicParsing
+        $want = @(Get-Content "$tmp\SHA256SUMS.txt" | Where-Object { ($_ -split '\s+\*?')[1] -eq "$name.zip" } | ForEach-Object { ($_ -split '\s+')[0].ToLower() } | Select-Object -Unique)
+        if ($want.Count -ne 1) { throw "SHA256SUMS.txt lists $name.zip $($want.Count) different ways" }
+        $want = $want[0]
+        $got = (Get-FileHash "$tmp\$name.zip" -Algorithm SHA256).Hash
+        if ($got -ne $want) { throw "checksum mismatch for $name.zip: expected $want, got $got" }
+        Write-Host "Checksum ok"
+        Expand-Archive "$tmp\$name.zip" -DestinationPath $tmp
+        $setup = @('setup')
+        if ($env:TRIO_BIN_DIR) { $setup += @('--bin-dir', $env:TRIO_BIN_DIR) }
+        if ($env:TRIO_NO_PATH) { $setup += '--no-path' }
+        & "$tmp\$name\trio.exe" @setup
+        if ($LASTEXITCODE) { throw "trio setup exited $LASTEXITCODE" }
+        Write-Host ""
+        & "$tmp\$name\trio.exe" doctor
+    } finally {
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    }
 }

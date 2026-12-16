@@ -131,7 +131,7 @@ fn positional(args: &[String]) -> Vec<String> {
     let mut i = 0;
     while i < args.len() {
         if args[i].starts_with("--") {
-            i += if args[i] == "--no-browser" || args[i] == "--web" { 1 } else { 2 };
+            i += if ["--no-browser", "--web", "--no-open", "--json"].contains(&args[i].as_str()) { 1 } else { 2 };
         } else {
             out.push(args[i].clone());
             i += 1;
@@ -165,26 +165,42 @@ fn cmd_quickstart(args: &[String]) -> Result<(), String> {
         init_room(&path)?;
     }
     let checks = doctor::check_all();
-    let agents: Vec<String> = match flag(args, "--agents") {
-        Some(list) => list.split(',').map(|a| a.trim().to_ascii_lowercase()).filter(|a| !a.is_empty()).collect(),
+    let mut agents: Vec<String> = match flag(args, "--agents") {
+        // `agy` is Antigravity's handle; the harness is named in full.
+        Some(list) if !list.starts_with("--") => list.split(',').map(|a| a.trim().to_ascii_lowercase()).filter(|a| !a.is_empty()).map(|a| if a == "agy" { "antigravity".into() } else { a }).collect(),
+        Some(_) => return Err("--agents needs a list, such as --agents claude,codex".into()),
+        None if args.iter().any(|a| a == "--agents") => return Err("--agents needs a list, such as --agents claude,codex".into()),
         None => doctor::ready_agents(&checks).into_iter().map(str::to_string).collect(),
     };
+    agents.dedup();
     if agents.is_empty() {
         print!("{}", doctor::report(&checks));
     }
     let cfg: room::RoomCfg = toml::from_str(&std::fs::read_to_string(path.join(".trio").join("room.toml")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut failed = Vec::new();
     for harness in &agents {
         let preset = harness::get(harness).ok_or_else(|| format!("unknown agent {harness} (one of: {})", harness::names()))?;
         // The handle you type: @claude, @codex, @agy.
         let handle = if harness == "antigravity" { "agy" } else { harness.as_str() };
-        if cfg.agents.get(handle).is_some_and(|a| a.enabled) {
-            println!("@{handle} is already in this room");
-            continue;
+        match cfg.agents.get(handle) {
+            Some(a) if a.enabled => {
+                println!("@{handle} is already in this room");
+                continue;
+            }
+            // Turned off on purpose, or bound once and left: only `trio bind` turns it on.
+            Some(a) if !a.session.is_empty() => {
+                println!("@{handle} is in this room but turned off; `trio bind {dir} {handle}` turns it on");
+                continue;
+            }
+            _ => {}
         }
-        println!("adding @{handle} ({}): one short introductory turn on your {} account ...", preset.label, preset.label);
+        println!("adding @{handle} ({}): one short introductory turn, which counts toward your {} usage ...", preset.label, preset.label);
         if let Err(e) = cmd_bind(&[dir.clone(), handle.to_string(), "--harness".into(), harness.clone()]) {
-            println!("  @{handle} not added: {e}");
+            failed.push(format!("@{handle}: {e}"));
         }
+    }
+    if !failed.is_empty() {
+        return Err(format!("not added (the room is otherwise ready; `trio doctor` checks the CLIs):\n  {}", failed.join("\n  ")));
     }
     if args.iter().any(|a| a == "--no-open") {
         return Ok(());

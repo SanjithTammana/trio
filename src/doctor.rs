@@ -104,7 +104,7 @@ pub fn check(t: &'static Tool) -> Check {
         return Check { tool: t, path: None, state: State::Missing, detail: "not found".into() };
     };
     let res = if t.status.is_empty() {
-        crate::models::load(t.name, false).map(|c| format!("{} models", c.models.len()))
+        crate::models::load(t.name, true).map(|c| format!("{} models", c.models.len()))
     } else {
         let mut argv = vec![path.to_str().unwrap_or(t.bin)];
         argv.extend(t.status);
