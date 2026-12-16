@@ -189,8 +189,12 @@ pub fn run(argv: &[String], cwd: &Path, stdin: Option<&str>) -> Result<String, S
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if !out.status.success() {
+        // Some CLIs (Claude Code with --output-format json) report the reason on stdout.
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("{} exited {:?}: {}", argv[0], out.status.code(), err.lines().rev().take(3).collect::<Vec<_>>().join(" | ")));
+        let err = if err.trim().is_empty() { String::from_utf8_lossy(&out.stdout) } else { err };
+        let tail: Vec<&str> = err.lines().rev().filter(|l| !l.trim().is_empty()).take(3).collect();
+        let tail: String = tail.join(" | ").chars().take(300).collect();
+        return Err(format!("{} exited {:?}: {tail}", argv[0], out.status.code()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }

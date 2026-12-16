@@ -440,17 +440,25 @@ impl Agent for CliAgent {
 }
 
 /// `@codex` resolves to CODEX_CLI_PATH from ~/.codex/config.toml, else (Windows) the newest
-/// installed codex.exe, else (macOS/Linux) `codex` on PATH. `@claude` and `@agy` (and plain
-/// `claude` / `agy` in wakes bound before they existed) resolve through PATH first, then where
-/// their installers put them. Anything else is used as given.
+/// installed codex.exe, else (macOS/Linux) `codex` on PATH. `@claude` and `@agy` resolve to an
+/// absolute path through PATH's absolute entries, then where their installers put them, and
+/// fail when neither has one. Plain `claude` / `agy` (wakes bound before these existed) try the
+/// same, then fall back to the bare name as before. Anything else is used as given.
 pub fn resolve_bin(bin: &str) -> Result<PathBuf, String> {
     // `@trio`: this trio (acp-run and other bridges), wherever it is installed.
     if bin == "@trio" {
         return std::env::current_exe().map_err(|e| e.to_string());
     }
     match bin {
-        "@claude" | "claude" => return Ok(on_path("claude").or_else(claude_install).unwrap_or_else(|| PathBuf::from("claude"))),
-        "@agy" | "agy" => return Ok(on_path("agy").or_else(agy_install).unwrap_or_else(|| PathBuf::from("agy"))),
+        "@claude" | "claude" | "@agy" | "agy" => {
+            let name = bin.trim_start_matches('@');
+            let found = on_path(name).or_else(|| if name == "claude" { claude_install() } else { agy_install() });
+            return match found {
+                Some(p) => Ok(p),
+                None if !bin.starts_with('@') => Ok(PathBuf::from(bin)),
+                None => Err(format!("{name} not found on PATH or where its installer puts it")),
+            };
+        }
         "@codex" => {}
         _ => return Ok(PathBuf::from(bin)),
     }
@@ -461,12 +469,23 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)
 }
 
-/// `name` on PATH, with Windows' executable extensions.
+/// `name` in PATH's absolute entries, with Windows' executable extensions. Relative and empty
+/// entries (`.`) are skipped, so the result never depends on the current folder.
 fn on_path(name: &str) -> Option<PathBuf> {
-    let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
+    let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
     std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|d| d.is_absolute())
         .flat_map(|d| exts.iter().map(move |e| d.join(format!("{name}{e}"))))
         .find(|p| p.is_file())
+}
+
+/// %LOCALAPPDATA%, else <home>/AppData/Local.
+fn local_appdata() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| home_dir().map(|h| h.join("AppData").join("Local")))
+}
+
+fn newest(paths: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    paths.filter(|p| p.is_file()).max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
 }
 
 /// The newest file matching `<dir>/*/.../<leaf>` at `depth` levels below `dir`, by modified time.
@@ -475,7 +494,7 @@ fn newest_below(dir: &Path, depth: usize, leaf: &str) -> Option<PathBuf> {
     for _ in 0..depth {
         level = level.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     }
-    level.into_iter().map(|d| d.join(leaf)).filter(|p| p.is_file()).max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+    newest(level.into_iter().map(|d| d.join(leaf)))
 }
 
 /// Claude Code where its installers put it: the native installer (~/.local/bin), WinGet, or the
@@ -490,21 +509,22 @@ fn claude_install() -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
-    let appdata = home.join("AppData").join("Local");
+    let appdata = local_appdata()?;
     let winget = appdata.join("Microsoft").join("WinGet").join("Packages");
-    let from_winget = std::fs::read_dir(&winget).ok().into_iter().flatten().flatten().map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("Anthropic.ClaudeCode_")))
-        .find_map(|p| Some(p.join(exe)).filter(|x| x.is_file()).or_else(|| newest_below(&p, 1, exe)));
+    let from_winget = newest(
+        std::fs::read_dir(&winget).ok().into_iter().flatten().flatten().map(|e| e.path())
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("Anthropic.ClaudeCode_")))
+            .filter_map(|p| Some(p.join(exe)).filter(|x| x.is_file()).or_else(|| newest_below(&p, 1, exe))),
+    );
     from_winget.or_else(|| {
-        std::fs::read_dir(appdata.join("Claude-Data")).ok().into_iter().flatten().flatten().map(|e| e.path())
-            .filter_map(|p| newest_below(&p.join("claude-code"), 2, exe))
-            .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+        newest(std::fs::read_dir(appdata.join("Claude-Data")).ok().into_iter().flatten().flatten().filter_map(|e| newest_below(&e.path().join("claude-code"), 2, exe)))
     })
 }
 
-/// Antigravity's CLI where its installer puts it (%LOCALAPPDATA%\agy\bin).
+/// Antigravity's CLI where its installer puts it: %LOCALAPPDATA%\agy\bin on Windows,
+/// ~/.local/bin elsewhere.
 fn agy_install() -> Option<PathBuf> {
-    let p = home_dir()?.join("AppData").join("Local").join("agy").join("bin").join("agy.exe");
+    let p = if cfg!(windows) { local_appdata()?.join("agy").join("bin").join("agy.exe") } else { home_dir()?.join(".local").join("bin").join("agy") };
     p.is_file().then_some(p)
 }
 

@@ -70,27 +70,42 @@ impl Catalog {
     }
 }
 
-/// The model and effort to put in a wake: checked against the catalog when there is one.
-/// Returns (model as the CLI takes it, effort as a separate flag or None).
-pub fn pick(cat: &Catalog, model: &str, effort: Option<&str>) -> Result<(String, Option<String>), String> {
+/// What `bind` uses: the model the CLI is given, and the model and effort the room records.
+#[derive(Debug, PartialEq)]
+pub struct Picked {
+    /// As the CLI takes it (Antigravity: with the effort suffix).
+    pub wake: String,
+    /// As recorded in `[agents.<handle>]`: what was asked for, or for Antigravity the base id.
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+/// Check `model` and `effort` against the catalog. An exact name is kept as given, so a
+/// pinned `claude-opus-5-5` stays pinned rather than becoming the moving alias `opus`. When the
+/// model id carries an effort (`gemini-4-hydrogen-low`) and a different `effort` is asked for,
+/// `effort_wins` decides: true when the effort was given on purpose and the suffix only came
+/// along with a stored or default model; otherwise the two disagree and that is an error.
+pub fn pick(cat: &Catalog, model: &str, effort: Option<&str>, effort_wins: bool) -> Result<Picked, String> {
     let (m, from_id) = cat.find(model).ok_or_else(|| format!("{model}: {} offers no such model (one of: {})", cat.harness, cat.ids()))?;
-    if let (Some(a), Some(b)) = (effort, from_id.as_deref())
-        && a != b
-    {
-        return Err(format!("{model} already says effort {b}; drop --effort {a} or the suffix"));
-    }
-    let effort = effort.map(str::to_string).or(from_id);
-    if let Some(e) = &effort
-        && !m.efforts.is_empty()
-        && !m.efforts.iter().any(|x| x == e)
-    {
-        return Err(format!("{}: effort {e} is not offered (one of: {})", m.id, m.efforts.join(", ")));
+    let effort = match (effort, from_id) {
+        (Some(a), Some(b)) if a != b && !effort_wins => return Err(format!("{model} already says effort {b}; drop --effort {a} or the suffix")),
+        (Some(a), _) => Some(a.to_string()),
+        (None, b) => b,
+    };
+    if let Some(e) = &effort {
+        if m.efforts.is_empty() {
+            return Err(format!("{}: takes no effort setting; drop --effort {e}", m.id));
+        }
+        if !m.efforts.iter().any(|x| x == e) {
+            return Err(format!("{}: effort {e} is not offered (one of: {})", m.id, m.efforts.join(", ")));
+        }
     }
     if m.effort_in_id {
         let e = effort.or_else(|| m.default_effort.clone()).or_else(|| m.efforts.first().cloned());
-        return Ok((e.map(|e| format!("{}-{e}", m.id)).unwrap_or_else(|| m.id.clone()), None));
+        return Ok(Picked { wake: e.as_ref().map(|e| format!("{}-{e}", m.id)).unwrap_or_else(|| m.id.clone()), model: m.id.clone(), effort: e });
     }
-    Ok((m.id.clone(), effort))
+    let given = model.trim().to_string();
+    Ok(Picked { wake: given.clone(), model: given, effort })
 }
 
 // ---- parsers (pure) ----
@@ -137,14 +152,19 @@ pub fn parse_claude_init(stdout: &str) -> Result<Vec<Model>, String> {
     let models = resp
         .pointer("/response/response/models")
         .and_then(|m| m.as_array())
-        .ok_or_else(|| format!("claude initialize failed: {}", resp.pointer("/response/error").and_then(|e| e.as_str()).unwrap_or("no models")))?;
+        .ok_or_else(|| format!("claude initialize failed: {}", clip(resp.pointer("/response/error").and_then(|e| e.as_str()).unwrap_or("no models"))))?;
     Ok(models
         .iter()
         .filter_map(|m| {
             let id = m.get("value")?.as_str()?.to_string();
             Some(Model {
                 label: m.get("displayName").and_then(|x| x.as_str()).unwrap_or(&id).to_string(),
-                efforts: m.get("supportedEffortLevels").and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|e| e.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                // A model that says it takes no effort gets none, whatever levels it lists.
+                efforts: if m.get("supportsEffort").and_then(|x| x.as_bool()) == Some(false) {
+                    Vec::new()
+                } else {
+                    m.get("supportedEffortLevels").and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|e| e.as_str().map(str::to_string)).collect()).unwrap_or_default()
+                },
                 default_effort: None,
                 resolves_to: m.get("resolvedModel").and_then(|x| x.as_str()).filter(|r| *r != id).map(str::to_string),
                 effort_in_id: false,
@@ -195,8 +215,18 @@ fn home() -> Result<PathBuf, String> {
     std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).ok_or_else(|| "no home dir".into())
 }
 
-/// Run `argv` (argv[0] through `resolve_bin`) with `stdin`, killed after PROBE_TIMEOUT.
+/// At most 200 characters of a CLI's error text, on one line: enough to act on, without
+/// echoing whole account blocks.
+fn clip(s: &str) -> String {
+    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > 200 { format!("{}…", one.chars().take(200).collect::<String>()) } else { one }
+}
+
+/// Run `argv` (argv[0] through `resolve_bin`) with `stdin`. Both pipes are read on their own
+/// threads and the whole probe, output included, is bounded by PROBE_TIMEOUT: a helper that
+/// keeps stdout open, or a full stderr pipe, cannot hold Trio past it. A non-zero exit is an error.
 fn probe(argv: &[&str], stdin: &str) -> Result<String, String> {
+    use std::sync::mpsc::RecvTimeoutError;
     let bin = crate::agent::resolve_bin(argv[0])?;
     let mut cmd = std::process::Command::new(&bin);
     cmd.args(&argv[1..]).current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -207,34 +237,57 @@ fn probe(argv: &[&str], stdin: &str) -> Result<String, String> {
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
     if let Some(mut si) = child.stdin.take() {
         let _ = si.write_all(stdin.as_bytes());
+    } // dropped: EOF after the one request
+    let (tx, rx) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
+    let pipes: [(bool, Option<Box<dyn Read + Send>>); 2] = [
+        (true, child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
+        (false, child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
+    ];
+    for (is_out, pipe) in pipes {
+        let tx = tx.clone();
+        let mut pipe = pipe.ok_or("no pipe")?;
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = pipe.read_to_end(&mut b);
+            let _ = tx.send((is_out, b));
+        });
     }
-    let mut so = child.stdout.take().ok_or("no stdout")?;
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = so.read_to_string(&mut s);
-        s
-    });
-    let start = Instant::now();
-    loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(_) => break,
-            None if start.elapsed() > PROBE_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{} gave no model list within {}s", argv[0], PROBE_TIMEOUT.as_secs()));
-            }
-            None => std::thread::sleep(Duration::from_millis(100)),
+    drop(tx);
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let timed_out = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+        format!("{} gave no model list within {}s", argv[0], PROBE_TIMEOUT.as_secs())
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    for _ in 0..2 {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok((true, b)) => out = b,
+            Ok((false, b)) => err = b,
+            Err(RecvTimeoutError::Timeout) => return Err(timed_out(&mut child)),
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    reader.join().map_err(|_| "reader panicked".to_string())
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(s) => break s,
+            None if Instant::now() >= deadline => return Err(timed_out(&mut child)),
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    if !status.success() {
+        let err = String::from_utf8_lossy(&err);
+        return Err(format!("{} exited {:?}: {}", argv[0], status.code(), clip(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""))));
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn fetch(harness: &str) -> Result<Catalog, String> {
     let (source, models) = match harness {
         "codex" => {
             let p = home()?.join(".codex").join("models_cache.json");
-            let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e} (run Codex once to create it)", p.display()))?;
-            (p.display().to_string(), parse_codex_cache(&text)?)
+            let text = std::fs::read_to_string(&p).map_err(|e| format!("~/.codex/models_cache.json: {e} (run Codex once to create it)"))?;
+            ("~/.codex/models_cache.json".into(), parse_codex_cache(&text)?)
         }
         "claude" => {
             let init = "{\"type\":\"control_request\",\"request_id\":\"trio-models\",\"request\":{\"subtype\":\"initialize\"}}\n";
@@ -262,6 +315,22 @@ fn fresh(c: &Catalog) -> bool {
     chrono::DateTime::parse_from_rfc3339(&c.fetched_at).is_ok_and(|t| chrono::Utc::now().signed_duration_since(t).num_hours() < MAX_AGE_HOURS)
 }
 
+/// Add one catalog to the cache. The file is re-read just before writing, so another harness's
+/// refresh that finished meanwhile is kept, and each writer has its own temp file. Two refreshes
+/// finishing in the same instant can still drop one entry; it is fetched again next time.
+fn save(c: &Catalog) {
+    let Ok(p) = cache_path() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut all = read_cache();
+    all.insert(c.harness.clone(), c.clone());
+    let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, serde_json::to_string_pretty(&all).unwrap_or_default()).is_ok() && std::fs::rename(&tmp, &p).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 /// The harness's catalog: cached when under a day old (unless `refresh`), else fetched and
 /// cached. A failed fetch falls back to an older cached copy, with a warning.
 pub fn load(harness: &str, refresh: bool) -> Result<Catalog, String> {
@@ -271,13 +340,7 @@ pub fn load(harness: &str, refresh: bool) -> Result<Catalog, String> {
     }
     match fetch(harness) {
         Ok(c) => {
-            all.insert(harness.into(), c.clone());
-            if let Ok(p) = cache_path() {
-                let tmp = p.with_extension("json.tmp");
-                if std::fs::write(&tmp, serde_json::to_string_pretty(&all).unwrap_or_default()).is_ok() {
-                    let _ = std::fs::rename(&tmp, &p);
-                }
-            }
+            save(&c);
             Ok(c)
         }
         Err(e) => match all.remove(harness) {
@@ -331,11 +394,19 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn cat(harness: &str, models: Vec<Model>) -> Catalog {
+        Catalog { harness: harness.into(), fetched_at: String::new(), source: String::new(), models }
+    }
+
     fn agy() -> Catalog {
         let out = "Fetching available models...\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n\
                    gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n\
                    claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n";
-        Catalog { harness: "antigravity".into(), fetched_at: String::new(), source: String::new(), models: parse_agy_models(out) }
+        cat("antigravity", parse_agy_models(out))
+    }
+
+    fn wake(p: Result<Picked, String>) -> String {
+        p.unwrap().wake
     }
 
     #[test]
@@ -346,20 +417,25 @@ mod tests {
         assert_eq!(c.models[0].efforts, ["low", "high", "xhigh"]);
         assert_eq!(c.models[0].label, "Gemini 4 Hydrogen");
         assert_eq!(c.models[0].default_effort.as_deref(), Some("high"));
-        // "(Carbon)" is not an effort: the orchestrator stays one model, no suffix added.
+        // "(Carbon)" is not an effort: the orchestrator stays one model, and takes no effort.
         assert!(!c.models[1].effort_in_id);
-        assert_eq!(pick(&c, "gemini-pro-orchestrator", None).unwrap(), ("gemini-pro-orchestrator".into(), None));
+        assert_eq!(wake(pick(&c, "gemini-pro-orchestrator", None, false)), "gemini-pro-orchestrator");
+        assert!(pick(&c, "gemini-pro-orchestrator", Some("high"), true).unwrap_err().contains("takes no effort"));
     }
 
     #[test]
-    fn agy_pick_puts_the_effort_back_in_the_id() {
+    fn agy_records_the_base_id_and_puts_the_effort_in_the_wake() {
         let c = agy();
-        assert_eq!(pick(&c, "gemini-4-hydrogen", Some("xhigh")).unwrap(), ("gemini-4-hydrogen-xhigh".into(), None));
-        assert_eq!(pick(&c, "gemini-4-hydrogen", None).unwrap().0, "gemini-4-hydrogen-high");
-        assert_eq!(pick(&c, "gemini-4-hydrogen-low", None).unwrap().0, "gemini-4-hydrogen-low");
-        assert!(pick(&c, "gemini-4-hydrogen-low", Some("high")).unwrap_err().contains("already says"));
-        assert!(pick(&c, "gemini-4-hydrogen", Some("max")).unwrap_err().contains("not offered"));
-        assert!(pick(&c, "gemini-9", None).unwrap_err().contains("one of: gemini-4-hydrogen"));
+        let p = pick(&c, "gemini-4-hydrogen", Some("xhigh"), false).unwrap();
+        assert_eq!(p, Picked { wake: "gemini-4-hydrogen-xhigh".into(), model: "gemini-4-hydrogen".into(), effort: Some("xhigh".into()) });
+        assert_eq!(pick(&c, "gemini-4-hydrogen", None, false).unwrap().effort.as_deref(), Some("high"));
+        assert_eq!(wake(pick(&c, "gemini-4-hydrogen-low", None, false)), "gemini-4-hydrogen-low");
+        // Both given on purpose and disagreeing: an error. A suffix that only came with the stored
+        // or default model gives way to an effort asked for on purpose.
+        assert!(pick(&c, "gemini-4-hydrogen-low", Some("high"), false).unwrap_err().contains("already says"));
+        assert_eq!(wake(pick(&c, "gemini-4-hydrogen-high", Some("low"), true)), "gemini-4-hydrogen-low");
+        assert!(pick(&c, "gemini-4-hydrogen", Some("max"), true).unwrap_err().contains("not offered"));
+        assert!(pick(&c, "gemini-9", None, false).unwrap_err().contains("one of: gemini-4-hydrogen"));
     }
 
     #[test]
@@ -371,24 +447,35 @@ mod tests {
         let m = parse_codex_cache(text).unwrap();
         assert_eq!(m.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(m[1].default_effort.as_deref(), Some("medium"));
-        let c = Catalog { harness: "codex".into(), fetched_at: String::new(), source: String::new(), models: m };
-        assert_eq!(pick(&c, "b", Some("low")).unwrap(), ("b".into(), Some("low".into())));
-        assert!(pick(&c, "hidden", None).is_err());
+        let c = cat("codex", m);
+        assert_eq!(pick(&c, "b", Some("low"), false).unwrap(), Picked { wake: "b".into(), model: "b".into(), effort: Some("low".into()) });
+        assert!(pick(&c, "hidden", None, false).is_err());
     }
 
     #[test]
     fn claude_init_keeps_models_and_drops_the_rest() {
         let out = concat!(
             r#"{"type":"system","subtype":"hook_started"}"#, "\n",
-            r#"{"type":"control_response","response":{"subtype":"success","request_id":"trio-models","response":{"account":{"email":"x@y"},"models":[{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","supportedEffortLevels":["low","high"]},{"value":"claude-haiku-5-5","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5"}]}}}"#, "\n"
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"trio-models","response":{"account":{"email":"x@y"},"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default"},{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","supportedEffortLevels":["low","high"]},{"value":"claude-haiku-5-5","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","supportsEffort":false,"supportedEffortLevels":["low"]}]}}}"#, "\n"
         );
         let m = parse_claude_init(out).unwrap();
-        assert_eq!(m.len(), 2);
-        assert_eq!(m[0].resolves_to.as_deref(), Some("claude-opus-5-5"));
-        assert_eq!(m[1].resolves_to, None, "an id that resolves to itself is no alias");
-        let c = Catalog { harness: "claude".into(), fetched_at: String::new(), source: String::new(), models: m };
-        assert_eq!(pick(&c, "claude-opus-5-5", None).unwrap().0, "opus");
+        assert_eq!(m.len(), 3);
+        assert_eq!(m[1].resolves_to.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(m[2].resolves_to, None, "an id that resolves to itself is no alias");
+        assert!(m[2].efforts.is_empty(), "supportsEffort false means no effort, whatever it lists");
+        let c = cat("claude", m);
+        // A pinned full name is checked through its alias but kept as given, never the moving
+        // `default` and never swapped for `opus`.
+        assert_eq!(pick(&c, "claude-opus-5-5", None, false).unwrap(), Picked { wake: "claude-opus-5-5".into(), model: "claude-opus-5-5".into(), effort: None });
+        assert!(pick(&c, "claude-haiku-5-5", Some("low"), false).unwrap_err().contains("takes no effort"));
         assert!(serde_json::to_string(&c).unwrap().find("x@y").is_none(), "account data is never kept");
         assert!(parse_claude_init(r#"{"type":"control_response","response":{"subtype":"error","error":"boom"}}"#).unwrap_err().contains("boom"));
+    }
+
+    #[test]
+    fn errors_are_clipped_to_one_short_line() {
+        let long = format!("line one\n{}", "x".repeat(500));
+        let c = clip(&long);
+        assert!(!c.contains('\n') && c.chars().count() <= 201);
     }
 }

@@ -259,9 +259,11 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
         (_, Some(_)) => return Err(format!("--agent is for --harness acp; {} is not an ACP agent", preset.name)),
         (_, None) => None,
     };
-    let model = flag(args, "--model").or_else(|| existing.and_then(|a| a.model.clone()));
-    let effort = flag(args, "--effort").or_else(|| existing.and_then(|a| a.effort.clone()));
-    let (model, effort) = checked_model(preset, model, effort)?;
+    let picked = checked_model(preset, flag(args, "--model"), flag(args, "--effort"), existing)?;
+    let (wake_model, model, effort) = match &picked {
+        Some(p) => (Some(p.wake.clone()), Some(p.model.clone()), p.effort.clone()),
+        None => (None, None, None),
+    };
     let roles: Option<Vec<String>> = flag(args, "--roles").map(|r| r.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect());
     if let Some(r) = roles.as_ref().and_then(|r| r.iter().find(|r| **r == human || ["both", "all", "trio", "github"].contains(&r.as_str()))) {
         return Err(format!("{r} cannot be a role: it is you or a word Trio uses"));
@@ -291,7 +293,7 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
         room = dir.display()
     );
     let (session, wake) = match (preset.bind, own_wake) {
-        (Some(bind), _) => bind(&harness::Bind { agent: &agent, model: model.as_deref(), effort: effort.as_deref(), cwd: &cwd, context: &context, intro: &intro, launch: launch.as_ref() })?,
+        (Some(bind), _) => bind(&harness::Bind { agent: &agent, model: wake_model.as_deref(), effort: effort.as_deref(), cwd: &cwd, context: &context, intro: &intro, launch: launch.as_ref() })?,
         (None, Some(own)) => own,
         (None, None) => unreachable!("refused above"),
     };
@@ -303,22 +305,29 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
 }
 
 /// The model and effort to bind, checked against the harness's own catalog (`trio models`).
-/// Without --model the preset's default is checked the same way. When the catalog cannot be
-/// read the names go through unchecked, with a warning: the CLI itself still refuses bad ones.
-fn checked_model(preset: &harness::Preset, model: Option<String>, effort: Option<String>) -> Result<(Option<String>, Option<String>), String> {
+/// A new --model starts from that model's default effort; otherwise the stored model and
+/// effort carry over, and an explicit --effort replaces an effort that only came along with a
+/// stored or default model. Without a catalog the names go through unchecked, with a warning
+/// (the CLI still refuses bad ones), except an Antigravity --effort, which lives in the model
+/// id and cannot be applied blind. None: no model at all (an `acp` or `command` agent with none).
+fn checked_model(preset: &harness::Preset, model_flag: Option<String>, effort_flag: Option<String>, existing: Option<&agent::AgentConfig>) -> Result<Option<models::Picked>, String> {
+    let explicit_model = model_flag.is_some();
+    let model = model_flag.or_else(|| existing.and_then(|a| a.model.clone())).or_else(|| preset.model.map(str::to_string));
+    let effort = effort_flag.clone().or_else(|| if explicit_model { None } else { existing.and_then(|a| a.effort.clone()) });
+    let Some(model) = model else {
+        return if effort_flag.is_some() { Err("--effort needs a model (--model)".into()) } else { Ok(None) };
+    };
     if !models::HARNESSES.contains(&preset.name) {
-        return Ok((model, effort));
+        return Ok(Some(models::Picked { wake: model.clone(), model, effort }));
     }
-    let Some(wanted) = model.clone().or_else(|| preset.model.map(str::to_string)) else { return Ok((model, effort)) };
     match models::load(preset.name, false) {
-        Ok(cat) => {
-            let (m, e) = models::pick(&cat, &wanted, effort.as_deref())?;
-            // Antigravity's effort lives in the id; keep the effort for the record either way.
-            Ok((Some(m), e.or(effort)))
+        Ok(cat) => models::pick(&cat, &model, effort.as_deref(), effort_flag.is_some() && !explicit_model).map(Some),
+        Err(err) if preset.name == "antigravity" && effort_flag.is_some() => {
+            Err(format!("{err}; without Antigravity's model list --effort cannot be applied: give the full id, e.g. --model {model}-{}", effort_flag.unwrap_or_default()))
         }
         Err(err) => {
-            eprintln!("trio: {err}; {wanted} is not checked against {}'s model list", preset.label);
-            Ok((model, effort))
+            eprintln!("trio: {err}; {model} is not checked against {}'s model list", preset.label);
+            Ok(Some(models::Picked { wake: model.clone(), model, effort }))
         }
     }
 }
