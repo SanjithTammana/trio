@@ -107,6 +107,8 @@ These are checks inside Trio, in the same OS account as the agents. An agent wit
 
 ## Steering: hold, resume, constrain
 
+In the browser and the native window, open an item: its **Steer** section has Hold/Resume, Add note and Clear notes. A running agent's status shows its live counts (edits, commands, tests and failures, fix loops, the tool in use), and the status island has a model picker for each agent whose wake names a `--model`. A resume you make starts a fresh hop count; replaying the ledger never does.
+
 `POST /api/control {token, verb, item, text}` (the page token, same origin) adds one of your lines to the room ledger:
 
 | Verb | Effect |

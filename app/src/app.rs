@@ -73,6 +73,9 @@ struct Morph {
 /// The project switcher's rooms, filled in by a background read (None while reading).
 type RoomsSlot = Arc<Mutex<Option<Result<Vec<crate::model::RoomSummary>, String>>>>;
 
+/// A note sent and not yet answered: item, text, and Some(taken) once the server replies.
+pub type PendingNote = (String, String, Arc<Mutex<Option<bool>>>);
+
 pub struct TrioApp {
     client: Client,
     visible: Arc<AtomicBool>,
@@ -96,6 +99,19 @@ pub struct TrioApp {
     dark: Option<bool>,
     /// The project switcher: open, and the rooms once read (None while reading).
     projects: Option<RoomsSlot>,
+    /// Model lists for the island's pickers, read when it opens.
+    models: Arc<Mutex<Option<crate::model::Catalogs>>>,
+    /// The note being written in an item's Steer section, and the last refusal.
+    /// (item, text) so a draft never follows you to another item.
+    pub note_draft: (String, String),
+    /// A note sent and not yet answered: (item, text, Some(taken) once it is).
+    pub pending_note: Option<PendingNote>,
+    /// (agent, message) for a model change the server refused.
+    model_error: Arc<Mutex<Option<(String, String)>>>,
+    /// The agent whose model list is open in the island.
+    pick_open: Option<String>,
+    /// (item, message) for the last refusal.
+    pub steer_error: Arc<Mutex<Option<(String, String)>>>,
 }
 
 impl TrioApp {
@@ -123,6 +139,12 @@ impl TrioApp {
             title: String::new(),
             dark: None,
             projects: None,
+            models: Arc::default(),
+            note_draft: (String::new(), String::new()),
+            pending_note: None,
+            model_error: Arc::default(),
+            pick_open: None,
+            steer_error: Arc::default(),
         }
     }
 
@@ -153,6 +175,15 @@ impl TrioApp {
 
     fn toggle_island(&mut self, pointer: bool, now: f64) {
         self.island = !self.island;
+        if self.island {
+            // The lists change at most daily; read them each time the card opens.
+            let (c, slot) = (self.client.clone(), self.models.clone());
+            crate::net::background(move || c.models(), move |r| {
+                if let Ok(m) = r {
+                    *slot.lock().expect("models") = Some(m);
+                }
+            });
+        }
         self.island_morph = self.animate(pointer).then_some((now, self.island));
     }
 
@@ -499,7 +530,9 @@ impl TrioApp {
             let now = snap.graph.now.get(w);
             let text = now.map(|n| n.text.clone()).unwrap_or_default();
             if a.running || now.is_some_and(|n| n.running) {
-                return (true, if text.is_empty() { "working…".into() } else { text });
+                let text = if text.is_empty() { "working…".to_string() } else { text };
+                let counts = a.live.as_ref().map(|l| l.line()).unwrap_or_default();
+                return (true, if counts.is_empty() { text } else { format!("{text} \u{b7} {counts}") });
             }
             if let Some(app) = &a.attached {
                 let app = match app.as_str() {
@@ -547,7 +580,31 @@ impl TrioApp {
             })
             .collect();
         let row_w = open_w - 32.0 - 88.0;
-        let rows_h: f32 = rows.iter().map(|r| paint::wrapped(ui, r, theme::sans(12.5), t.bg, row_w).size().y.max(20.0) + 8.0).sum();
+        let models = self.models.lock().expect("models").clone();
+        // An agent whose harness has a model list gets a picker under its status.
+        let pickable = |wn: &str| -> Option<(String, Vec<crate::model::ModelInfo>)> {
+            if wn == me {
+                return None;
+            }
+            let a = snap.agents.get(wn).filter(|a| a.enabled && a.switchable)?;
+            let list = models.as_ref()?.get(a.harness_id.as_deref()?)?.clone();
+            (!list.is_empty()).then(|| (a.model.clone().unwrap_or_else(|| "CLI default".into()), list))
+        };
+        const PICK_H: f32 = 24.0;
+        const OPTION_H: f32 = 22.0;
+        // At most this many models show at once, so the card never runs off the window.
+        const MAX_OPTIONS: usize = 10;
+        let open_pick = self.pick_open.clone();
+        let model_error = self.model_error.lock().expect("model error").clone();
+        let pick_h = |wn: &str| match pickable(wn) {
+            Some((_, list)) => {
+                PICK_H
+                    + if open_pick.as_deref() == Some(wn) { list.len().min(MAX_OPTIONS) as f32 * OPTION_H + 4.0 } else { 0.0 }
+                    + if model_error.as_ref().is_some_and(|(a, _)| a == wn) { 18.0 } else { 0.0 }
+            }
+            None => 0.0,
+        };
+        let rows_h: f32 = rows.iter().zip(&lane).map(|(r, wn)| paint::wrapped(ui, r, theme::sans(12.5), t.bg, row_w).size().y.max(20.0) + 8.0 + pick_h(wn)).sum();
         // Each waiting change: its line, then Approve and Reject.
         let gate_lines: Vec<String> = snap.gates.iter().map(|g| g.line(me)).collect();
         let gates_h: f32 = gate_lines.iter().map(|l| paint::wrapped(ui, l, theme::sans(12.5), t.bg, open_w - 32.0).size().y + 6.0 + 26.0 + 10.0).sum();
@@ -651,6 +708,60 @@ impl TrioApp {
             let sg = paint::wrapped(&iu, full, theme::sans(12.5), ink_on(0.72), inner.width() - 88.0);
             let h = sg.size().y.max(20.0);
             p.galley(pos2(inner.left() + 88.0, y + 1.0), sg, t.bg);
+            if let Some((current, list)) = pickable(wn) {
+                // The model, as a pill that opens the list; a pick applies from the next run.
+                let effort = snap.agents.get(wn.as_str()).and_then(|a| a.effort.clone()).map(|e| format!(" \u{b7} {e}")).unwrap_or_default();
+                let label = format!("{current}{effort} \u{25be}");
+                let g = paint::line(&iu, &label, theme::mono(11.5), t.bg, inner.width() - 88.0);
+                let r = Rect::from_min_size(pos2(inner.left() + 88.0, y + h + 3.0), vec2(g.size().x + 18.0, 20.0));
+                let hit = Hit::new(&iu, r, Id::unique(("island-model", wn)), &format!("{} model", name_of(wn, me)));
+                p.rect_stroke(r, 10.0, Stroke::new(1.0, ink_on(if hit.hot() { 0.6 } else { 0.35 })), StrokeKind::Inside);
+                p.galley(pos2(r.left() + 9.0, r.center().y - g.size().y / 2.0), g, t.bg);
+                paint::focus_ring(&p, &hit.resp, t, 10.0);
+                if hit.clicked() {
+                    self.pick_open = if self.pick_open.as_deref() == Some(wn.as_str()) { None } else { Some(wn.to_string()) };
+                }
+                // Painted from the state the card was measured with, so rows never overlap.
+                let mut ey = r.bottom() + 4.0;
+                if open_pick.as_deref() == Some(wn.as_str()) {
+                    // The list opens in place: each model is its own button, so a screen reader
+                    // or automation clicks it like any other.
+                    let mut oy = r.bottom() + 4.0;
+                    // The current model by exact id first; a pinned name by its alias target,
+                    // never the moving `default` (the server matches the same way).
+                    let chosen = list.iter().position(|m| m.id == current).or_else(|| list.iter().position(|m| m.id != "default" && m.resolves_to.as_deref() == Some(current.as_str())));
+                    for (k, m) in list.iter().enumerate().take(MAX_OPTIONS) {
+                        let on = chosen == Some(k);
+                        let text = if m.label.is_empty() { m.id.clone() } else { m.label.clone() };
+                        let or = Rect::from_min_size(pos2(inner.left() + 88.0, oy), vec2((inner.width() - 88.0).min(220.0), OPTION_H - 2.0));
+                        let oh = Hit::new(&iu, or, Id::unique(("island-model-pick", wn, m.id.as_str())), &text);
+                        if oh.hot() || on {
+                            p.rect_filled(or, 6.0, ink_on(if on { 0.22 } else { 0.12 }));
+                        }
+                        let og = paint::line(&iu, &text, theme::sans(12.5), if on { t.bg } else { ink_on(0.8) }, or.width() - 16.0);
+                        p.galley(pos2(or.left() + 8.0, or.center().y - og.size().y / 2.0), og, t.bg);
+                        paint::focus_ring(&p, &oh.resp, t, 6.0);
+                        if oh.clicked() {
+                            self.pick_open = None;
+                            if !on {
+                                let (c, token, handle, model, err) = (self.client.clone(), snap.token.clone(), wn.to_string(), m.id.clone(), self.model_error.clone());
+                                *err.lock().expect("model error") = None;
+                                let who = handle.clone();
+                                crate::net::background(move || c.set_model(&token, &who, &model), move |r| {
+                                    *err.lock().expect("model error") = r.err().map(|e| (handle, e));
+                                });
+                            }
+                        }
+                        oy += OPTION_H;
+                    }
+                    ey = oy + 4.0;
+                }
+                if let Some((_, e)) = model_error.as_ref().filter(|(a, _)| a == wn) {
+                    let eg = paint::line(&iu, e, theme::sans(12.0), t.accent, inner.width() - 88.0);
+                    p.galley(pos2(inner.left() + 88.0, ey), eg, t.accent);
+                }
+            }
+            let h = h + pick_h(wn);
             // Hover a row for where its usage reading came from and how old it is.
             if let Some(u) = snap.usage.get(wn.as_str()) {
                 let row = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), h));

@@ -914,12 +914,19 @@ impl Room {
         }
         fresh.sort_by(|a, b| crate::gitwatch::replay_at(&a.0).cmp(crate::gitwatch::replay_at(&b.0)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
         for (e, from_ledger, pos, offset) in fresh {
-            let route = self.live && from_ledger && matches!(e.body, Body::Message { .. }) && !self.graph.has_event(&e.id) && offset.is_none_or(|o| o >= self.route_from);
+            let new_line = self.live && from_ledger && !self.graph.has_event(&e.id) && offset.is_none_or(|o| o >= self.route_from);
+            let route = new_line && matches!(e.body, Body::Message { .. });
+            // A resume read as it is written is the human saying go on: the wakes it releases
+            // start a fresh hop count. Replayed history never refills the budget.
+            let resumes = new_line && self.lifts_a_hold(&e);
             if route {
                 changed |= self.apply(e.clone(), pos);
                 self.route(&e);
             } else {
                 changed |= self.apply(e, pos);
+            }
+            if resumes {
+                self.hop = 0;
             }
         }
         changed
@@ -1098,6 +1105,12 @@ impl Room {
             }
             _ => {}
         }
+    }
+
+    /// True when `e` is the human's own resume of an item that is on hold now.
+    fn lifts_a_hold(&self, e: &Event) -> bool {
+        let Body::Control { verb, item, .. } = &e.body else { return false };
+        verb == "resume" && e.from == self.me() && e.id.starts_with('l') && self.holds.contains_key(&item.trim().to_lowercase())
     }
 
     /// The held item `e` is about, if any.
@@ -1936,7 +1949,7 @@ impl Room {
             let h = a.cfg.harness(n);
             m.insert(n.clone(), serde_json::json!({
                 "enabled": a.cfg.enabled, "running": a.is_running(), "hue": crate::agent::Participant::hue(a),
-                "glyph": glyph, "harness": h.label, "harness_id": h.name, "model": a.cfg.model, "effort": a.cfg.effort, "mode": self.mode_of(n).name(), "roles": a.cfg.roles(), "order": i,
+                "glyph": glyph, "harness": h.label, "harness_id": h.name, "model": a.cfg.model.clone().or_else(|| crate::usage::model_of(&a.cfg.wake)), "switchable": crate::argv::Argv::new(&a.cfg.wake).get(crate::argv::MODEL).is_some(), "effort": a.cfg.effort, "mode": self.mode_of(n).name(), "roles": a.cfg.roles(), "order": i,
                 "attached": self.attached_to(n).map(|x| x.surface),
                 "live": a.live(),
             }));
@@ -3190,8 +3203,14 @@ mod tests {
         room.tick();
         assert!(room.holds.contains_key("xf1") && room.constraints.contains_key("xf1"));
         assert_eq!(room.held_for("claude"), 1);
+        room.hop = room.cfg.hop_budget + 1;
         room.control("resume", "XF1", None).unwrap();
         room.tick();
+        assert_eq!(room.hop, 0, "a resume is a human turn: the hop count restarts");
+        // Replaying the ledger (an import changed, a restart) must not refill a spent budget.
+        room.hop = room.cfg.hop_budget + 1;
+        assert!(room.replay());
+        assert_eq!(room.hop, room.cfg.hop_budget + 1, "history never resets the hop count");
         assert_eq!(room.held_for("claude"), 0, "resume releases the wake");
         assert!(room.any_running());
         settle(&mut room).await;

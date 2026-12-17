@@ -31,6 +31,76 @@ pub struct Snapshot {
     /// Supervised agents' changes waiting for your approval (server `write.rs`).
     #[serde(default)]
     pub gates: Vec<Gate>,
+    /// Items on hold, by the name they were given (server `room.rs` controls).
+    #[serde(default)]
+    pub holds: Vec<String>,
+    /// Notes every wake about an item carries.
+    #[serde(default)]
+    pub constraints: Vec<Constraint>,
+}
+
+impl Snapshot {
+    pub fn held(&self, item: &str) -> bool {
+        self.holds.iter().any(|h| h.eq_ignore_ascii_case(item))
+    }
+    pub fn notes(&self, item: &str) -> &[String] {
+        self.constraints.iter().find(|c| c.item.eq_ignore_ascii_case(item)).map_or(&[], |c| c.notes.as_slice())
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Constraint {
+    pub item: String,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+/// A run in progress, counted from its own event stream (server `live.rs`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Live {
+    #[serde(default)]
+    pub edits: u32,
+    #[serde(default)]
+    pub commands: u32,
+    #[serde(default)]
+    pub tests: u32,
+    #[serde(default)]
+    pub failed: u32,
+    #[serde(default)]
+    pub cycles: u32,
+    #[serde(default)]
+    pub last: Option<String>,
+}
+
+impl Live {
+    /// "3 edits · 2 tests (1 failed) · now Edit", as the web view says it.
+    pub fn line(&self) -> String {
+        let n = |k: u32, w: &str| if k == 0 { String::new() } else { format!("{k} {w}{}", if k == 1 { "" } else { "s" }) };
+        let tests = if self.tests == 0 { String::new() } else { format!("{}{}", n(self.tests, "test"), if self.failed > 0 { format!(" ({} failed)", self.failed) } else { String::new() }) };
+        let loops = if self.cycles > 1 { format!("{} fix loops", self.cycles) } else { String::new() };
+        let last = self.last.as_ref().map(|l| format!("now {l}")).unwrap_or_default();
+        [n(self.edits, "edit"), n(self.commands, "command"), tests, loops, last].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
+    }
+}
+
+/// One model a harness offers, as `trio models` cached it.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub resolves_to: Option<String>,
+}
+
+/// Harness id -> its models.
+pub type Catalogs = BTreeMap<String, Vec<ModelInfo>>;
+
+/// The cached lists as `/api/models` sends them: each harness's `{ models: [...] }`.
+pub fn catalogs_from(v: &serde_json::Value) -> Catalogs {
+    v.as_object()
+        .map(|o| o.iter().map(|(k, c)| (k.clone(), serde_json::from_value(c["models"].clone()).unwrap_or_default())).collect())
+        .unwrap_or_default()
 }
 
 /// A supervised agent's change, frozen when its run ended. `id` names this change and no
@@ -236,6 +306,18 @@ pub struct AgentState {
     /// Its place in room.toml; 1000 for a legacy attached entry.
     #[serde(default)]
     pub order: Option<u32>,
+    #[serde(default)]
+    pub harness_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// Counts for the run in progress.
+    #[serde(default)]
+    pub live: Option<Live>,
+    /// The wake has a --model Trio can replace.
+    #[serde(default)]
+    pub switchable: bool,
 }
 
 struct RosterEntry {

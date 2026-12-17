@@ -8,7 +8,7 @@ import { Graph, type Pick } from './Graph';
 import { Markdown } from './Detail';
 import { State, Who } from './glyph';
 import { morph, unmorph } from './motion';
-import { STATE_LABEL, components, decideGate, fetchDetail, fetchModels, fetchRooms, hhmm, openRoom, lanes, nameOf, setAgentModel, setPaused, timeLabel, usageSource, usageWhy, useSnapshot, type Catalogs, type Gate, type Message, type RoomSummary, type Snapshot, type Usage } from './api';
+import { STATE_LABEL, components, decideGate, liveLine, steer, fetchDetail, fetchModels, fetchRooms, hhmm, openRoom, lanes, nameOf, setAgentModel, setPaused, timeLabel, usageSource, usageWhy, useSnapshot, type Catalogs, type Gate, type Message, type RoomSummary, type Snapshot, type Usage } from './api';
 
 type Panel = { kind: 'message'; m: Message; key: string } | (Pick & { key: string }) | null;
 type View = 'chat' | 'map';
@@ -100,7 +100,10 @@ function Island({ snap, open, onToggle }: { snap: Snapshot; open: boolean; onTog
   const status = (w: string) => {
     const a = snap.agents[w];
     const now = snap.graph.now[w];
-    if (a?.running || now?.running) return { live: true, text: now?.text || 'working…' };
+    if (a?.running || now?.running) {
+      const counts = liveLine(a?.live);
+      return { live: true, text: [now?.text || 'working…', counts].filter(Boolean).join(' · ') };
+    }
     if (a?.attached) {
       const app = a.attached === 'codex' ? 'Codex' : a.attached === 'claude' ? 'Claude Code' : a.attached;
       return { live: false, text: `attached in ${app}${now?.text ? ` · ${now.text}` : ''}` };
@@ -178,12 +181,13 @@ function ModelRow({ handle, snap, cats }: { handle: string; snap: Snapshot; cats
   };
   const writes = a?.mode && a.mode !== 'read' ? ` · ${a.mode}` : '';
   const label = `${a?.harness ?? ''}${a?.model ? ` · ${a.model}` : ''}${a?.effort ? ` · ${a.effort}` : ''}${writes}`;
-  if (!cat || !a?.model) return <span className="model">{label}</span>;
+  // Offered only when the wake has a --model Trio can replace (the server refuses otherwise).
+  if (!cat || !a?.switchable) return <span className="model">{label}</span>;
   return (
     <span className="model">
       <span>{a.harness}</span>
-      <select aria-label={`${nameOf(handle, snap.me)} model`} disabled={busy} value={current?.id ?? a.model} onChange={(e) => change(e.target.value)}>
-        {!current && <option value={a.model}>{a.model}</option>}
+      <select aria-label={`${nameOf(handle, snap.me)} model`} disabled={busy} value={current?.id ?? a.model ?? ''} onChange={(e) => e.target.value && change(e.target.value)}>
+        {!current && <option value={a.model ?? ''}>{a.model ?? 'CLI default'}</option>}
         {cat.models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
       </select>
       {efforts.length > 0 && (
@@ -195,6 +199,52 @@ function ModelRow({ handle, snap, cats }: { handle: string; snap: Snapshot; cats
       {writes && <span>{writes.slice(3)}</span>}
       {error && <span className="err" role="alert">{error}</span>}
     </span>
+  );
+}
+
+/** Steer one item: hold it (no agent is woken for it until resumed) and give it notes every
+ * wake about it carries. Each change is a line in the room, so it shows in the chat too. */
+function Steer({ id, snap }: { id: string; snap: Snapshot }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const key = id.toLowerCase();
+  const held = (snap.holds ?? []).some((h) => h.toLowerCase() === key);
+  const notes = (snap.constraints ?? []).find((c) => c.item.toLowerCase() === key)?.notes ?? [];
+  const act = async (verb: 'hold' | 'resume' | 'constrain' | 'clear', text?: string) => {
+    setBusy(true);
+    try {
+      const e = await steer(snap.token, verb, id, text);
+      setError(e ?? '');
+      if (!e && verb === 'constrain') setNote('');
+    } catch (e) {
+      setError(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = () => {
+    if (!note.trim()) return setError('Write the note first');
+    if (note.trim().length > 500) return setError('A note is at most 500 characters');
+    act('constrain', note.trim());
+  };
+  return (
+    <div className="steer">
+      <div className="section">Steer</div>
+      <div className="steer-row">
+        <button disabled={busy} aria-pressed={held} onClick={() => act(held ? 'resume' : 'hold')}>{held ? 'Resume' : 'Hold'}</button>
+        <span className="muted">{held ? 'On hold: no agent is woken for it.' : 'Agents are woken for it as usual.'}</span>
+      </div>
+      {notes.length > 0 && (
+        <ul className="notes">{notes.map((t) => <li key={t}>{t}</li>)}</ul>
+      )}
+      <div className="steer-row">
+        <input aria-label={`A note for ${id}`} placeholder="Only touch src/parse.rs" value={note} disabled={busy} onChange={(e) => { setNote(e.target.value); setError(''); }} onKeyDown={(e) => e.key === 'Enter' && add()} />
+        <button disabled={busy} onClick={add}>Add note</button>
+        {notes.length > 0 && <button disabled={busy} onClick={() => act('clear')}>Clear notes</button>}
+      </div>
+      {error && <p className="err" role="alert">{error}</p>}
+    </div>
   );
 }
 
@@ -374,6 +424,7 @@ function PanelBody({ snap, panel, me, go, openMessage }: {
       <h3>{titled ? n.summary : <span className="mono">{n.id}</span>}</h3>
       {!titled && n.summary && <p className="lede">{n.summary}</p>}
       {n.work && <p className="work-story">{n.work.story}</p>}
+      {n.kind === 'item' && <Steer key={n.id} id={n.id} snap={snap} />}
       {linked.length > 0 && (
         <>
           <div className="section">{isBranch ? 'Implements' : 'Branches'}</div>

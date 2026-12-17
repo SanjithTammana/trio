@@ -52,7 +52,7 @@ export interface Touch { part: string; lines: number; files: number }
 /** One agent of the room: `glyph` is the shape it is drawn with, `order` its place in room.toml. */
 export interface AgentState {
   enabled: boolean; running: boolean; hue: string; attached?: string | null;
-  glyph?: string; harness?: string; harness_id?: string; model?: string | null; effort?: string | null; mode?: 'read' | 'supervised' | 'worktree'; roles?: string[]; order?: number;
+  glyph?: string; harness?: string; harness_id?: string; model?: string | null; effort?: string | null; mode?: 'read' | 'supervised' | 'worktree'; roles?: string[]; order?: number; live?: Live | null; switchable?: boolean;
 }
 
 /** One harness's models, as `trio models` cached them. */
@@ -79,6 +79,19 @@ export const setAgentModel = (token: string, handle: string, model?: string, eff
 export interface Gate { name: string; agent: string; item: string; branch: string; id: string; files: number; summary: string }
 
 /** Approve (Trio commits on the agent's branch) or reject the change this page shows. */
+/** A run in progress, counted from its own event stream. */
+export interface Live { tools: number; edits: number; commands: number; tests: number; failed: number; cycles: number; last?: string }
+export interface Constraint { item: string; notes: string[] }
+/** Steer an item: hold, resume, constrain (with text) or clear its notes. */
+export const steer = (token: string, verb: 'hold' | 'resume' | 'constrain' | 'clear', item: string, text?: string) => post('/api/control', { token, verb, item, text });
+/** "3 edits · 2 tests (1 failed) · now Edit": what a running agent is doing, or nothing. */
+export function liveLine(l?: Live | null): string {
+  if (!l) return '';
+  const n = (k: number, w: string) => (k ? `${k} ${w}${k === 1 ? '' : 's'}` : '');
+  const tests = l.tests ? `${n(l.tests, 'test')}${l.failed ? ` (${l.failed} failed)` : ''}` : '';
+  const loop = l.cycles > 1 ? `${l.cycles} fix loops` : '';
+  return [n(l.edits, 'edit'), n(l.commands, 'command'), tests, loop, l.last ? `now ${l.last}` : ''].filter(Boolean).join(' · ');
+}
 export const decideGate = (token: string, g: Gate, approve: boolean) => post('/api/gate', { token, name: g.name, id: g.id, approve });
 
 /** What changed since the human was last here (server `seen.rs`). */
@@ -134,6 +147,8 @@ export interface Snapshot {
   rev: number;
   paused: boolean;
   gates?: Gate[];
+  holds?: string[];
+  constraints?: Constraint[];
   hop: number;
   budget: number;
   me: string;

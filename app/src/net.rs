@@ -177,6 +177,27 @@ impl Client {
         self.post("/api/pause", token, body)
     }
 
+    /// Steer an item: `hold`, `resume`, `constrain` (with a note) or `clear` its notes.
+    pub fn control(&self, token: &str, verb: &str, item: &str, text: Option<&str>) -> Result<(), String> {
+        self.post("/api/control", token, serde_json::json!({ "token": token, "verb": verb, "item": item, "text": text }))
+    }
+
+    /// Change an agent's model from its next run.
+    pub fn set_model(&self, token: &str, handle: &str, model: &str) -> Result<(), String> {
+        self.post("/api/agent", token, serde_json::json!({ "token": token, "handle": handle, "model": model }))
+    }
+
+    /// The cached model lists; never makes the server start a CLI.
+    pub fn models(&self) -> Result<crate::model::Catalogs, String> {
+        let (mut conn, _) = self.verified_for_action(self.target())?;
+        let (code, body) = conn.request("GET", "/api/models", None)?;
+        if code != 200 {
+            return Err(format!("error {code}"));
+        }
+        let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+        Ok(crate::model::catalogs_from(&v))
+    }
+
     /// Approve (Trio commits it on the agent's branch) or reject the change `gate` shows.
     pub fn gate(&self, token: &str, gate: &crate::model::Gate, approve: bool) -> Result<(), String> {
         self.post("/api/gate", token, serde_json::json!({ "token": token, "name": gate.name, "id": gate.id, "approve": approve }))

@@ -8,6 +8,7 @@ use crate::theme::{self, Tokens};
 use crate::glyph;
 use eframe::egui::{self, pos2, text::LayoutJob, vec2, Id, Rect, Stroke, StrokeKind, Ui, UiBuilder};
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 /// Laid-out panel content: a cursor that advances down the column.
 struct Col<'a> {
@@ -65,6 +66,99 @@ fn heading(c: &mut Col, text: &str, mono: bool, t: &Tokens) {
     let g = paint::wrapped(c.ui, text, font, t.ink, w);
     c.ui.painter().galley(pos2(c.x, c.y), g.clone(), t.ink);
     c.y += g.size().y + 12.0;
+}
+
+/// A pill button at (x, y); returns its rect and whether it was clicked.
+fn pill(c: &mut Col, x: f32, label: &str, on: bool, t: &Tokens, salt: (&str, &str)) -> (Rect, bool) {
+    let g = paint::line(c.ui, label, theme::sans(13.0), if on { t.ink } else { t.ink2 }, 240.0);
+    let r = Rect::from_min_size(pos2(x, c.y), vec2(g.size().x + 22.0, 26.0));
+    let hit = Hit::new(c.ui, r, Id::unique(salt), label);
+    let p = c.ui.painter();
+    p.rect_stroke(r, 13.0, Stroke::new(1.0, if on || hit.hot() { t.ink2 } else { t.line }), egui::StrokeKind::Inside);
+    p.galley(pos2(r.left() + 11.0, r.center().y - g.size().y / 2.0), g, t.ink);
+    paint::focus_ring(p, &hit.resp, t, 13.0);
+    (r, hit.clicked())
+}
+
+/// Steer one item: hold it (no agent is woken for it until resumed) and give it notes every
+/// wake about it carries. Each change is a line in the room, so the chat shows it too.
+fn steer(c: &mut Col, app: &mut TrioApp, snap: &Snapshot, id: &str, t: &Tokens) {
+    if app.note_draft.0 != id {
+        app.note_draft = (id.to_string(), String::new());
+    }
+    // A note the server took empties the field, if the field still holds what was sent.
+    if let Some((item, text, done)) = app.pending_note.clone() {
+        let taken = *done.lock().expect("pending");
+        if taken.is_some() {
+            if taken == Some(true) && app.note_draft == (item, text) {
+                app.note_draft.1.clear();
+            }
+            app.pending_note = None;
+        }
+    }
+    // A completion writes its own item's outcome; one for another item is never shown here.
+    let send = |app: &TrioApp, verb: &'static str, text: Option<String>, sent: Option<Arc<Mutex<Option<bool>>>>| {
+        let (client, token, item, err) = (app.client().clone(), snap.token.clone(), id.to_string(), app.steer_error.clone());
+        *err.lock().expect("steer") = None;
+        let asked = item.clone();
+        crate::net::background(move || client.control(&token, verb, &asked, text.as_deref()), move |r| {
+            if let Some(s) = sent {
+                *s.lock().expect("pending") = Some(r.is_ok());
+            }
+            if let Err(e) = r {
+                *err.lock().expect("steer") = Some((item, e));
+            }
+        });
+    };
+    c.section("Steer", t);
+    let held = snap.held(id);
+    let (r, clicked) = pill(c, c.x, if held { "Resume" } else { "Hold" }, held, t, ("steer-hold", id));
+    if clicked {
+        send(app, if held { "resume" } else { "hold" }, None, None);
+    }
+    let say = if held { "On hold: no agent is woken for it." } else { "Agents are woken for it as usual." };
+    let g = paint::line(c.ui, say, theme::sans(12.5), t.ink3, c.w - r.width() - 12.0);
+    c.ui.painter().galley(pos2(r.right() + 10.0, r.center().y - g.size().y / 2.0), g, t.ink3);
+    c.y = r.bottom() + 8.0;
+    for note in snap.notes(id) {
+        c.text(LayoutJob::single_section(format!("\u{2022} {note}"), paint::fmt(theme::sans(13.0), t.ink2)));
+        c.gap(2.0);
+    }
+    c.gap(4.0);
+    let field = Rect::from_min_size(pos2(c.x, c.y), vec2((c.w - 110.0).max(120.0), 26.0));
+    let resp = c.ui.put(field, egui::TextEdit::singleline(&mut app.note_draft.1).hint_text("Only touch src/parse.rs").desired_width(field.width()));
+    if resp.changed() {
+        *app.steer_error.lock().expect("steer") = None;
+    }
+    let enter = resp.lost_focus() && c.ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let x = field.right() + 8.0;
+    let (_, add) = pill(c, x, "Add note", false, t, ("steer-add", id));
+    if add || enter {
+        let note = app.note_draft.1.trim().to_string();
+        if app.pending_note.is_some() {
+            // One note at a time: the field empties once the server has taken the last one.
+        } else if note.is_empty() {
+            *app.steer_error.lock().expect("steer") = Some((id.to_string(), "Write the note first".into()));
+        } else if note.chars().count() > 500 {
+            *app.steer_error.lock().expect("steer") = Some((id.to_string(), "A note is at most 500 characters".into()));
+        } else {
+            // The draft stays until the server takes it: a refusal leaves your text in place.
+            let done = Arc::new(Mutex::new(None));
+            send(app, "constrain", Some(note), Some(done.clone()));
+            app.pending_note = Some((app.note_draft.0.clone(), app.note_draft.1.clone(), done));
+        }
+    }
+    c.y = field.bottom() + 6.0;
+    if !snap.notes(id).is_empty() {
+        let (r, clear) = pill(c, c.x, "Clear notes", false, t, ("steer-clear", id));
+        if clear {
+            send(app, "clear", None, None);
+        }
+        c.y = r.bottom() + 6.0;
+    }
+    if let Some((_, e)) = app.steer_error.lock().expect("steer").clone().filter(|(item, _)| item == id) {
+        c.text(LayoutJob::single_section(e, paint::fmt(theme::sans(12.5), t.accent)));
+    }
 }
 
 /// A wrapping row of chip buttons. Returns the id of a clicked chip.
@@ -271,6 +365,9 @@ pub fn show(ui: &mut Ui, app: &mut TrioApp, snap: &Snapshot, panel: &Panel, t: &
                     c.ui.painter().galley(pos2(c.x + 11.0, c.y + 9.0), g, t.ink);
                     c.y = r.bottom();
                     c.gap(14.0);
+                }
+                if !is_branch {
+                    steer(&mut c, app, snap, &n.id, t);
                 }
                 if !linked.is_empty() {
                     c.section(if is_branch { "Implements" } else { "Branches" }, t);
