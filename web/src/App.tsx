@@ -8,7 +8,7 @@ import { Graph, type Pick } from './Graph';
 import { Markdown } from './Detail';
 import { State, Who } from './glyph';
 import { morph, unmorph } from './motion';
-import { STATE_LABEL, components, decideGate, liveLine, steer, fetchDetail, fetchModels, fetchRooms, hhmm, openRoom, lanes, nameOf, setAgentModel, setPaused, timeLabel, usageSource, usageWhy, useSnapshot, type Catalogs, type Gate, type Message, type RoomSummary, type Snapshot, type Usage } from './api';
+import { STATE_LABEL, components, decideGate, liveLine, steer, fetchDetail, findModel, fetchModels, fetchRooms, hhmm, openRoom, lanes, nameOf, setAgentModel, setPaused, timeLabel, usageSource, usageWhy, useSnapshot, type Catalogs, type Gate, type Message, type RoomSummary, type Snapshot, type Usage } from './api';
 
 type Panel = { kind: 'message'; m: Message; key: string } | (Pick & { key: string }) | null;
 type View = 'chat' | 'map';
@@ -167,7 +167,7 @@ function ModelRow({ handle, snap, cats }: { handle: string; snap: Snapshot; cats
   const cat = a?.harness_id ? cats?.[a.harness_id] : undefined;
   // An exact id first; a pinned Claude name by its alias target, never the moving `default`
   // (the server matches the same way).
-  const current = cat?.models.find((m) => m.id === a?.model) ?? cat?.models.find((m) => m.id !== 'default' && m.resolves_to === a?.model);
+  const current = cat && a?.model ? findModel(cat.models, a.model) : undefined;
   const efforts = current?.efforts ?? [];
   const change = async (model?: string, effort?: string) => {
     setBusy(true);

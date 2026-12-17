@@ -90,6 +90,8 @@ pub enum Launch {
     Last(PathBuf),
     Home,
     Guide,
+    /// The guide's agents step for a room that is already open (`--agents <room>`).
+    AddAgents(PathBuf),
 }
 
 /// `trio-app [<room-dir> | --home | --welcome]`. With nothing given: the current folder if it is
@@ -98,6 +100,7 @@ pub fn decide(args: &[String], cwd: Option<&Path>, prefs: &Prefs) -> Launch {
     match args.first().map(String::as_str) {
         Some("--home") => return Launch::Home,
         Some("--welcome") => return Launch::Guide,
+        Some("--agents") => return args.get(1).map_or(Launch::Home, |d| Launch::AddAgents(PathBuf::from(d))),
         Some(dir) => return Launch::Room(PathBuf::from(dir)),
         None => {}
     }
@@ -113,10 +116,10 @@ pub fn decide(args: &[String], cwd: Option<&Path>, prefs: &Prefs) -> Launch {
     }
 }
 
-/// Open another window of this app: `--home` or `--welcome`.
-pub fn spawn_window(flag: &str) -> Result<(), String> {
+/// Open another window of this app: `--home`, `--welcome` or `--agents <room>`.
+pub fn spawn_window(args: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    std::process::Command::new(exe).arg(flag).spawn().map(|_| ()).map_err(|e| e.to_string())
+    std::process::Command::new(exe).args(args).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Codex's two hook groups for this installation's `trio`, ready to merge into hooks.json.
@@ -279,6 +282,9 @@ pub struct Shell {
     copied: Option<(String, f64)>,
     dark: Option<bool>,
     titled: bool,
+    /// Opened to add agents to a room already open elsewhere: the guide is that one step, and
+    /// finishing closes this window instead of opening the room a second time.
+    only_agents: bool,
 }
 
 impl Shell {
@@ -312,9 +318,15 @@ impl Shell {
             copied: None,
             dark: None,
             titled: false,
+            only_agents: false,
         };
         match launch {
             Launch::Guide => shell.step = Some(Step::Welcome),
+            Launch::AddAgents(room) => {
+                shell.room = Some(room.canonicalize().unwrap_or(room));
+                shell.step = Some(Step::Agents);
+                shell.only_agents = true;
+            }
             Launch::Last(room) | Launch::Room(room) => shell.open(room),
             Launch::Home => {}
         }
@@ -572,14 +584,19 @@ impl Shell {
         };
         let mut skip = false;
         ui.horizontal(|ui| {
-            if n > 0 {
+            if n > 0 && !self.only_agents {
                 ui.label(RichText::new(format!("STEP {n} OF {of}")).font(theme::mono(11.0)).color(t.ink3));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                skip = quiet(ui, t, "Skip setup").on_hover_text("You can open this guide again from the home screen or the room menu").clicked();
+                let label = if self.only_agents { "Close" } else { "Skip setup" };
+                skip = quiet(ui, t, label).on_hover_text("You can open this guide again from the home screen or the room menu").clicked();
             });
         });
         ui.add_space(12.0);
+        if skip && self.only_agents {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if skip {
             self.finish_guide();
             // The agents step comes after a room exists: skipping it lands in that room.
@@ -621,6 +638,8 @@ impl Shell {
                 Ok(room) => {
                     self.room = Some(room);
                     self.step = Some(Step::Agents);
+                    // The app draws only on input: ask for the frame that shows the next step.
+                    ui.ctx().request_repaint();
                     return;
                 }
                 Err(e) => self.error = Some(e),
@@ -673,6 +692,10 @@ impl Shell {
             let d = done.clone();
             net::background(load_harnesses, move |h| *d.lock().expect("slot") = Some(h));
             a.loading = Some(done);
+        }
+        if a.loading.is_some() {
+            // Poll until the agent list arrives; nothing else would draw it.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
         }
         if let Some(l) = &a.loading
             && let Some(h) = take(l)
@@ -848,6 +871,13 @@ impl Shell {
         ui.add_space(26.0);
         let running = self.agent.running.is_some();
         row(ui, |ui| {
+            if self.only_agents {
+                // The room is open in its own window, which shows each agent as it joins.
+                if primary(ui, t, "Done", !running).clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                return;
+            }
             if secondary(ui, t, "Back").clicked() && !running {
                 self.step = Some(Step::Folder);
             }
@@ -933,6 +963,8 @@ mod tests {
         assert_eq!(decide(&s(&["x"]), Some(&plain), &fresh), Launch::Room(PathBuf::from("x")));
         assert_eq!(decide(&s(&["--home"]), Some(&room), &fresh), Launch::Home);
         assert_eq!(decide(&s(&["--welcome"]), None, &done), Launch::Guide);
+        assert_eq!(decide(&s(&["--agents", "C:/code/app"]), None, &done), Launch::AddAgents(PathBuf::from("C:/code/app")));
+        assert_eq!(decide(&s(&["--agents"]), None, &done), Launch::Home, "no room named: the home screen");
         assert_eq!(decide(&[], Some(&room), &fresh), Launch::Room(room.clone()), "a room as the current folder opens as before");
         assert_eq!(decide(&[], Some(&plain), &fresh), Launch::Guide);
         assert_eq!(decide(&[], Some(&plain), &done), Launch::Last(room.clone()));

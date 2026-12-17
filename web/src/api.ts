@@ -57,6 +57,18 @@ export interface AgentState {
 
 /** One harness's models, as `trio models` cached them. */
 export interface ModelInfo { id: string; label: string; efforts?: string[]; default_effort?: string; resolves_to?: string; effort_in_id?: boolean }
+/** The entry `name` names, matched as the server's Catalog::find does: an exact id (any case),
+ *  an alias for the full name (never the moving `default`), then an id with an effort suffix. */
+export function findModel(models: ModelInfo[], name: string): ModelInfo | undefined {
+  const n = name.trim().toLowerCase();
+  return models.find((m) => m.id.toLowerCase() === n)
+    ?? models.find((m) => m.id !== 'default' && m.resolves_to?.toLowerCase() === n)
+    ?? models.find((m) => {
+      if (!m.effort_in_id || !n.startsWith(m.id.toLowerCase() + '-')) return false;
+      return (m.efforts ?? []).includes(n.slice(m.id.length + 1));
+    });
+}
+
 export type Catalogs = Record<string, { harness: string; fetched_at: string; models: ModelInfo[] }>;
 
 /** The cached model lists (never refreshed by the page: `trio models --refresh` does that). */

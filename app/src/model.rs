@@ -91,6 +91,26 @@ pub struct ModelInfo {
     pub label: String,
     #[serde(default)]
     pub resolves_to: Option<String>,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    /// The effort is part of the id the CLI takes (`<id>-<effort>`).
+    #[serde(default)]
+    pub effort_in_id: bool,
+}
+
+/// The entry in `list` that `name` names, matched the way the server's `Catalog::find` does:
+/// an exact id (any case), then an alias for the full name (never the moving `default`), then
+/// an id with an effort suffix.
+pub fn find_model(list: &[ModelInfo], name: &str) -> Option<usize> {
+    let n = name.trim().to_ascii_lowercase();
+    list.iter()
+        .position(|m| m.id.eq_ignore_ascii_case(&n))
+        .or_else(|| list.iter().position(|m| m.id != "default" && m.resolves_to.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(&n))))
+        .or_else(|| {
+            list.iter().position(|m| {
+                m.effort_in_id && n.strip_prefix(&m.id.to_ascii_lowercase()).and_then(|r| r.strip_prefix('-')).is_some_and(|e| m.efforts.iter().any(|x| x == e))
+            })
+        })
 }
 
 /// Harness id -> its models.
@@ -324,6 +344,8 @@ struct RosterEntry {
     name: String,
     glyph: String,
     roles: Vec<String>,
+    /// On, or a session is attached: a mention reaches it.
+    on: bool,
 }
 
 /// The room's agents in room.toml order, set from each snapshot (as `setRoster` in api.ts).
@@ -332,7 +354,7 @@ static ROSTER: RwLock<Vec<RosterEntry>> = RwLock::new(Vec::new());
 pub fn set_roster(agents: &BTreeMap<String, AgentState>) {
     let mut list: Vec<(&String, &AgentState)> = agents.iter().filter(|(_, a)| a.enabled || a.attached.is_some() || a.order.is_some_and(|o| o < 1000)).collect();
     list.sort_by(|(an, a), (bn, b)| a.order.unwrap_or(1000).cmp(&b.order.unwrap_or(1000)).then(an.cmp(bn)));
-    let roster = list.into_iter().map(|(n, a)| RosterEntry { name: n.clone(), glyph: a.glyph.clone().unwrap_or_else(|| n.clone()), roles: a.roles.clone() }).collect();
+    let roster = list.into_iter().map(|(n, a)| RosterEntry { name: n.clone(), glyph: a.glyph.clone().unwrap_or_else(|| n.clone()), roles: a.roles.clone(), on: a.enabled || a.attached.is_some() }).collect();
     if let Ok(mut r) = ROSTER.write() {
         *r = roster;
     }
@@ -354,17 +376,17 @@ pub fn roles_of(who: &str) -> Vec<String> {
     ROSTER.read().ok().and_then(|r| r.iter().find(|e| e.name == who).map(|e| e.roles.clone())).unwrap_or_default()
 }
 
-/// Every role some agent holds, for `@<role>` mentions.
-pub fn role_names() -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    if let Ok(r) = ROSTER.read() {
-        for role in r.iter().flat_map(|e| e.roles.iter()) {
-            if !out.contains(role) {
-                out.push(role.clone());
-            }
+/// The handles a mention reaches now, and the roles they hold (for the composer's chips).
+pub fn mentionable() -> (Vec<String>, Vec<String>) {
+    let Ok(r) = ROSTER.read() else { return (Vec::new(), Vec::new()) };
+    let on: Vec<&RosterEntry> = r.iter().filter(|e| e.on).collect();
+    let mut roles: Vec<String> = Vec::new();
+    for role in on.iter().flat_map(|e| e.roles.iter()) {
+        if !roles.contains(role) {
+            roles.push(role.clone());
         }
     }
-    out
+    (on.iter().map(|e| e.name.clone()).collect(), roles)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -590,6 +612,17 @@ pub fn split_for_send(text: &str) -> (String, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_current_model_matches_like_the_server() {
+        let m = |id: &str, to: Option<&str>, efforts: &[&str], in_id: bool| ModelInfo { id: id.into(), label: String::new(), resolves_to: to.map(str::to_string), efforts: efforts.iter().map(|e| e.to_string()).collect(), effort_in_id: in_id };
+        let list = vec![m("default", Some("claude-opus-5-5"), &[], false), m("opus", Some("claude-opus-5-5"), &[], false), m("gemini-pro", None, &["low", "high"], true)];
+        assert_eq!(find_model(&list, "OPUS"), Some(1), "any case");
+        assert_eq!(find_model(&list, "claude-opus-5-5"), Some(1), "by alias, never the moving default");
+        assert_eq!(find_model(&list, "default"), Some(0), "default only by its own id");
+        assert_eq!(find_model(&list, "gemini-pro-high"), Some(2), "an effort-suffixed id");
+        assert_eq!(find_model(&list, "gemini-pro-max"), None, "an effort it does not offer");
+    }
 
     #[test]
     fn long_text_splits_at_the_first_sentence() {

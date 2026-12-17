@@ -60,6 +60,7 @@ fn main() {
         options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
+            net::set_ui(&cc.egui_ctx);
             Ok(match client {
                 Some(client) => Box::new(app::TrioApp::new(&cc.egui_ctx, client)) as Box<dyn eframe::App>,
                 None => Box::new(home::Shell::new(launch)),

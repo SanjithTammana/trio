@@ -2643,6 +2643,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resuming_releases_an_agents_held_wake_even_past_the_hop_budget() {
+        let (root, mut room) = room_with("resume-agent", &[("claude", "Done.", 0), ("codex", "On it.", 0)]);
+        room.tick();
+        room.control("hold", "XF1", None).unwrap();
+        room.tick();
+        append(&room.ledger, &said("2026-11-24T09:00", "codex", "@claude look at XF1")).unwrap();
+        room.tick();
+        assert_eq!(room.held_for("claude"), 1, "an agent's wake for a held item waits");
+        assert!(!room.any_running());
+        // Agents spent the budget while the item was held: the human's resume still lets it go.
+        room.hop = room.cfg.hop_budget + 1;
+        room.control("resume", "XF1", None).unwrap();
+        room.tick();
+        assert_eq!(room.held_for("claude"), 0, "the agent-originated wake went out");
+        assert!(room.any_running(), "Claude started");
+        settle(&mut room).await;
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn a_cut_re_keys_held_wakes_so_a_reused_offset_is_a_new_message() {
         let (root, mut room) = room_with("cut-held", &[("claude", "Done.", 0)]);
         room.tick();

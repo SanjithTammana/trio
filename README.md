@@ -30,7 +30,7 @@ Open a new terminal first if `trio` is not found yet (the installer added it to 
 
 ### Windows
 
-1. Download the installer, `trio-<version>-x86_64-pc-windows-msvc-setup.exe`, from [Releases](https://github.com/SanjithTammana/trio/releases), and check it against `SHA256SUMS.txt`.
+1. Download the installer, `trio-<version>-x86_64-pc-windows-msvc-setup.exe` (`aarch64-pc-windows-msvc` on Windows on Arm), from [Releases](https://github.com/SanjithTammana/trio/releases), and check it against `SHA256SUMS.txt`.
 2. Run it. It needs no administrator rights. The build is unsigned, so SmartScreen may ask first: **More info**, then **Run anyway**.
    - It installs `trio`, `trio-start` and `trio-app` (the window) to `%USERPROFILE%\.trio\bin`, adds that folder to your user PATH, and puts **Trio** in the Start menu.
    - It opens Trio when it finishes. A short setup guide picks a project folder (the room) and adds agents; **Skip setup** goes straight to the app. The room menu's **Setup guide** (or `trio-app --welcome`) brings it back.

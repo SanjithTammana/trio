@@ -8,7 +8,7 @@ use crate::paint::{self, Hit};
 use crate::theme::{self, fade, mix, Tokens};
 use crate::{chat, glyph, map, panel};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, LayerId, Order, Rect, Stroke, StrokeKind, UiBuilder};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -107,7 +107,10 @@ pub struct TrioApp {
     /// A note sent and not yet answered: (item, text, Some(taken) once it is).
     pub pending_note: Option<PendingNote>,
     /// (agent, message) for a model change the server refused.
-    model_error: Arc<Mutex<Option<(String, String)>>>,
+    /// Agent -> the last model change the server refused for it.
+    model_error: Arc<Mutex<BTreeMap<String, String>>>,
+    /// The page of the open model list, when it has more models than fit.
+    pick_page: usize,
     /// The agent whose model list is open in the island.
     pick_open: Option<String>,
     /// (item, message) for the last refusal.
@@ -144,6 +147,7 @@ impl TrioApp {
             pending_note: None,
             model_error: Arc::default(),
             pick_open: None,
+            pick_page: 0,
             steer_error: Arc::default(),
         }
     }
@@ -464,11 +468,17 @@ impl TrioApp {
                         // Another folder, or the setup guide again, in a window of its own.
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
-                            for (label, flag) in [("Open a folder\u{2026}", "--home"), ("Setup guide", "--welcome")] {
+                            let here = crate::roomid::display(self.client.room_dir());
+                            let entries: [(&str, Vec<String>); 3] = [
+                                ("Add agents", vec!["--agents".into(), here]),
+                                ("Open a folder\u{2026}", vec!["--home".into()]),
+                                ("Setup guide", vec!["--welcome".into()]),
+                            ];
+                            for (label, args) in entries {
                                 let b = egui::Button::new(egui::RichText::new(label).size(12.0).color(t.ink2)).frame(false);
                                 if ui.add(b).clicked() {
                                     close = true;
-                                    if let Err(e) = crate::home::spawn_window(flag) {
+                                    if let Err(e) = crate::home::spawn_window(&args) {
                                         *slot.lock().expect("rooms") = Some(Err(format!("Could not open a window: {e}")));
                                         close = false;
                                     }
@@ -592,23 +602,37 @@ impl TrioApp {
         };
         const PICK_H: f32 = 24.0;
         const OPTION_H: f32 = 22.0;
-        // At most this many models show at once, so the card never runs off the window.
-        const MAX_OPTIONS: usize = 10;
         let open_pick = self.pick_open.clone();
         let model_error = self.model_error.lock().expect("model error").clone();
-        let pick_h = |wn: &str| match pickable(wn) {
-            Some((_, list)) => {
-                PICK_H
-                    + if open_pick.as_deref() == Some(wn) { list.len().min(MAX_OPTIONS) as f32 * OPTION_H + 4.0 } else { 0.0 }
-                    + if model_error.as_ref().is_some_and(|(a, _)| a == wn) { 18.0 } else { 0.0 }
-            }
+        // The card without the open list, then as many models as the window has room for;
+        // a longer list pages, so every model stays reachable and the card stays on screen.
+        let closed_pick_h = |wn: &str| match pickable(wn) {
+            Some(_) => PICK_H + if model_error.contains_key(wn) { 18.0 } else { 0.0 },
             None => 0.0,
         };
-        let rows_h: f32 = rows.iter().zip(&lane).map(|(r, wn)| paint::wrapped(ui, r, theme::sans(12.5), t.bg, row_w).size().y.max(20.0) + 8.0 + pick_h(wn)).sum();
+        let rows_h: f32 = rows.iter().zip(&lane).map(|(r, wn)| paint::wrapped(ui, r, theme::sans(12.5), t.bg, row_w).size().y.max(20.0) + 8.0 + closed_pick_h(wn)).sum();
         // Each waiting change: its line, then Approve and Reject.
         let gate_lines: Vec<String> = snap.gates.iter().map(|g| g.line(me)).collect();
         let gates_h: f32 = gate_lines.iter().map(|l| paint::wrapped(ui, l, theme::sans(12.5), t.bg, open_w - 32.0).size().y + 6.0 + 26.0 + 10.0).sum();
-        let open_h = 12.0 + rows_h + gates_h + 8.0 + 26.0 + 12.0;
+        let base_h = 12.0 + rows_h + gates_h + 8.0 + 26.0 + 12.0;
+        let room_for = ((ui.ctx().content_rect().bottom() - top.center().y - 24.0 - base_h - 4.0) / OPTION_H).floor().max(3.0) as usize;
+        // (models on this page, page count) for the open list.
+        let paging = open_pick.as_deref().and_then(&pickable).map(|(_, list)| {
+            if list.len() <= room_for {
+                (list.len(), 1)
+            } else {
+                let per = room_for.saturating_sub(1).max(2);
+                (per, list.len().div_ceil(per))
+            }
+        });
+        if let Some((_, pages)) = paging
+            && self.pick_page >= pages
+        {
+            self.pick_page = 0;
+        }
+        let list_h = paging.map_or(0.0, |(n, pages)| (n + usize::from(pages > 1)) as f32 * OPTION_H + 4.0);
+        let pick_h = |wn: &str| closed_pick_h(wn) + if open_pick.as_deref() == Some(wn) { list_h } else { 0.0 };
+        let open_h = base_h + list_h;
         let open_x = if narrow { (top.left() + 16.0).min(top.right() - open_w - 8.0) } else { cx - open_w / 2.0 };
         let open_rect = Rect::from_min_size(pos2(open_x, top.center().y - 16.0 - 2.0), vec2(open_w, open_h));
 
@@ -720,6 +744,7 @@ impl TrioApp {
                 paint::focus_ring(&p, &hit.resp, t, 10.0);
                 if hit.clicked() {
                     self.pick_open = if self.pick_open.as_deref() == Some(wn.as_str()) { None } else { Some(wn.to_string()) };
+                    self.pick_page = 0;
                 }
                 // Painted from the state the card was measured with, so rows never overlap.
                 let mut ey = r.bottom() + 4.0;
@@ -729,8 +754,10 @@ impl TrioApp {
                     let mut oy = r.bottom() + 4.0;
                     // The current model by exact id first; a pinned name by its alias target,
                     // never the moving `default` (the server matches the same way).
-                    let chosen = list.iter().position(|m| m.id == current).or_else(|| list.iter().position(|m| m.id != "default" && m.resolves_to.as_deref() == Some(current.as_str())));
-                    for (k, m) in list.iter().enumerate().take(MAX_OPTIONS) {
+                    let chosen = crate::model::find_model(&list, &current);
+                    let (per, pages) = paging.unwrap_or((list.len(), 1));
+                    let page = self.pick_page.min(pages - 1);
+                    for (k, m) in list.iter().enumerate().skip(page * per).take(per) {
                         let on = chosen == Some(k);
                         let text = if m.label.is_empty() { m.id.clone() } else { m.label.clone() };
                         let or = Rect::from_min_size(pos2(inner.left() + 88.0, oy), vec2((inner.width() - 88.0).min(220.0), OPTION_H - 2.0));
@@ -745,18 +772,38 @@ impl TrioApp {
                             self.pick_open = None;
                             if !on {
                                 let (c, token, handle, model, err) = (self.client.clone(), snap.token.clone(), wn.to_string(), m.id.clone(), self.model_error.clone());
-                                *err.lock().expect("model error") = None;
+                                err.lock().expect("model error").remove(&handle);
                                 let who = handle.clone();
+                                // Each agent keeps its own outcome: one agent's success never hides another's refusal.
                                 crate::net::background(move || c.set_model(&token, &who, &model), move |r| {
-                                    *err.lock().expect("model error") = r.err().map(|e| (handle, e));
+                                    let mut errs = err.lock().expect("model error");
+                                    match r {
+                                        Ok(_) => errs.remove(&handle),
+                                        Err(e) => errs.insert(handle, e),
+                                    };
                                 });
                             }
                         }
                         oy += OPTION_H;
                     }
+                    if pages > 1 {
+                        let text = format!("More models ({} of {pages}) ▸", page + 1);
+                        let mr = Rect::from_min_size(pos2(inner.left() + 88.0, oy), vec2((inner.width() - 88.0).min(220.0), OPTION_H - 2.0));
+                        let mh = Hit::new(&iu, mr, Id::unique(("island-model-more", wn)), "More models");
+                        if mh.hot() {
+                            p.rect_filled(mr, 6.0, ink_on(0.12));
+                        }
+                        let mg = paint::line(&iu, &text, theme::sans(12.5), ink_on(0.65), mr.width() - 16.0);
+                        p.galley(pos2(mr.left() + 8.0, mr.center().y - mg.size().y / 2.0), mg, t.bg);
+                        paint::focus_ring(&p, &mh.resp, t, 6.0);
+                        if mh.clicked() {
+                            self.pick_page = (page + 1) % pages;
+                        }
+                        oy += OPTION_H;
+                    }
                     ey = oy + 4.0;
                 }
-                if let Some((_, e)) = model_error.as_ref().filter(|(a, _)| a == wn) {
+                if let Some(e) = model_error.get(wn.as_str()) {
                     let eg = paint::line(&iu, e, theme::sans(12.0), t.accent, inner.width() - 88.0);
                     p.galley(pos2(inner.left() + 88.0, ey), eg, t.accent);
                 }

@@ -197,10 +197,36 @@ pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, d
     // Tools: @mentions and the length counter.
     let mut x = inner.left();
     let tools_y = start_y;
+    // Every agent keeps its chip. One that is on or attached, or that already posts here (a room
+    // whose agents join through their own sessions binds none), is live; the rest are drawn dim
+    // and named "(off)", since nothing in this room would run them.
+    let (on, live_roles) = crate::model::mentionable();
+    let mut live: Vec<String> = on;
+    for m in &snap.messages {
+        if m.from != me && m.from != "trio" && !live.contains(&m.from) {
+            live.push(m.from.clone());
+        }
+    }
     let mut chips: Vec<String> = Vec::new();
-    for w in crate::model::agent_names().into_iter().chain(crate::model::role_names()).chain(["all".to_string()]) {
+    for w in crate::model::agent_names().into_iter().chain(live.iter().cloned()).chain(live_roles.iter().cloned()).chain(["all".to_string()]) {
         if !chips.contains(&w) {
             chips.push(w);
+        }
+    }
+    let is_live = |w: &str| live.iter().any(|l| l == w) || live_roles.iter().any(|r| r == w) || (w == "all" && !live.is_empty());
+    if live.is_empty() {
+        // Nobody would answer yet: the first chip adds an agent (the guide's agents step, for this room).
+        let label = "+ Add an agent";
+        let g = paint::line(&cu, label, theme::sans(12.5), t.ink, 160.0);
+        let r = Rect::from_min_size(pos2(x, tools_y), g.size() + vec2(14.0, 2.0));
+        x = r.right() + 4.0;
+        let hit = Hit::new(&cu, r, Id::unique("mention-add-agent"), "Add an agent");
+        let p = cu.painter();
+        p.rect_stroke(r, 5.0, Stroke::new(1.0, if hit.hot() { t.ink2 } else { t.line2 }), StrokeKind::Inside);
+        p.galley(pos2(r.left() + 7.0, r.top() + 1.0), g, t.ink);
+        paint::focus_ring(p, &hit.resp, t, 5.0);
+        if hit.clicked() {
+            let _ = crate::home::spawn_window(&["--agents".to_string(), crate::roomid::display(app.client().room_dir())]);
         }
     }
     for w in chips.iter().map(String::as_str) {
@@ -208,10 +234,16 @@ pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, d
         let g = paint::line(&cu, &label, theme::mono(12.0), t.ink2, 100.0);
         let r = Rect::from_min_size(pos2(x, tools_y), g.size() + vec2(14.0, 2.0));
         x = r.right() + 4.0;
-        let hit = Hit::new(&cu, r, Id::unique(("mention", w)), &format!("Mention {}", name_of(w, me)));
+        let on = is_live(w);
+        let name = if on { format!("Mention {}", name_of(w, me)) } else { format!("Mention {} (off)", name_of(w, me)) };
+        let hit = Hit::new(&cu, r, Id::unique(("mention", w)), &name);
+        if !on {
+            hit.resp.clone().on_hover_text("Off in this room: add it, or let its own session join");
+        }
         let p = cu.painter();
         p.rect_stroke(r, 5.0, Stroke::new(1.0, if hit.hot() { t.line2 } else { t.line }), StrokeKind::Inside);
-        p.galley(pos2(r.left() + 7.0, r.top() + 1.0), paint::line(&cu, &label, theme::mono(12.0), if hit.hot() { t.ink } else { t.ink2 }, 100.0), t.ink2);
+        let ink = if !on { t.ink3 } else if hit.hot() { t.ink } else { t.ink2 };
+        p.galley(pos2(r.left() + 7.0, r.top() + 1.0), paint::line(&cu, &label, theme::mono(12.0), ink, 100.0), t.ink2);
         paint::focus_ring(p, &hit.resp, t, 5.0);
         if hit.clicked() {
             let d = &mut app.chat.draft;

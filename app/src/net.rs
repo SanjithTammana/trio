@@ -75,6 +75,11 @@ impl fmt::Display for RequestError {
 }
 
 impl Client {
+    /// The room folder this client serves.
+    pub fn room_dir(&self) -> &Path {
+        &self.room
+    }
+
     fn new(room: &Path, port: u16) -> Self {
         Self {
             room: room.to_path_buf(),
@@ -717,9 +722,22 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
-/// Fetch on a worker thread and hand the result back through `done`.
+/// The window, so a finished job can wake it (set once at startup).
+static UI: std::sync::OnceLock<eframe::egui::Context> = std::sync::OnceLock::new();
+
+pub fn set_ui(ctx: &eframe::egui::Context) {
+    let _ = UI.set(ctx.clone());
+}
+
+/// Fetch on a worker thread and hand the result back through `done`, then wake the window:
+/// it draws only on input, so a result that lands while the user is idle would otherwise wait.
 pub fn background<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + Send + 'static) {
-    std::thread::spawn(move || done(job()));
+    std::thread::spawn(move || {
+        done(job());
+        if let Some(ctx) = UI.get() {
+            ctx.request_repaint();
+        }
+    });
 }
 
 fn read_port(room: &Path) -> Option<u16> {

@@ -7,6 +7,9 @@
 ; puts Trio in the Start menu. Uninstall removes the programs, the shortcuts and the PATH entry;
 ; your rooms (each project's .trio folder) and settings in %USERPROFILE%\.trio stay.
 
+#ifndef Arch
+  #define Arch "x64compatible"
+#endif
 #ifndef AppVersion
   #define AppVersion "0.0.0-dev"
 #endif
@@ -30,8 +33,9 @@ DefaultDirName={%USERPROFILE}\.trio\bin
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+; x64compatible by default; the ARM64 build passes /DArch=arm64.
+ArchitecturesAllowed={#Arch}
+ArchitecturesInstallIn64BitMode={#Arch}
 OutputBaseFilename={#OutputName}
 SetupIconFile=trio.ico
 UninstallDisplayIcon={app}\trio.ico
