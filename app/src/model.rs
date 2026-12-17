@@ -13,6 +13,12 @@ pub struct Snapshot {
     pub room_id: String,
     pub rev: u64,
     pub paused: bool,
+    /// The room takes attached files (room.toml [attachments] enabled).
+    #[serde(default)]
+    pub attachments: bool,
+    /// The room's size limit for one attachment, in MB.
+    #[serde(default = "default_attach_max")]
+    pub attach_max_mb: u64,
     pub hop: u32,
     pub budget: u32,
     pub me: String,
@@ -609,6 +615,10 @@ pub fn split_for_send(text: &str) -> (String, Option<String>) {
     (head, Some(t.to_string()))
 }
 
+fn default_attach_max() -> u64 {
+    25
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,3 +664,4 @@ mod tests {
         assert_eq!(iso(ms("2026-11-23T22:12")), "2026-11-23T22:12");
     }
 }
+

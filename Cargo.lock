@@ -3311,9 +3311,11 @@ version = "0.2.0"
 dependencies = [
  "chrono",
  "eframe",
+ "png",
  "rfd",
  "serde",
  "serde_json",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

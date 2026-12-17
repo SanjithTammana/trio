@@ -21,6 +21,28 @@ use std::time::{Duration, Instant};
 /// How long the change stream blocks between checks while nothing is pending.
 const IDLE_WAIT: Duration = Duration::from_secs(1);
 const REQUEST_DEADLINE: Duration = Duration::from_secs(15);
+/// An upload can be large and its converter may run up to a minute.
+const ATTACH_DEADLINE: Duration = Duration::from_secs(90);
+
+/// Where an attachment's bytes come from: a file on disk (streamed) or a few in memory (a
+/// pasted screenshot).
+pub enum Upload {
+    File(std::path::PathBuf),
+    Bytes(Vec<u8>),
+}
+
+/// Percent-encode a query value: unreserved characters stay, every other byte is escaped.
+fn query_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
 const MAX_BODY: usize = 32 << 20;
 const MAX_HEAD: usize = 16 << 10;
 const MAX_LINE: usize = 64 << 10;
@@ -149,10 +171,80 @@ impl Client {
         Ok(v["detail"].as_str().unwrap_or_default().to_string())
     }
 
+    #[cfg(test)]
     pub fn say(&self, token: &str, text: &str) -> Result<(), String> {
-        let (text, detail) = split_for_send(text);
-        let body = serde_json::json!({ "token": token, "text": text, "detail": detail });
+        self.say_with(token, text, &[])
+    }
+
+    /// Say `text` with attachment lines: they ride in the detail, so the line stays short and
+    /// every agent woken by it gets the files' paths.
+    pub fn say_with(&self, token: &str, text: &str, files: &[String]) -> Result<(), String> {
+        let text = if text.trim().is_empty() && !files.is_empty() {
+            format!("Attached {} file{}", files.len(), if files.len() == 1 { "" } else { "s" })
+        } else {
+            text.to_string()
+        };
+        let (head, detail) = split_for_send(&text);
+        // The file lines join the detail; a short message is not copied into it, so a `claim` or
+        // `verdict` line is recorded once, not twice.
+        let detail = match (files.is_empty(), detail) {
+            (true, d) => d,
+            (false, Some(d)) => Some(format!("{d}\n\n{}", files.join("\n"))),
+            (false, None) => Some(files.join("\n")),
+        };
+        let body = serde_json::json!({ "token": token, "text": head, "detail": detail });
         self.post("/api/say", token, body)
+    }
+
+    /// Send one file to the room; the reply is the line its message carries.
+    ///
+    /// The bytes stream from disk in small pieces (raw, not base64), one file at a time, and a
+    /// file over the room's limit is refused before any of it is read: memory stays flat whatever
+    /// is dropped on the window.
+    pub fn attach(&self, token: &str, name: &str, src: Upload, max_mb: u64) -> Result<String, String> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let (len, mut reader): (u64, Box<dyn Read>) = match src {
+            Upload::File(p) => {
+                let f = std::fs::File::open(&p).map_err(|e| e.to_string())?;
+                let len = f.metadata().map_err(|e| e.to_string())?.len();
+                (len, Box::new(f))
+            }
+            Upload::Bytes(b) => (b.len() as u64, Box::new(std::io::Cursor::new(b))),
+        };
+        if len == 0 {
+            return Err("the file is empty".into());
+        }
+        if len > max_mb.saturating_mul(1024 * 1024) {
+            return Err(format!("over this room's {max_mb} MB limit"));
+        }
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        // One lock, read and released in one statement: taking it twice here deadlocked the
+        // uploading thread and froze the window.
+        let target = {
+            let shared = self.shared();
+            shared.snap.as_ref().filter(|s| s.token == token).map(|_| shared.target)
+        }
+        .ok_or("waiting for a verified room snapshot")?;
+        let (mut conn, proof) = self.verified_for_action(target)?;
+        if proof.token != token {
+            self.publish(target, proof);
+            return Err("the room's server restarted; attach again".into());
+        }
+        // Loopback writes are fast; the allowance grows with the file so a big one is not cut off.
+        conn.first_deadline = Some(Instant::now() + ATTACH_DEADLINE + Duration::from_secs(len / (8 << 20)));
+        let path = format!("/api/attach?name={}", query_escape(name));
+        let (code, reply) = conn.upload(&path, token, len, &mut reader)?;
+        if !(200..300).contains(&code) {
+            let msg = String::from_utf8_lossy(&reply).trim().to_string();
+            return Err(if msg.is_empty() { format!("error {code}") } else { msg });
+        }
+        let v: serde_json::Value = serde_json::from_slice(&reply).map_err(|e| e.to_string())?;
+        v.get("line").and_then(|l| l.as_str()).map(str::to_string).ok_or_else(|| "the room sent no line for the file".into())
+    }
+
+    /// Attachments on or off for this room.
+    pub fn set_attachments(&self, token: &str, enabled: bool) -> Result<(), String> {
+        self.post("/api/attachments", token, serde_json::json!({ "token": token, "enabled": enabled }))
     }
 
     /// Dismiss the catch-up: the room's seen mark moves to now.
@@ -209,6 +301,10 @@ impl Client {
     }
 
     fn post(&self, path: &str, token: &str, body: serde_json::Value) -> Result<(), String> {
+        self.post_within(path, token, body, REQUEST_DEADLINE).map(|_| ())
+    }
+
+    fn post_within(&self, path: &str, token: &str, body: serde_json::Value, limit: Duration) -> Result<Vec<u8>, String> {
         let write_target = || {
             let shared = self.shared();
             shared.snap.as_ref().filter(|s| s.token == token).map(|_| shared.target)
@@ -225,9 +321,10 @@ impl Client {
             self.publish(target, proof);
             return Err("the room's server restarted; send again".into());
         }
+        conn.first_deadline = Some(Instant::now() + limit);
         let (code, reply) = conn.request("POST", path, Some(body.to_string().as_bytes()))?;
         if (200..300).contains(&code) {
-            Ok(())
+            Ok(reply)
         } else {
             let msg = String::from_utf8_lossy(&reply).trim().to_string();
             Err(if msg.is_empty() { format!("error {code}") } else { msg })
@@ -415,6 +512,37 @@ impl Connection {
             Err(e) if retryable(&e) => Ok(false),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// POST `len` raw bytes from `body` to `path`, 64 KB at a time, then read the reply.
+    fn upload(&mut self, path: &str, token: &str, len: u64, body: &mut dyn Read) -> Result<(u16, Vec<u8>), String> {
+        if !self.reusable {
+            return Err("the server closed the HTTP connection to this room".into());
+        }
+        self.reusable = false;
+        let deadline = self.first_deadline.take().unwrap_or_else(|| Instant::now() + REQUEST_DEADLINE);
+        let host = self.host.clone();
+        let head = format!("POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nX-Trio-Token: {token}\r\nContent-Type: application/octet-stream\r\nContent-Length: {len}\r\n\r\n");
+        self.write(head.as_bytes(), deadline)?;
+        let mut buf = vec![0u8; 64 << 10];
+        let mut sent = 0u64;
+        while sent < len {
+            let n = body.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("the file got shorter while it was sent".into());
+            }
+            let n = n.min((len - sent) as usize);
+            self.write(&buf[..n], deadline)?;
+            sent += n as u64;
+        }
+        let mut response = Response::default();
+        let mut out = Vec::new();
+        while !response.done() {
+            self.read(&mut response, &mut out, time_left(deadline)?)?;
+        }
+        let head = response.head.expect("complete response");
+        self.reusable = head.persistent;
+        Ok((head.code, out))
     }
 
     fn request(&mut self, method: &str, path: &str, body: Option<&[u8]>) -> Result<(u16, Vec<u8>), String> {
@@ -729,6 +857,13 @@ pub fn set_ui(ctx: &eframe::egui::Context) {
     let _ = UI.set(ctx.clone());
 }
 
+/// Ask the window to draw again (from any thread): something it shows changed.
+pub fn wake_ui() {
+    if let Some(ctx) = UI.get() {
+        ctx.request_repaint();
+    }
+}
+
 /// Fetch on a worker thread and hand the result back through `done`, then wake the window:
 /// it draws only on input, so a result that lands while the user is idle would otherwise wait.
 pub fn background<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + Send + 'static) {
@@ -999,6 +1134,37 @@ mod tests {
         client.publish(client.target(), snap);
         client.say("token", "draft").unwrap();
         client.pause("token", true).unwrap();
+        server.join().unwrap();
+    }
+
+    /// An attachment streams raw bytes with the token in a header, and the call returns (an
+    /// earlier version deadlocked on the client's own lock and froze the window).
+    #[test]
+    fn an_attachment_streams_raw_and_returns() {
+        let room = std::env::temp_dir();
+        let id = crate::roomid::room_id(&room);
+        let body = snapshot_json(&id, "token");
+        let snap = serde_json::from_str(&body).unwrap();
+        let (port, server) = serve(listen(), move |listener| {
+            let mut socket = accept(&listener);
+            state_reply(&mut socket, &body);
+            let (headers, bytes) = read_request(&mut socket, "POST /api/attach?name=lot%204.png");
+            assert!(headers.contains("X-Trio-Token: token") && headers.contains("application/octet-stream"), "{headers}");
+            assert_eq!(bytes, b"raw png bytes");
+            let reply = r#"{"line":"Attached image (13 B): C:\\r\\lot.png"}"#;
+            write!(socket.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
+            expect_eof(&mut socket);
+        });
+        let client = Client::new(&room, port);
+        client.publish(client.target(), snap);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c = client.clone();
+        thread::spawn(move || tx.send(c.attach("token", "lot 4.png", Upload::Bytes(b"raw png bytes".to_vec()), 25)).unwrap());
+        let line = rx.recv_timeout(Duration::from_secs(10)).expect("attach hung").unwrap();
+        assert!(line.starts_with("Attached image"), "{line}");
+        assert!(client.shared().snap.is_some(), "the client's lock is free again");
+        assert!(client.attach("token", "big.bin", Upload::Bytes(vec![1; 2 << 20]), 1).unwrap_err().contains("limit"));
+        drop(client);
         server.join().unwrap();
     }
 

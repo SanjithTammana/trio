@@ -302,7 +302,7 @@ impl eframe::App for TrioApp {
                 self.toggle_projects();
             }
             if self.projects.is_some() {
-                self.projects_menu(ui, title, &t, &snap.token);
+                self.projects_menu(ui, title, &t, &snap.token, snap.attachments);
             }
         }
         if let Some(v) = tab_open {
@@ -319,6 +319,8 @@ impl eframe::App for TrioApp {
             main
         };
         self.anchors.clear();
+        // Replies are read aloud in either view.
+        chat::read_new(self, &snap);
         let mut open: Option<Open> = None;
         if content.is_positive() {
             let mut child = ui.new_child(UiBuilder::new().max_rect(content).id_salt("content"));
@@ -415,7 +417,7 @@ impl TrioApp {
 
     /// Every room you have under the title: what waits on you, what is in flight, what is new.
     /// Picking another opens it in its own window (the server starts it if it is not running).
-    fn projects_menu(&mut self, ui: &mut egui::Ui, title: Rect, t: &Tokens, token: &str) {
+    fn projects_menu(&mut self, ui: &mut egui::Ui, title: Rect, t: &Tokens, token: &str, attachments: bool) {
         let Some(slot) = self.projects.clone() else { return };
         let state = slot.lock().expect("rooms").clone();
         let mut close = false;
@@ -465,6 +467,16 @@ impl TrioApp {
                             }
                         }
                         ui.label(egui::RichText::new("Link more repos: trio link <room> <repo>").color(t.ink3).size(11.0));
+                        // Whether this room takes attached files (written to its room.toml).
+                        let label = if attachments { "Attachments: on (turn off)" } else { "Attachments: off (turn on)" };
+                        if ui.add(egui::Button::new(egui::RichText::new(label).size(12.0).color(t.ink2)).frame(false)).clicked() {
+                            let (c, token, err) = (self.client.clone(), token.to_string(), slot.clone());
+                            crate::net::background(move || c.set_attachments(&token, !attachments), move |r| {
+                                if let Err(e) = r {
+                                    *err.lock().expect("rooms") = Some(Err(e));
+                                }
+                            });
+                        }
                         // Another folder, or the setup guide again, in a window of its own.
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = vec2(10.0, 0.0);

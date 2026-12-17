@@ -432,7 +432,7 @@ fn on_stop(store: &Store, h: &HookIn) -> Result<(), String> {
         return Ok(());
     }
     let Some((summary, detail)) = split_reply(reply) else { return Ok(()) };
-    let room = crate::room::Room::open(&b.room).map_err(|e| e.to_string())?;
+    let room = crate::room::Room::open_to_post(&b.room).map_err(|e| e.to_string())?;
     room.say(&crate::room::attached_handle(&b.room, h.surface.agent()), &summary, detail)?;
     b.last_post = digest;
     b.last_turn = h.turn_id.clone();

@@ -104,6 +104,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/agent", post(agent_model))
         .route("/api/gate", post(gate))
         .route("/api/control", post(control))
+        // An attachment streams in as raw bytes; the handler enforces the room's limit itself.
+        .route("/api/attach", post(attach).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/api/attachments", post(attachments))
         .route("/api/poke", post(poke))
         .route("/api/is", post(is_room))
         .route("/api/seen", post(seen))
@@ -158,6 +161,8 @@ fn snapshot(room: &Room, token: &str, room_id: &str) -> serde_json::Value {
         "constraints": room.constraints.values().collect::<Vec<_>>(),
         "hop": room.hop(),
         "budget": room.cfg.hop_budget,
+        "attachments": room.cfg.attachments.enabled,
+        "attach_max_mb": room.cfg.attachments.max_mb.min(crate::attach::MAX_MB_CAP),
         "me": room.me(),
         "token": token,
         "agents": room.agent_states(),
@@ -260,6 +265,114 @@ async fn pause(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<Pa
     }
     change(&app, |room| room.set_paused(r.paused));
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(Deserialize)]
+struct AttachQuery {
+    name: String,
+}
+
+/// At most two files are received at once; each streams to disk in small pieces, so memory stays
+/// flat however large or many the files are.
+static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// Save one attached file into the room; the reply is the line its message carries.
+///
+/// The body is the file's raw bytes (no base64), the token rides in `X-Trio-Token`, and the name
+/// in the query. Nothing of the body is read before the token, origin, setting and declared size
+/// are checked; then it streams to disk and stops at the room's limit.
+async fn attach(State(app): State<Arc<App>>, headers: HeaderMap, axum::extract::Query(q): axum::extract::Query<AttachQuery>, body: axum::body::Body) -> Response {
+    let token = headers.get("x-trio-token").and_then(|v| v.to_str().ok()).unwrap_or_default();
+    if !allowed(&app, &headers, token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let (root, cfg) = {
+        let room = app.room.lock().expect("room lock");
+        (room.root.clone(), room.cfg.attachments.clone())
+    };
+    let max = cfg.max_bytes();
+    let too_big = || (StatusCode::PAYLOAD_TOO_LARGE, format!("{}: over this room's {} MB limit", q.name, cfg.max_mb.min(crate::attach::MAX_MB_CAP))).into_response();
+    let declared = headers.get(axum::http::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > max) {
+        return too_big();
+    }
+    let Ok(_slot) = UPLOADS.acquire().await else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+    let incoming = {
+        let (root, cfg, name) = (root.clone(), cfg.clone(), q.name.clone());
+        match tokio::task::spawn_blocking(move || crate::attach::begin(&root, &cfg, &name)).await {
+            Ok(Ok(i)) => i,
+            Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e).into_response(),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    };
+    let path = incoming.path.clone();
+    let Ok(dup) = incoming.file.try_clone() else {
+        incoming.abandon();
+        return (StatusCode::INTERNAL_SERVER_ERROR, "could not write the file").into_response();
+    };
+    let mut out = tokio::fs::File::from_std(dup);
+    let mut stream = body.into_data_stream();
+    let mut got: u64 = 0;
+    use tokio::io::AsyncWriteExt;
+    let failed: Option<Response> = loop {
+        match stream.next().await {
+            None => break out.flush().await.err().map(|_| (StatusCode::INTERNAL_SERVER_ERROR, "could not write the file").into_response()),
+            Some(Err(_)) => break Some((StatusCode::BAD_REQUEST, "the file did not arrive whole").into_response()),
+            Some(Ok(chunk)) => {
+                got += chunk.len() as u64;
+                if got > max {
+                    break Some(too_big());
+                }
+                if out.write_all(&chunk).await.is_err() {
+                    break Some((StatusCode::INTERNAL_SERVER_ERROR, "could not write the file").into_response());
+                }
+            }
+        }
+    };
+    drop(out);
+    if let Some(resp) = failed {
+        incoming.abandon();
+        return resp;
+    }
+    if declared.is_some_and(|n| n != got) {
+        incoming.abandon();
+        return (StatusCode::BAD_REQUEST, "the file did not arrive whole").into_response();
+    }
+    match incoming.finish(&cfg, got).await {
+        Ok(s) => Json(serde_json::json!({ "line": s.line(), "path": crate::roomid::display(&s.path), "kind": s.kind })).into_response(),
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            (StatusCode::BAD_REQUEST, e).into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct AttachmentsReq {
+    token: String,
+    enabled: bool,
+}
+
+/// One change to the setting at a time, start to finish.
+static TOGGLE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Turn attachments on or off for this room (written to room.toml).
+async fn attachments(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<AttachmentsReq>) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let _one = TOGGLE.lock().await;
+    // The file is written off the async threads and without the room lock held.
+    let root = app.room.lock().expect("room lock").root.clone();
+    let enabled = r.enabled;
+    match tokio::task::spawn_blocking(move || crate::attach::set_enabled(&root, enabled)).await {
+        Ok(Ok(())) => {
+            change(&app, |room| room.attachments_set(enabled));
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 #[derive(Deserialize)]

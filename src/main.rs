@@ -14,6 +14,7 @@
 #![allow(dead_code)] // interface methods kept for implementors and future views
 
 mod acp;
+mod attach;
 mod agent;
 mod argv;
 mod doctor;
@@ -152,8 +153,12 @@ fn cmd_say(args: &[String]) -> Result<(), String> {
     let dir = flag(args, "--room").ok_or("--room <dir> is required")?;
     let who = flag(args, "--as").ok_or("--as <claude|codex|your name> is required")?;
     let text = positional(args).into_iter().next().ok_or("missing summary text")?;
-    let room = room::Room::open(&PathBuf::from(dir)).map_err(|e| e.to_string())?;
-    room.say(&who.to_ascii_lowercase(), &text, flag(args, "--detail"))
+    let room = room::Room::open_to_post(&PathBuf::from(dir)).map_err(|e| e.to_string())?;
+    room.say(&who.to_ascii_lowercase(), &text, flag(args, "--detail"))?;
+    // Tell a running server, as the reply hook does: the line shows now instead of at its next
+    // poll, and a mention is routed even while no window is open. No server is not an error.
+    hook::poke(&room.root);
+    Ok(())
 }
 
 /// `trio quickstart [dir] [--agents a,b] [--no-open]`: a room for the folder (the current one by
@@ -700,7 +705,12 @@ fn cmd_open(args: &[String]) -> Result<(), String> {
         tokio::spawn(async move {
             loop {
                 if ticker.active() {
-                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    // The poll catches writers that never poke; a poke (a post, a hook, a page
+                    // action) ends the wait at once, so a new line shows without the poll's lag.
+                    tokio::select! {
+                        () = tokio::time::sleep(Duration::from_millis(700)) => {}
+                        () = ticker.wake.notified() => {}
+                    }
                 } else {
                     ticker.wake.notified().await;
                 }

@@ -19,8 +19,25 @@ fn gut(me: &str) -> f32 {
 const GAP: f32 = 12.0;
 const HEAD: f32 = 32.0;
 
+/// One attached file on its way into the next message.
+#[derive(Clone)]
+pub enum Att {
+    Sending,
+    Ready(String),
+    Failed(String),
+}
+
 #[derive(Default)]
 pub struct ChatState {
+    /// Files for the next message, as (name, state); filled from worker threads.
+    /// Each is (id, name, state): the id, never the position, finds it again from a worker.
+    pub attached: Arc<Mutex<Vec<(u64, String, Att)>>>,
+    /// The attachments the send in flight carries: only these leave the list when it lands.
+    sent_files: Vec<u64>,
+    /// Read agents' replies aloud, and the last message already read (or skipped).
+    pub read_aloud: bool,
+    pub spoken_upto: Option<String>,
+    pub speaker: Option<crate::speech::Speaker>,
     pub draft: String,
     pub focus: bool,
     busy: bool,
@@ -66,6 +83,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, d
         match r {
             Ok(()) => {
                 app.chat.draft.clear();
+                let sent = std::mem::take(&mut app.chat.sent_files);
+                app.chat.attached.lock().expect("attached").retain(|(id, _, _)| !sent.contains(id));
                 app.chat.error = None;
                 app.chat.to_bottom = true;
             }
@@ -298,13 +317,27 @@ pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, d
     p.set(box_bg, egui::epaint::RectShape::filled(box_rect, 10.0, t.surface));
     p.set(box_line, egui::epaint::RectShape::stroke(box_rect, 10.0, Stroke::new(1.0, if resp.has_focus() { t.ink3 } else { t.line2 }), StrokeKind::Inside));
     let send_rect = Rect::from_min_size(pos2(box_rect.right() - 7.0 - send_w, box_rect.bottom() - 7.0 - 26.0), vec2(send_w, 26.0));
-    let can = !app.chat.draft.trim().is_empty() && !app.chat.busy;
-    let send_hit = Hit::new(&cu, send_rect, Id::unique("send"), "Send");
+    // A room whose attachments were turned off sends none: files staged before the change go.
+    if !snap.attachments {
+        app.chat.attached.lock().expect("attached").retain(|(_, _, a)| matches!(a, Att::Sending));
+    }
+    let mut bottom = box_rect.bottom();
+    // Under the box: attach, read aloud, and the files waiting to go with the next message.
+    let shown: Vec<(u64, String, Att)> = app.chat.attached.lock().expect("attached").clone();
+    bottom = actions_row(ui, &cu, app, snap, t, inner, bottom, &shown, resp.has_focus());
+    // Read again after the row: a drop, paste or removal this frame changes what Send takes.
+    let files: Vec<(u64, String, Att)> = app.chat.attached.lock().expect("attached").clone();
+    let ready: Vec<String> = files.iter().filter_map(|(_, _, a)| if let Att::Ready(l) = a { Some(l.clone()) } else { None }).collect();
+    let ready_ids: Vec<u64> = files.iter().filter(|(_, _, a)| matches!(a, Att::Ready(_))).map(|(id, _, _)| *id).collect();
+    let sending = files.iter().any(|(_, _, a)| matches!(a, Att::Sending));
+    // A file that failed must be removed (or attached again) first: never send without it unsaid.
+    let failed = files.iter().any(|(_, _, a)| matches!(a, Att::Failed(_)));
+    let can = (!app.chat.draft.trim().is_empty() || !ready.is_empty()) && !app.chat.busy && !sending && !failed;
+    let send_hit = Hit::new(&cu, send_rect, Id::unique("send"), if failed { "Send (remove the files that failed first)" } else { "Send" });
     let alpha = if can { 1.0 } else { 0.3 };
     p.rect_filled(send_rect, 7.0, theme::fade(t.ink, alpha));
     p.galley(pos2(send_rect.left() + 12.0, send_rect.center().y - send_g.size().y / 2.0), paint::line(&cu, "Send", theme::sans(13.0), theme::fade(t.bg, alpha.max(0.6)), 100.0), t.bg);
     paint::focus_ring(p, &send_hit.resp, t, 7.0);
-    let mut bottom = box_rect.bottom();
     if let Some(e) = &app.chat.error {
         let eg = paint::wrapped(&cu, e, theme::sans(12.5), t.accent, inner.width());
         p.galley(pos2(inner.left(), bottom + 6.0), eg.clone(), t.accent);
@@ -324,7 +357,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, d
         let text = app.chat.draft.trim().to_string();
         let slot = app.chat.sent.clone();
         let ctx = ui.ctx().clone();
-        crate::net::background(move || c.say(&token, &text), move |r| {
+        app.chat.sent_files = ready_ids;
+        crate::net::background(move || c.say_with(&token, &text, &ready), move |r| {
             *slot.lock().expect("sent") = Some(r);
             ctx.request_repaint();
         });
@@ -335,4 +369,201 @@ pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, d
         ui.ctx().request_repaint();
     }
     open
+}
+
+
+/// Attach, read aloud, and the attached files. Returns the new bottom of the composer.
+#[allow(clippy::too_many_arguments)]
+fn actions_row(ui: &egui::Ui, cu: &egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, inner: Rect, top: f32, files: &[(u64, String, Att)], typing: bool) -> f32 {
+    let y = top + 6.0;
+    let mut x = inner.left();
+    let action = |cu: &egui::Ui, x: &mut f32, label: &str, name: &str, on: bool| -> bool {
+        let g = paint::line(cu, label, theme::sans(12.5), if on { t.ink } else { t.ink2 }, 200.0);
+        let r = Rect::from_min_size(pos2(*x, y), g.size() + vec2(14.0, 4.0));
+        *x = r.right() + 6.0;
+        let hit = Hit::new(cu, r, Id::unique(("composer-action", name)), name);
+        let p = cu.painter();
+        if on {
+            p.rect_filled(r, 6.0, t.surface);
+        }
+        p.rect_stroke(r, 6.0, Stroke::new(1.0, if hit.hot() { t.line2 } else { t.line }), StrokeKind::Inside);
+        p.galley(pos2(r.left() + 7.0, r.top() + 2.0), g, t.ink2);
+        paint::focus_ring(p, &hit.resp, t, 6.0);
+        hit.clicked()
+    };
+    if HAS_PICKER && snap.attachments && action(cu, &mut x, "Attach files\u{2026}", "Attach files", false) {
+        pick_files(app, snap);
+    }
+    let speak_label = if app.chat.read_aloud { "Reading replies aloud" } else { "Read replies aloud" };
+    if action(cu, &mut x, speak_label, speak_label, app.chat.read_aloud) {
+        app.chat.read_aloud = !app.chat.read_aloud;
+        // From now on: never read the history out.
+        app.chat.spoken_upto = snap.messages.last().map(|m| m.id.clone());
+        if app.chat.read_aloud {
+            app.chat.speaker.get_or_insert_with(crate::speech::Speaker::new);
+        } else if let Some(s) = &app.chat.speaker {
+            s.stop();
+        }
+    }
+    // Files dropped on the window, or an image pasted while typing.
+    let dropped = ui.ctx().input(|i| i.raw.dropped_files.clone());
+    if !dropped.is_empty() {
+        if snap.attachments {
+            for f in dropped {
+                let path = f.path();
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+                // Streamed from disk on a worker: a large drop never stalls the window or fills memory.
+                let src = if path.as_os_str().is_empty() { f.bytes().map(crate::net::Upload::Bytes) } else { Ok(crate::net::Upload::File(path.to_path_buf())) };
+                match src {
+                    Ok(src) => upload(app, snap, name, src),
+                    Err(e) => app.chat.error = Some(format!("{name}: {e}")),
+                }
+            }
+        } else {
+            app.chat.error = Some("Attachments are off in this room: turn them on in the room menu".into());
+        }
+    }
+    // Text pastes as usual; an image on the clipboard (a screenshot) arrives as its own event and
+    // is attached as a PNG.
+    let pasted: Vec<std::sync::Arc<egui::ColorImage>> =
+        ui.ctx().input(|i| i.events.iter().filter_map(|e| if let egui::Event::PasteImage(img) = e { Some(img.clone()) } else { None }).collect());
+    if typing && snap.attachments {
+        for img in pasted {
+            match png_of(&img) {
+                Some(png) => upload(app, snap, format!("pasted-{}.png", chrono::Local::now().format("%H%M%S")), crate::net::Upload::Bytes(png)),
+                None => app.chat.error = Some("the pasted image could not be read".into()),
+            }
+        }
+    }
+    let mut bottom = y + 22.0;
+    // The files waiting to go, each with a way to take it back.
+    if !files.is_empty() {
+        let mut fx = inner.left();
+        let mut fy = bottom + 6.0;
+        let mut remove: Option<u64> = None;
+        for (id, name, state) in files.iter() {
+            let (label, ink) = match state {
+                Att::Sending => (format!("{name}  sending\u{2026}"), t.ink3),
+                Att::Ready(_) => (format!("{name}  \u{d7}"), t.ink2),
+                Att::Failed(e) => (format!("{name}: {e}  \u{d7}"), t.accent),
+            };
+            let g = paint::line(cu, &label, theme::mono(11.5), ink, inner.width() - 20.0);
+            let mut r = Rect::from_min_size(pos2(fx, fy), g.size() + vec2(14.0, 4.0));
+            if r.right() > inner.right() && fx > inner.left() {
+                fx = inner.left();
+                fy += 24.0;
+                r = Rect::from_min_size(pos2(fx, fy), g.size() + vec2(14.0, 4.0));
+            }
+            fx = r.right() + 6.0;
+            let hit = Hit::new(cu, r, Id::unique(("attached", *id)), &format!("Remove {name}"));
+            let p = cu.painter();
+            p.rect_stroke(r, 6.0, Stroke::new(1.0, if hit.hot() { t.line2 } else { t.line }), StrokeKind::Inside);
+            p.galley(pos2(r.left() + 7.0, r.top() + 2.0), g, ink);
+            paint::focus_ring(p, &hit.resp, t, 6.0);
+            if hit.clicked() && !matches!(state, Att::Sending) {
+                remove = Some(*id);
+            }
+            bottom = r.bottom();
+        }
+        if let Some(id) = remove {
+            // The copy stays in .trio/files; it just will not be named in the message.
+            app.chat.attached.lock().expect("attached").retain(|(x, _, _)| *x != id);
+        }
+    }
+    bottom
+}
+
+/// Send a file to the room on a worker thread, tracking it in the attached list.
+fn upload(app: &TrioApp, snap: &Snapshot, name: String, src: crate::net::Upload) {
+    let list = app.chat.attached.clone();
+    let id = next_id();
+    list.lock().expect("attached").push((id, name.clone(), Att::Sending));
+    let (c, token, max) = (app.client().clone(), snap.token.clone(), snap.attach_max_mb);
+    crate::net::background(move || c.attach(&token, &name, src, max), move |r| settle(&list, id, r));
+}
+
+/// Where the system has a file picker (Windows and macOS through rfd).
+const HAS_PICKER: bool = cfg!(any(windows, target_os = "macos"));
+
+fn next_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Record an upload's outcome on its own entry, if it is still listed.
+fn settle(list: &Mutex<Vec<(u64, String, Att)>>, id: u64, r: Result<String, String>) {
+    if let Some(slot) = list.lock().expect("attached").iter_mut().find(|(x, _, _)| *x == id) {
+        slot.2 = match r {
+            Ok(line) => Att::Ready(line),
+            Err(e) => Att::Failed(e),
+        };
+    }
+    crate::net::wake_ui();
+}
+
+/// The system's file picker, off the UI thread; each file chosen is uploaded.
+fn pick_files(app: &TrioApp, snap: &Snapshot) {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let (list, c, token, max) = (app.chat.attached.clone(), app.client().clone(), snap.token.clone(), snap.attach_max_mb);
+        std::thread::spawn(move || {
+            let Some(paths) = rfd::FileDialog::new().set_title("Attach files").pick_files() else { return };
+            // Every chosen file is listed (as sending) before the first uploads, so Send waits for
+            // the whole selection.
+            let batch: Vec<(u64, String, std::path::PathBuf)> = paths
+                .into_iter()
+                .map(|p| (next_id(), p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into()), p))
+                .collect();
+            list.lock().expect("attached").extend(batch.iter().map(|(id, name, _)| (*id, name.clone(), Att::Sending)));
+            crate::net::wake_ui();
+            for (id, name, p) in batch {
+                let r = c.attach(&token, &name, crate::net::Upload::File(p), max);
+                settle(&list, id, r);
+            }
+        });
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, snap);
+    }
+}
+
+/// A pasted image as a PNG.
+fn png_of(img: &egui::ColorImage) -> Option<Vec<u8>> {
+    let [w, h] = img.size;
+    let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().ok()?;
+        wr.write_image_data(&rgba).ok()?;
+    }
+    Some(out)
+}
+
+/// Read new replies aloud (called each frame; cheap when nothing is new).
+pub fn read_new(app: &mut TrioApp, snap: &Snapshot) {
+    if !app.chat.read_aloud {
+        return;
+    }
+    let me = snap.me.as_str();
+    let start = match &app.chat.spoken_upto {
+        Some(id) => match snap.messages.iter().position(|m| &m.id == id) {
+            Some(i) => i + 1,
+            // The place was lost (history replaced or replayed): carry on from the newest, silently.
+            None => snap.messages.len(),
+        },
+        // Turned on in an empty room: everything that arrives is new.
+        None => 0,
+    };
+    let fresh: Vec<&Message> = snap.messages[start.min(snap.messages.len())..].iter().filter(|m| m.from != me && m.from != "trio" && m.kind != "status").collect();
+    if let Some(last) = snap.messages.last() {
+        app.chat.spoken_upto = Some(last.id.clone());
+    }
+    // Only the newest reply is spoken: each new one cuts the last.
+    if let (Some(m), Some(s)) = (fresh.last(), &app.chat.speaker) {
+        s.say(&crate::speech::spoken(&name_of(&m.from, me), &m.summary));
+    }
 }

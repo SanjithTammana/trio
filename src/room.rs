@@ -61,6 +61,9 @@ pub struct RoomCfg {
     /// writing is something a room opts into.
     #[serde(default)]
     pub max_mode: crate::write::Mode,
+    /// Files attached to messages (see attach.rs).
+    #[serde(default)]
+    pub attachments: crate::attach::AttachCfg,
     /// Where agents' worktrees are cut (relative to the room). Default: under Trio's home, outside
     /// every repository.
     #[serde(default)]
@@ -476,13 +479,20 @@ impl Room {
         Self::open_with(root, false)
     }
 
+    /// The room as one post sees it: its handles and item prefixes, but no git or GitHub
+    /// watchers. `trio say` (and every hook or script built on it) appends one line and exits, so
+    /// starting watchers that each run `git` only made every post slower.
+    pub fn open_to_post(root: &Path) -> io::Result<Self> {
+        Self::open_from(root, true, false, None)
+    }
+
     fn open_with(root: &Path, watch: bool) -> io::Result<Self> {
-        Self::open_from(root, watch, None)
+        Self::open_from(root, watch, watch, None)
     }
 
     /// Open the room; with `live`, from that config and agent order instead of room.toml (a
     /// replay: the files are read again, the settings the room runs on are not).
-    fn open_from(root: &Path, watch: bool, live: Option<(RoomCfg, Vec<String>)>) -> io::Result<Self> {
+    fn open_from(root: &Path, watch: bool, watchers: bool, live: Option<(RoomCfg, Vec<String>)>) -> io::Result<Self> {
         let root = root.canonicalize()?;
         let dir = root.join(".trio");
         let (cfg, order): (RoomCfg, Vec<String>) = match live {
@@ -529,7 +539,7 @@ impl Room {
         let relabel = named.first().map(|(main, _, _)| Relabel { main: main.clone(), many: named.len() > 1 });
         let git = repos_of(&cfg, &root)
             .into_iter()
-            .filter(|_| watch)
+            .filter(|_| watchers)
             .map(|(label, path, base)| GitSource { watch: crate::gitwatch::GitWatch::start(path, base, label.clone()), label })
             .collect();
         let restored = crate::seen::load(&root);
@@ -541,7 +551,7 @@ impl Room {
         }
         let delivered_order: VecDeque<String> = delivered.keys().cloned().collect();
         let agents = if watch { agents } else { HashMap::new() };
-        let github = if watch { github_links(&cfg, &root).into_iter().map(crate::github::GitHubWatch::start).collect() } else { Vec::new() };
+        let github = if watchers { github_links(&cfg, &root).into_iter().map(crate::github::GitHubWatch::start).collect() } else { Vec::new() };
         Ok(Self {
             root,
             ledger,
@@ -718,7 +728,7 @@ impl Room {
     /// order): an edit to room.toml followed by a rewritten file never changes them. Agents'
     /// model and effort follow room.toml through `refresh_agent`; the rest needs a reopen.
     fn replay(&mut self) -> bool {
-        let mut fresh = match Room::open_from(&self.root, true, Some((self.cfg.clone(), self.order.clone()))) {
+        let mut fresh = match Room::open_from(&self.root, true, true, Some((self.cfg.clone(), self.order.clone()))) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("trio: could not replay the room: {e}");
@@ -1878,6 +1888,13 @@ impl Room {
         }
         self.rev += 1;
         ok
+    }
+
+    /// Attachments on or off, written to room.toml first so a restart keeps it.
+    /// room.toml already says `enabled` (the server wrote it off the room lock): take it on.
+    pub fn attachments_set(&mut self, enabled: bool) {
+        self.cfg.attachments.enabled = enabled;
+        self.rev += 1;
     }
 
     pub fn set_paused(&mut self, paused: bool) {
