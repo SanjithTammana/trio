@@ -12,6 +12,9 @@
 
 mod app;
 mod chat;
+#[cfg(test)]
+mod crawl;
+mod effects;
 mod glyph;
 mod home;
 mod map;

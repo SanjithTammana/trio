@@ -82,7 +82,7 @@ pub fn known_rooms(home: &Path) -> Vec<PathBuf> {
 }
 
 /// How a launch begins.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Launch {
     /// A room named on the command line, or the current folder when it is a room (as before).
     Room(PathBuf),
@@ -118,8 +118,14 @@ pub fn decide(args: &[String], cwd: Option<&Path>, prefs: &Prefs) -> Launch {
 
 /// Open another window of this app: `--home`, `--welcome` or `--agents <room>`.
 pub fn spawn_window(args: &[String]) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    std::process::Command::new(exe).args(args).spawn().map(|_| ()).map_err(|e| e.to_string())
+    crate::effects::outside(
+        &format!("window {}", args.join(" ")),
+        || {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            std::process::Command::new(exe).args(args).spawn().map(|_| ()).map_err(|e| e.to_string())
+        },
+        || Ok(()),
+    )
 }
 
 /// Codex's two hook groups for this installation's `trio`, ready to merge into hooks.json.
@@ -185,7 +191,9 @@ fn prepare(dir: PathBuf) -> Result<PathBuf, String> {
 }
 
 fn run_trio(args: &[String]) -> Result<String, String> {
-    let out = net::trio_command().args(args).output().map_err(|e| format!("could not run trio: {e}"))?;
+    let ran = crate::effects::outside(&format!("trio {}", args.join(" ")), || Some(net::trio_command().args(args).output()), || None);
+    let Some(out) = ran else { return Err("not run while the controls are being tested".into()) };
+    let out = out.map_err(|e| format!("could not run trio: {e}"))?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
     if out.status.success() {
         Ok(text(&out.stdout))
@@ -212,11 +220,17 @@ fn parse_dir(text: &str) -> Option<PathBuf> {
 fn pick_folder(start: &str) -> Option<String> {
     #[cfg(any(windows, target_os = "macos"))]
     {
-        let mut d = rfd::FileDialog::new().set_title("Choose a project folder");
-        if let Some(p) = parse_dir(start).filter(|p| p.is_dir()) {
-            d = d.set_directory(p);
-        }
-        d.pick_folder().map(|p| display(&p))
+        crate::effects::outside(
+            "folder dialog",
+            || {
+                let mut d = rfd::FileDialog::new().set_title("Choose a project folder");
+                if let Some(p) = parse_dir(start).filter(|p| p.is_dir()) {
+                    d = d.set_directory(p);
+                }
+                d.pick_folder().map(|p| display(&p))
+            },
+            || None,
+        )
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -262,6 +276,9 @@ struct AgentForm {
     roles: String,
     harnesses: Option<Vec<Harness>>,
     loading: Option<Slot<Vec<Harness>>>,
+    /// The agent CLIs on this computer (`trio doctor --json`), found with nothing to configure.
+    found: Option<Vec<FoundAgent>>,
+    finding: Option<Slot<Vec<FoundAgent>>>,
     running: Option<(String, Slot<Result<String, String>>)>,
     log: Vec<(bool, String)>,
 }
@@ -312,6 +329,8 @@ impl Shell {
                 roles: "build, review".into(),
                 harnesses: None,
                 loading: None,
+                found: None,
+                finding: None,
                 running: None,
                 log: Vec::new(),
             },
@@ -370,6 +389,29 @@ impl Shell {
             }
             _ => false,
         }
+    }
+}
+
+impl Shell {
+    /// Past loading, for the control crawler: a room it opened has its first snapshot.
+    #[cfg(test)]
+    pub fn loaded(&self) -> bool {
+        match &self.stage {
+            Stage::Room(app) => app.loaded(),
+            Stage::Opening { .. } => false,
+            _ => true,
+        }
+    }
+
+    /// Every error the window is showing now (for the control crawler).
+    #[cfg(test)]
+    pub fn shown_errors(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.error.iter().cloned().collect();
+        out.extend(self.agent.log.iter().filter(|(ok, _)| !ok).map(|(_, m)| m.clone()));
+        if let Stage::Room(app) = &self.stage {
+            out.extend(app.shown_errors());
+        }
+        out
     }
 }
 
@@ -475,10 +517,17 @@ fn quiet(ui: &mut egui::Ui, t: &Tokens, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).size(12.5).color(t.ink3)).frame(false))
 }
 
-fn field(ui: &mut egui::Ui, t: &Tokens, text: &mut String, hint: &str, width: f32, mono: bool) -> egui::Response {
+/// A text field named `name` for screen readers (its visible label is painted beside it).
+fn field(ui: &mut egui::Ui, t: &Tokens, name: &str, text: &mut String, hint: &str, width: f32, mono: bool) -> egui::Response {
     let frame = egui::Frame::new().fill(t.surface).stroke(Stroke::new(1.0, t.line2)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 7));
     let font = if mono { theme::mono(12.5) } else { theme::sans(13.5) };
-    ui.add(egui::TextEdit::singleline(text).hint_text(hint).font(font).frame(frame).desired_width(width))
+    let resp = ui.add(egui::TextEdit::singleline(text).hint_text(hint).font(font).frame(frame).desired_width(width));
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::text_edit(true, text.as_str(), text.as_str(), hint);
+        info.label = Some(name.to_string());
+        info
+    });
+    resp
 }
 
 fn row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -501,7 +550,7 @@ impl Shell {
             }
             let w = ui.available_width();
             let hint = if cfg!(windows) { r"or type a path, like C:\code\my-app" } else { "or type a path, like ~/code/my-app" };
-            let r = field(ui, t, &mut self.path, hint, w, true);
+            let r = field(ui, t, "Project folder", &mut self.path, hint, w, true);
             if r.changed() {
                 self.error = None;
             }
@@ -693,7 +742,19 @@ impl Shell {
             net::background(load_harnesses, move |h| *d.lock().expect("slot") = Some(h));
             a.loading = Some(done);
         }
-        if a.loading.is_some() {
+        if a.found.is_none() && a.finding.is_none() {
+            let done = slot();
+            let d = done.clone();
+            net::background(find_agents, move |f| *d.lock().expect("slot") = Some(f));
+            a.finding = Some(done);
+        }
+        if let Some(f) = &a.finding
+            && let Some(found) = take(f)
+        {
+            a.found = Some(found);
+            a.finding = None;
+        }
+        if a.loading.is_some() || a.finding.is_some() {
             // Poll until the agent list arrives; nothing else would draw it.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
         }
@@ -725,6 +786,36 @@ impl Shell {
         body(ui, t, "An agent is a handle you @mention, the CLI it runs on, and the roles it takes. When it is mentioned, Trio runs it on that CLI and posts its reply. Any CLI works: pick a preset, any ACP agent (Gemini CLI, Qwen Code, OpenCode, Goose, Copilot\u{2026}), or your own command.");
         ui.add_space(10.0);
 
+        // One click fills the form for an agent CLI already installed and signed in here.
+        let mut pick: Option<FoundAgent> = None;
+        match &a.found {
+            None => body(ui, t, "Looking for agent CLIs on this computer\u{2026}"),
+            Some(found) if found.is_empty() => {}
+            Some(found) => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+                    ui.label(RichText::new("On this computer:").size(13.0).color(t.ink2));
+                    for f in found {
+                        // Ready (signed in) or found (an ACP agent, checked when it is added).
+                        let ready = f.state == "ready" || f.state == "found";
+                        let hover = if ready { format!("{}: {}. Click to fill in the form below.", f.label, f.detail) } else { format!("{}: {}", f.label, f.fix.clone().unwrap_or_else(|| f.detail.clone())) };
+                        let r = ui.add_enabled(ready, egui::Button::new(RichText::new(&f.label).size(13.0)).corner_radius(13.0)).on_hover_text(&hover).on_disabled_hover_text(&hover);
+                        if r.clicked() {
+                            pick = Some(f.clone());
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+            }
+        }
+        if let Some(f) = pick {
+            a.harness = f.harness.clone().unwrap_or_else(|| f.name.clone());
+            a.handle = if f.name == "antigravity" { "agy".into() } else { f.name.clone() };
+            a.acp = f.acp.clone().unwrap_or_default();
+            a.model.clear();
+            return;
+        }
+
         let running = a.running.is_some();
         let label_w = 92.0;
         let field_w = (ui.available_width() - label_w).max(160.0);
@@ -752,7 +843,10 @@ impl Shell {
                     let label = if h.wake { "Your own command".to_string() } else { h.label.clone() };
                     ui.selectable_value(&mut harness, h.name.clone(), label);
                 }
-            });
+            })
+            // The "Runs on" beside it is painted text: a screen reader needs the name on the box.
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Runs on"));
         });
         if harness != a.harness {
             let named_after_one = a.handle.is_empty() || harnesses.iter().any(|h| h.name == a.handle);
@@ -771,32 +865,32 @@ impl Shell {
             } else {
                 current.name.as_str()
             };
-            field(ui, t, &mut a.handle, hint, field_w.min(260.0), false);
+            field(ui, t, "Handle", &mut a.handle, hint, field_w.min(260.0), false);
         });
         if current.wake {
             line(ui, "Command", &mut |ui| {
-                field(ui, t, &mut a.wake, "my-agent --print {prompt}", field_w, true);
+                field(ui, t, "Command", &mut a.wake, "my-agent --print {prompt}", field_w, true);
             });
             indent(ui, t.ink3, "Run as an argument list, never a shell line. {prompt} is the turn's prompt (left out, it goes in on stdin), {session} the session below, {out} a reply file. The reply is stdout or {out}.");
             ui.add_space(6.0);
             line(ui, "Session", &mut |ui| {
-                field(ui, t, &mut a.session, "only if the command uses {session}", field_w.min(260.0), false);
+                field(ui, t, "Session", &mut a.session, "only if the command uses {session}", field_w.min(260.0), false);
             });
         } else {
             if current.agent {
                 line(ui, "Agent", &mut |ui| {
-                    field(ui, t, &mut a.acp, "gemini, qwen-code, opencode, \u{2026}", field_w, true);
+                    field(ui, t, "Agent", &mut a.acp, "gemini, qwen-code, opencode, \u{2026}", field_w, true);
                 });
                 indent(ui, t.ink3, "An id from the ACP registry (agentclientprotocol.com) or the agent's own command, like opencode acp. npx agents need Node.js; downloaded ones must be installed. Sign in to the agent once in a terminal first.");
                 ui.add_space(6.0);
             }
             line(ui, "Model", &mut |ui| {
                 let hint = current.model.clone().map(|m| format!("{m} (default)")).unwrap_or_else(|| "default".into());
-                field(ui, t, &mut a.model, &hint, field_w.min(260.0), false);
+                field(ui, t, "Model", &mut a.model, &hint, field_w.min(260.0), false);
             });
         }
         line(ui, "Roles", &mut |ui| {
-            field(ui, t, &mut a.roles, "build, review", field_w.min(260.0), false);
+            field(ui, t, "Roles", &mut a.roles, "build, review", field_w.min(260.0), false);
         });
         let acp_id = a.acp.trim();
         let acp_id = (current.agent && !acp_id.is_empty() && acp_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| acp_id.to_ascii_lowercase());
@@ -906,6 +1000,59 @@ struct Harness {
     agent: bool,
 }
 
+/// An agent CLI `trio doctor --json` found: a preset's own CLI, or an installed ACP agent.
+#[derive(Clone, Debug, serde::Deserialize)]
+struct FoundAgent {
+    name: String,
+    label: String,
+    #[serde(default)]
+    agent: bool,
+    state: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    fix: Option<String>,
+    /// `acp` for an ACP agent (none: `name` is the preset).
+    #[serde(default)]
+    harness: Option<String>,
+    /// The ACP agent's command line, as `--agent` takes it.
+    #[serde(default)]
+    acp: Option<String>,
+}
+
+/// Every agent CLI on this computer, ready ones first; none when `trio doctor` cannot run.
+fn find_agents() -> Vec<FoundAgent> {
+    // Under the control crawler `trio` is not run: known rows, so the buttons are still pressed.
+    #[cfg(test)]
+    if crate::effects::recording() {
+        return found_in(TEST_ROWS);
+    }
+    run_trio(&["doctor".to_string(), "--json".to_string()]).ok().map(|s| found_in(&s)).unwrap_or_default()
+}
+
+/// The agent rows of `trio doctor --json` worth showing, ready ones first.
+fn found_in(json: &str) -> Vec<FoundAgent> {
+    let mut found: Vec<FoundAgent> = serde_json::from_str(json).unwrap_or_default();
+    // Not installed is not shown: this row is what is here.
+    found.retain(|f| f.agent && f.state != "missing");
+    found.sort_by_key(|f| match f.state.as_str() {
+        "ready" => 0,
+        "found" => 1,
+        _ => 2,
+    });
+    found
+}
+
+/// `trio doctor --json` rows as it prints them, for the tests and the control crawler.
+#[cfg(test)]
+const TEST_ROWS: &str = r#"[
+    {"name":"claude","label":"Claude Code","agent":true,"state":"ready","path":"C:/x/claude.exe","detail":"Logged in","fix":null},
+    {"name":"git","label":"Git","agent":false,"state":"ready","path":"C:/x/git.exe","detail":"git version 2","fix":null},
+    {"name":"codex","label":"Codex","agent":true,"state":"signed-out","path":"C:/x/codex.exe","detail":"","fix":"codex login"},
+    {"name":"antigravity","label":"Antigravity","agent":true,"state":"missing","path":null,"detail":"not found","fix":"install it"},
+    {"name":"opencode","label":"OpenCode","agent":true,"state":"found","path":"C:/x/opencode.cmd","detail":"installed","fix":null,"harness":"acp","acp":"C:/x/opencode.cmd acp"}
+]"#;
+
 fn load_harnesses() -> Vec<Harness> {
     run_trio(&["harnesses".to_string()]).ok().and_then(|s| serde_json::from_str::<Vec<Harness>>(&s).ok()).filter(|h| !h.is_empty()).unwrap_or_else(fallback_harnesses)
 }
@@ -925,6 +1072,15 @@ fn absolute_trio() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `trio doctor --json` as it prints today: agents found here fill the form in one click.
+    #[test]
+    fn doctor_rows_read_as_found_agents() {
+        let found = found_in(TEST_ROWS);
+        let got: Vec<(&str, &str, Option<&str>)> = found.iter().map(|f| (f.name.as_str(), f.state.as_str(), f.acp.as_deref())).collect();
+        assert_eq!(got, vec![("claude", "ready", None), ("opencode", "found", Some("C:/x/opencode.cmd acp")), ("codex", "signed-out", None)]);
+        assert_eq!(found[1].harness.as_deref(), Some("acp"));
+    }
 
     fn temp(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();

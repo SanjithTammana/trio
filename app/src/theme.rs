@@ -167,4 +167,47 @@ mod tests {
         assert_eq!(spring(0.9), 1.0);
         assert_eq!(mix(Color32::WHITE, 0.5, Color32::BLACK), Color32::from_rgb(128, 128, 128));
     }
+
+/// Every character the window draws can be drawn: a missing glyph shows as an empty box (and
+/// panics under the test harness). Reads the app's own source, so a new symbol is checked too.
+#[test]
+fn every_drawn_character_is_in_the_fonts() {
+    let ctx = egui::Context::default();
+    install(&ctx);
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+    out.textures_delta.clear();
+    let sources = [
+        include_str!("app.rs"), include_str!("chat.rs"), include_str!("home.rs"), include_str!("map.rs"),
+        include_str!("panel.rs"), include_str!("paint.rs"), include_str!("model.rs"), include_str!("glyph.rs"),
+    ];
+    let mut used = std::collections::BTreeSet::new();
+    for src in sources {
+        for line in src.lines() {
+            // Comments are never drawn.
+            let code = match line.find("//") {
+                Some(i) if !line[..i].contains('"') => &line[..i],
+                _ => line,
+            };
+            used.extend(code.chars().filter(|c| !c.is_ascii()));
+            let mut rest = code;
+            while let Some(i) = rest.find("\\u{") {
+                rest = &rest[i + 3..];
+                if let Some(c) = rest.split('}').next().and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32) {
+                    used.insert(c);
+                }
+            }
+        }
+    }
+    let probe: Vec<char> = std::env::var("TRIO_GLYPH_PROBE").unwrap_or_default().chars().collect();
+    for c in &probe {
+        let ok = ctx.fonts_mut(|f| [sans(12.0), mono(12.0), bold(12.0)].iter().all(|id| f.has_glyph(id, *c)));
+        eprintln!("probe U+{:04X} {c}: {}", *c as u32, if ok { "ok" } else { "missing" });
+    }
+    let missing: Vec<String> = used
+        .iter()
+        .filter(|c| !ctx.fonts_mut(|f| [sans(12.0), mono(12.0), bold(12.0)].iter().all(|id| f.has_glyph(id, **c))))
+        .map(|c| format!("U+{:04X} {c}", *c as u32))
+        .collect();
+    assert!(missing.is_empty(), "drawn but not in the fonts: {missing:?}");
+}
 }

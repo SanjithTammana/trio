@@ -260,7 +260,8 @@ impl Client {
 
     /// Open another of your rooms in its own window.
     pub fn open_room(&self, token: &str, path: &str) -> Result<(), String> {
-        self.post("/api/rooms/open", token, serde_json::json!({ "token": token, "path": path, "web": false }))
+        // The server starts `trio open` for it: a new window, so an outside effect.
+        crate::effects::outside(&format!("open room {path}"), || self.post("/api/rooms/open", token, serde_json::json!({ "token": token, "path": path, "web": false })), || Ok(()))
     }
 
     /// Mark the catch-up built at `upto` seen. The server refuses (and keeps its mark) when rows
@@ -386,21 +387,26 @@ impl Client {
         port != target.port
     }
 
-    fn watch(&self, target: Target, visible: &AtomicBool) -> Result<(), RequestError> {
+    fn watch(&self, target: Target, visible: &Arc<AtomicBool>) -> Result<(), RequestError> {
         let (mut conn, snap) = self.open_verified(target)?;
         self.publish(target, snap);
         let mut due = None;
         // A refresh that fails is retried with backoff (1 s, 2 s); a third failure gives up the
         // stream, so the snapshot is cleared and the server rediscovered instead of left stale.
         let failures = std::cell::Cell::new(0u32);
+        // A refresh owed to the window counts as work in flight until its snapshot is published.
+        let mut owed: Option<Running> = None;
         conn.follow(
-            || visible.load(Ordering::Relaxed) && self.target() == target && failures.get() < REFRESH_TRIES,
+            // The window that owned `visible` is gone (only this thread holds it): stop following.
+            || Arc::strong_count(visible) > 1 && visible.load(Ordering::Relaxed) && self.target() == target && failures.get() < REFRESH_TRIES,
             |rev| {
                 if rev && due.is_none() {
                     due = Some(Instant::now() + Duration::from_millis(120));
+                    owed = Some(Running::start());
                 }
                 if due.is_some_and(|d| Instant::now() >= d) {
                     due = None;
+                    let _done = owed.take();
                     match self.open_verified(target) {
                         Ok((_, snap)) => {
                             failures.set(0);
@@ -429,6 +435,10 @@ impl Client {
         std::thread::Builder::new()
             .name("trio-sync".into())
             .spawn(move || loop {
+                // The window that owned this flag is gone: so is the reason to keep watching.
+                if Arc::strong_count(&visible) == 1 {
+                    return;
+                }
                 if !visible.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(250));
                     continue;
@@ -866,8 +876,37 @@ pub fn wake_ui() {
 
 /// Fetch on a worker thread and hand the result back through `done`, then wake the window:
 /// it draws only on input, so a result that lands while the user is idle would otherwise wait.
+/// Background jobs still running, and how many were ever started: the control crawler waits for
+/// none in flight, and treats a click that started one (however fast) as waiting on the server.
+static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub fn jobs() -> (usize, usize) {
+    (IN_FLIGHT.load(Ordering::SeqCst), STARTED.load(Ordering::SeqCst))
+}
+
+/// Counts a job out when it ends, also by a panic.
+struct Running;
+
+impl Running {
+    fn start() -> Running {
+        IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        STARTED.fetch_add(1, Ordering::SeqCst);
+        Running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub fn background<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + Send + 'static) {
+    let running = Running::start();
     std::thread::spawn(move || {
+        let _running = running;
         done(job());
         if let Some(ctx) = UI.get() {
             ctx.request_repaint();
@@ -905,6 +944,9 @@ pub fn attach(room: &Path) -> Result<Client, String> {
 /// `trio open <room> --no-browser --port 0`: next to this exe, else on PATH. No console window.
 /// If another window's server already holds the room, this one exits and `attach` finds that one.
 fn start_server(room: &Path) -> Result<(), String> {
+    if crate::effects::outside(&format!("trio open {}", crate::roomid::display(room)), || false, || true) {
+        return Err("not run while the controls are being tested".into());
+    }
     let mut cmd = trio_command();
     cmd.arg("open").arg(room).args(["--no-browser", "--port", "0"]);
     cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());

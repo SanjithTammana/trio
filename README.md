@@ -18,7 +18,7 @@ macOS and Linux:
 curl -fsSL https://raw.githubusercontent.com/SanjithTammana/trio/main/scripts/install.sh | sh
 ```
 
-Either one downloads the release for your machine (x64 or ARM64), checks it against the release's `SHA256SUMS.txt`, installs it and runs `trio doctor`, which lists the agent CLIs it found (Claude Code, Codex, Antigravity) and whether each is signed in, with the command that fixes any that are not. Then, in your project folder:
+Either one downloads the release for your machine (x64 or ARM64), checks it against the release's `SHA256SUMS.txt`, installs it and runs `trio doctor`, which lists the agent CLIs it found (Claude Code, Codex, Antigravity) and whether each is signed in, with the command that fixes any that are not. It also finds, with nothing to set up, any other installed agent CLI that speaks the Agent Client Protocol (OpenCode, Gemini CLI, goose, Copilot and the rest of the public ACP registry), and the app offers each one in its agents step. Then, in your project folder:
 
 ```sh
 trio quickstart

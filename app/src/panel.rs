@@ -70,12 +70,17 @@ fn heading(c: &mut Col, text: &str, mono: bool, t: &Tokens) {
 
 /// A pill button at (x, y); returns its rect and whether it was clicked.
 fn pill(c: &mut Col, x: f32, label: &str, on: bool, t: &Tokens, salt: (&str, &str)) -> (Rect, bool) {
-    let g = paint::line(c.ui, label, theme::sans(13.0), if on { t.ink } else { t.ink2 }, 240.0);
+    pill_if(c, x, label, on, true, t, salt)
+}
+
+/// A pill that may be off (nothing to send yet): drawn faint, and it takes no clicks.
+fn pill_if(c: &mut Col, x: f32, label: &str, on: bool, enabled: bool, t: &Tokens, salt: (&str, &str)) -> (Rect, bool) {
+    let g = paint::line(c.ui, label, theme::sans(13.0), if on { t.ink } else if enabled { t.ink2 } else { t.ink3 }, 240.0);
     let r = Rect::from_min_size(pos2(x, c.y), vec2(g.size().x + 22.0, 26.0));
-    let hit = Hit::new(c.ui, r, Id::unique(salt), label);
+    let hit = Hit::with(c.ui, r, Id::unique(salt), label, enabled);
     let p = c.ui.painter();
     p.rect_stroke(r, 13.0, Stroke::new(1.0, if on || hit.hot() { t.ink2 } else { t.line }), egui::StrokeKind::Inside);
-    p.galley(pos2(r.left() + 11.0, r.center().y - g.size().y / 2.0), g, t.ink);
+    p.galley(pos2(r.left() + 11.0, r.center().y - g.size().y / 2.0), g, if enabled { t.ink } else { t.ink3 });
     paint::focus_ring(p, &hit.resp, t, 13.0);
     (r, hit.clicked())
 }
@@ -132,14 +137,12 @@ fn steer(c: &mut Col, app: &mut TrioApp, snap: &Snapshot, id: &str, t: &Tokens) 
     }
     let enter = resp.lost_focus() && c.ui.input(|i| i.key_pressed(egui::Key::Enter));
     let x = field.right() + 8.0;
-    let (_, add) = pill(c, x, "Add note", false, t, ("steer-add", id));
-    if add || enter {
+    // Nothing written yet, or a note still on its way: the button is off rather than an error.
+    let ready = !app.note_draft.1.trim().is_empty() && app.pending_note.is_none();
+    let (_, add) = pill_if(c, x, "Add note", false, ready, t, ("steer-add", id));
+    if (add || enter) && ready {
         let note = app.note_draft.1.trim().to_string();
-        if app.pending_note.is_some() {
-            // One note at a time: the field empties once the server has taken the last one.
-        } else if note.is_empty() {
-            *app.steer_error.lock().expect("steer") = Some((id.to_string(), "Write the note first".into()));
-        } else if note.chars().count() > 500 {
+        if note.chars().count() > 500 {
             *app.steer_error.lock().expect("steer") = Some((id.to_string(), "A note is at most 500 characters".into()));
         } else {
             // The draft stays until the server takes it: a refusal leaves your text in place.

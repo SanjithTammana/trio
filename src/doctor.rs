@@ -1,6 +1,10 @@
 //! `trio doctor`: which of the tools Trio drives this machine has, and whether each is signed in,
 //! with the command that fixes what is missing. The tools are one table of data; a check never
 //! starts a model turn (each CLI's own sign-in status, or for Antigravity its model list).
+//!
+//! It also finds, with nothing to configure, every other agent CLI installed here that speaks the
+//! Agent Client Protocol: the public ACP registry matched against PATH (`acp::installed`). Those
+//! are listed, never started: adding one (`trio bind`) is what runs and checks it.
 
 use std::path::PathBuf;
 
@@ -121,6 +125,17 @@ pub fn check_all() -> Vec<Check> {
     std::thread::scope(|s| TOOLS.iter().map(|t| s.spawn(move || check(t))).collect::<Vec<_>>().into_iter().map(|h| h.join().expect("doctor check")).collect())
 }
 
+/// Every other installed agent CLI the ACP registry knows. Err: the registry could not be read
+/// (offline and never fetched).
+pub fn others() -> Result<Vec<crate::acp::Found>, String> {
+    crate::acp::installed()
+}
+
+/// The arguments of `trio bind` that add `f` to the room in `room`.
+pub fn bind_args(room: &str, f: &crate::acp::Found) -> Vec<String> {
+    vec!["bind".into(), room.into(), f.id.clone(), "--harness".into(), "acp".into(), "--agent".into(), f.agent()]
+}
+
 /// The agent CLIs that are installed and signed in, by harness name.
 pub fn ready_agents(checks: &[Check]) -> Vec<&'static str> {
     checks.iter().filter(|c| c.tool.agent && c.state == State::Ready).map(|c| c.tool.name).collect()
@@ -151,16 +166,41 @@ pub fn report(checks: &[Check]) -> String {
     out
 }
 
+/// The found ACP agents, as rows under the report: where each is, and how to add it.
+pub fn report_others(others: &Result<Vec<crate::acp::Found>, String>) -> String {
+    match others {
+        Err(e) => format!("\nOther agent CLIs: not looked for ({e}).\n"),
+        Ok(o) if o.is_empty() => "\nNo other agent CLI that speaks ACP is installed (agentclientprotocol.com lists them).\n".into(),
+        Ok(o) => {
+            let mut out = String::from("\nAlso installed (ACP agents; adding one checks it first):\n");
+            for f in o {
+                let quoted: Vec<String> = bind_args(".", f).iter().map(|a| if a.contains(char::is_whitespace) || a.contains('"') { format!("'{a}'") } else { a.clone() }).collect();
+                out.push_str(&format!("  {:<12} {}\n               add: trio {}\n", f.name, f.path.display(), quoted.join(" ")));
+            }
+            out
+        }
+    }
+}
+
 pub fn cmd(args: &[String]) -> Result<(), String> {
-    let checks = check_all();
+    // The tools are checked while the registry is read.
+    let (checks, others) = std::thread::scope(|s| {
+        let o = s.spawn(others);
+        (check_all(), o.join().expect("others"))
+    });
     if args.iter().any(|a| a == "--json") {
-        let rows: Vec<serde_json::Value> = checks
+        let mut rows: Vec<serde_json::Value> = checks
             .iter()
             .map(|c| serde_json::json!({ "name": c.tool.name, "label": c.tool.label, "agent": c.tool.agent, "state": c.state, "path": c.path, "detail": c.detail, "fix": c.fix() }))
             .collect();
+        // The same row shape: `harness` and `acp` say how to add one.
+        // Found, not checked: state "found" (adding it is the check).
+        rows.extend(others.iter().flatten().map(|f| {
+            serde_json::json!({ "name": f.id, "label": f.name, "agent": true, "state": "found", "path": f.path, "detail": "installed; adding it checks that it speaks ACP and can keep a session", "fix": serde_json::Value::Null, "harness": "acp", "acp": f.agent() })
+        }));
         println!("{}", serde_json::Value::Array(rows));
     } else {
-        print!("{}", report(&checks));
+        print!("{}{}", report(&checks), report_others(&others));
     }
     Ok(())
 }

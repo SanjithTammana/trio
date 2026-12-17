@@ -41,7 +41,7 @@ pub struct ChatState {
     pub draft: String,
     pub focus: bool,
     busy: bool,
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     sent: Arc<Mutex<Option<Result<(), String>>>>,
     to_bottom: bool,
     composer_h: f32,
@@ -333,7 +333,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, d
     // A file that failed must be removed (or attached again) first: never send without it unsaid.
     let failed = files.iter().any(|(_, _, a)| matches!(a, Att::Failed(_)));
     let can = (!app.chat.draft.trim().is_empty() || !ready.is_empty()) && !app.chat.busy && !sending && !failed;
-    let send_hit = Hit::new(&cu, send_rect, Id::unique("send"), if failed { "Send (remove the files that failed first)" } else { "Send" });
+    let send_hit = Hit::with(&cu, send_rect, Id::unique("send"), if failed { "Send (remove the files that failed first)" } else { "Send" }, can);
     let alpha = if can { 1.0 } else { 0.3 };
     p.rect_filled(send_rect, 7.0, theme::fade(t.ink, alpha));
     p.galley(pos2(send_rect.left() + 12.0, send_rect.center().y - send_g.size().y / 2.0), paint::line(&cu, "Send", theme::sans(13.0), theme::fade(t.bg, alpha.max(0.6)), 100.0), t.bg);
@@ -507,7 +507,7 @@ fn pick_files(app: &TrioApp, snap: &Snapshot) {
     {
         let (list, c, token, max) = (app.chat.attached.clone(), app.client().clone(), snap.token.clone(), snap.attach_max_mb);
         std::thread::spawn(move || {
-            let Some(paths) = rfd::FileDialog::new().set_title("Attach files").pick_files() else { return };
+            let Some(paths) = crate::effects::outside("file dialog", || rfd::FileDialog::new().set_title("Attach files").pick_files(), || None) else { return };
             // Every chosen file is listed (as sending) before the first uploads, so Send waits for
             // the whole selection.
             let batch: Vec<(u64, String, std::path::PathBuf)> = paths

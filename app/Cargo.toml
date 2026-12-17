@@ -29,3 +29,6 @@ rfd = { version = "0.18", default-features = false }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "0.62.2", features = ["Win32_Media_Speech", "Win32_System_Com"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.37.0", features = ["eframe"] }

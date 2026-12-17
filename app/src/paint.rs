@@ -49,10 +49,16 @@ pub struct Hit {
 
 impl Hit {
     pub fn new(ui: &Ui, rect: Rect, id: egui::Id, label: &str) -> Self {
-        let resp = ui.interact(rect, id, Sense::click());
+        Self::with(ui, rect, id, label, true)
+    }
+
+    /// A control that may be off: an off one takes no clicks and says it is disabled, so a
+    /// screen reader (and the control crawler) knows it does nothing now.
+    pub fn with(ui: &Ui, rect: Rect, id: egui::Id, label: &str, enabled: bool) -> Self {
+        let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
         let label = label.to_string();
-        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
-        if resp.hovered() {
+        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, enabled, label.clone()));
+        if enabled && resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         Self { resp }

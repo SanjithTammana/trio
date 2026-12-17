@@ -61,7 +61,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev
       - name: Test (native targets only)
         if: matrix.target != 'x86_64-apple-darwin'
-        run: cargo test --locked --workspace --target ${{ matrix.target }}
+        run: |
+          cargo build --locked --bin trio --target ${{ matrix.target }}
+          cargo test --locked --workspace --target ${{ matrix.target }}
       - name: Build
         run: cargo build --release --locked --workspace --target ${{ matrix.target }}
       - name: Package

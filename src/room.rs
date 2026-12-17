@@ -1227,7 +1227,7 @@ impl Room {
         }
         // The same agent `attached_agent` gives the hook: never one named as the human.
         let me = self.me();
-        let first = self.order.iter().find(|n| **n != me && **n != self.cfg.me && self.agents[n.as_str()].cfg.harness(n).name == h.name).map(String::as_str).unwrap_or(a);
+        let first = self.order.iter().find(|n| **n != me && **n != self.cfg.me && self.agents.get(n.as_str()).is_some_and(|x| x.cfg.harness(n).name == h.name)).map(String::as_str).unwrap_or(a);
         if first != a {
             return None;
         }
@@ -1784,7 +1784,8 @@ impl Room {
         // Each harness reads its own account's windows; an agent on a named account of its own
         // (another subscription or key) has no reading, only the limits its runs report.
         let mut read: Vec<&'static str> = Vec::new();
-        let harnesses: Vec<&'static crate::harness::Preset> = self.order.iter().map(|n| self.agents[n.as_str()].cfg.harness(n)).collect();
+        // A read-only replay (the room list) has no agents loaded, only their order.
+        let harnesses: Vec<&'static crate::harness::Preset> = self.order.iter().filter_map(|n| Some(self.agents.get(n.as_str())?.cfg.harness(n))).collect();
         for h in harnesses {
             if read.contains(&h.name) {
                 continue;
@@ -1957,7 +1958,7 @@ impl Room {
         let mut m = serde_json::Map::new();
         let mut spare = crate::harness::GLYPHS.iter();
         for (i, n) in self.order.iter().enumerate() {
-            let a = &self.agents[n.as_str()];
+            let Some(a) = self.agents.get(n.as_str()) else { continue };
             let glyph = match n.as_str() {
                 "claude" => "claude",
                 "codex" => "codex",
@@ -1973,7 +1974,7 @@ impl Room {
         }
         // An attached session on a harness no configured agent runs on shows as its own lane.
         for n in ["claude", "codex"] {
-            if self.order.iter().any(|o| self.agents[o.as_str()].cfg.harness(o).name == n) || m.contains_key(n) {
+            if self.order.iter().any(|o| self.agents.get(o.as_str()).is_some_and(|x| x.cfg.harness(o).name == n)) || m.contains_key(n) {
                 continue;
             }
             let attached = crate::hook::attached(&self.root, n).map(|a| a.surface);

@@ -118,6 +118,24 @@ pub struct TrioApp {
 }
 
 impl TrioApp {
+    /// Every error the window is showing now (for the control crawler).
+    #[cfg(test)]
+    pub fn shown_errors(&self) -> Vec<String> {
+        let mut out: Vec<String> = [self.error.clone(), self.chat.error.clone()].into_iter().flatten().collect();
+        out.extend(self.model_error.lock().expect("model errors").iter().map(|(a, e)| format!("{a}: {e}")));
+        out.extend(self.steer_error.lock().expect("steer error").iter().map(|(i, e)| format!("{i}: {e}")));
+        if let Some(Some(Err(e))) = self.projects.as_ref().map(|s| s.lock().expect("rooms").clone()) {
+            out.push(e);
+        }
+        out
+    }
+
+    /// The room's first snapshot has arrived (before it, the window says only "connecting").
+    #[cfg(test)]
+    pub fn loaded(&self) -> bool {
+        self.snap.is_some()
+    }
+
     pub fn new(ctx: &egui::Context, mut client: Client) -> Self {
         let visible = Arc::new(AtomicBool::new(true));
         let c = ctx.clone();
@@ -288,7 +306,7 @@ impl eframe::App for TrioApp {
             let mut job = egui::text::LayoutJob::default();
             job.append("trio / ", 0.0, paint::fmt(theme::mono(13.0), t.ink3));
             job.append(&snap.room, 0.0, paint::fmt(theme::mono(13.0), t.ink));
-            job.append(" \u{25be}", 0.0, paint::fmt(theme::sans(10.0), t.ink3));
+            job.append(" \u{25bc}", 0.0, paint::fmt(theme::sans(8.0), t.ink3));
             paint::elide(&mut job, room_w);
             let g = paint::job(ui, job);
             let at = pos2(top.left() + 16.0, top.center().y - g.size().y / 2.0);
@@ -747,7 +765,7 @@ impl TrioApp {
             if let Some((current, list)) = pickable(wn) {
                 // The model, as a pill that opens the list; a pick applies from the next run.
                 let effort = snap.agents.get(wn.as_str()).and_then(|a| a.effort.clone()).map(|e| format!(" \u{b7} {e}")).unwrap_or_default();
-                let label = format!("{current}{effort} \u{25be}");
+                let label = format!("{current}{effort} \u{25bc}");
                 let g = paint::line(&iu, &label, theme::mono(11.5), t.bg, inner.width() - 88.0);
                 let r = Rect::from_min_size(pos2(inner.left() + 88.0, y + h + 3.0), vec2(g.size().x + 18.0, 20.0));
                 let hit = Hit::new(&iu, r, Id::unique(("island-model", wn)), &format!("{} model", name_of(wn, me)));
@@ -799,7 +817,7 @@ impl TrioApp {
                         oy += OPTION_H;
                     }
                     if pages > 1 {
-                        let text = format!("More models ({} of {pages}) ▸", page + 1);
+                        let text = format!("More models ({} of {pages}) \u{203a}", page + 1);
                         let mr = Rect::from_min_size(pos2(inner.left() + 88.0, oy), vec2((inner.width() - 88.0).min(220.0), OPTION_H - 2.0));
                         let mh = Hit::new(&iu, mr, Id::unique(("island-model-more", wn)), "More models");
                         if mh.hot() {
