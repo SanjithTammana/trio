@@ -114,6 +114,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/otel", get(otel_api))
         .route("/api/codemap", get(codemap_api))
         .route("/api/profile", get(profile_api))
+        .route("/api/hygiene", get(hygiene_api))
         .route(
             "/v1/traces",
             post(otel_traces_ingest).layer(axum::extract::DefaultBodyLimit::max(crate::otel::MAX_BODY_BYTES)),
@@ -613,6 +614,26 @@ async fn profile_api(State(app): State<Arc<App>>) -> Response {
     match res {
         Ok(p) => Json(p).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not read profile").into_response(),
+    }
+}
+
+async fn hygiene_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::hygiene::analyze(&root)
+    })
+    .await;
+    match res {
+        Ok(Ok(report)) => Json(report).into_response(),
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/hygiene failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not analyze hygiene").into_response()
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not analyze hygiene").into_response(),
     }
 }
 

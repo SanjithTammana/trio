@@ -772,6 +772,7 @@ impl Room {
     }
 
     /// Move the seen mark to now, with every item's current lane, and publish the change.
+    #[cfg(test)]
     pub fn mark_seen(&mut self) -> io::Result<()> {
         self.mark_seen_upto(None).map(|_| ())
     }

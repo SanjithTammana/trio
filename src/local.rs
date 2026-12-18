@@ -296,6 +296,7 @@ fn listed(body: &str, ollama: bool) -> Option<Vec<String>> {
 }
 
 /// One HTTP/1.1 GET to a local port: the body of a 200, else None. Bounded by REQUEST.
+#[cfg(test)]
 fn get(host: &str, port: u16, path: &str) -> Option<String> {
     request(host, port, "GET", path, None)
 }

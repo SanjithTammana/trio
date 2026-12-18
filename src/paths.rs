@@ -57,6 +57,7 @@ impl RoomDir {
     pub fn toml(&self) -> PathBuf {
         self.0.join("room.toml")
     }
+    #[allow(dead_code)]
     pub fn ledger(&self) -> PathBuf {
         self.0.join("room.jsonl")
     }

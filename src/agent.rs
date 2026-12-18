@@ -17,6 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const OUT_CAP: u64 = 64 * 1024;
 
 pub trait Participant: Entity {
+    #[allow(dead_code)]
     fn handle(&self) -> &str;
     /// Identity colour token name the UI maps to its palette.
     fn hue(&self) -> &'static str;

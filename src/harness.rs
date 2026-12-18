@@ -12,6 +12,7 @@ use std::path::Path;
 
 /// What `trio bind` knows when it creates a session.
 pub struct Bind<'a> {
+    #[allow(dead_code)]
     pub agent: &'a str,
     pub model: Option<&'a str>,
     /// The reasoning effort, already checked against the harness's catalog when it had one.

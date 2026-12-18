@@ -9,6 +9,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub trait Source {
+    #[allow(dead_code)]
     fn name(&self) -> &str;
     /// New or replaced events since the last poll.
     fn poll(&mut self) -> io::Result<Vec<Event>>;
@@ -64,6 +65,7 @@ pub trait FileSource {
     /// `base` is the file offset of the first byte of `lines`.
     fn parse(&mut self, lines: &str, base: u64) -> Vec<Event>;
     /// Called when the file was truncated or replaced, before a full re-read.
+    #[allow(dead_code)]
     fn reset(&mut self) {}
     /// Sources that hold a pending record (markdown posts) flush it here.
     fn flush(&mut self) -> Vec<Event> {

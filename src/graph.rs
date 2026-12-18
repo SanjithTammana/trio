@@ -559,6 +559,7 @@ impl Graph {
     }
 
     /// Apply one event through every deriver, positioned after everything applied before it.
+    #[cfg(test)]
     pub fn apply(&mut self, e: &Event, derivers: &[Box<dyn Deriver>]) {
         self.apply_at(e, None, derivers);
     }
