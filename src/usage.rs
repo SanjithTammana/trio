@@ -347,6 +347,8 @@ pub struct RunOut {
     /// `turn.completed.usage` (observed 2026-12-17: both grow across `--resume` / `exec resume`
     /// runs of one session). The room subtracts the previous run's to get this run's.
     pub totals: Option<Totals>,
+    /// The session the run reports it ran in (Claude's `session_id`, Codex's `thread_id`).
+    pub session: Option<String>,
 }
 
 /// One run's tokens and how full the session's context is after it. Every field is optional:
@@ -530,6 +532,7 @@ fn claude_result(v: &serde_json::Value) -> RunOut {
         cost: v.get("total_cost_usd").and_then(serde_json::Value::as_f64),
         error,
         limit: None,
+        session: v.get("session_id").and_then(|x| x.as_str()).map(str::to_string),
         tokens: claude_tokens(v),
         totals: v.get("total_cost_usd").and_then(serde_json::Value::as_f64).map(|c| Totals { cost: Some(c), ..Totals::default() }),
     }
@@ -573,7 +576,11 @@ fn codex_lines(t: &str, rates: Option<(f64, f64, f64)>) -> RunOut {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
         let Some(kind) = v.get("type").and_then(|x| x.as_str()) else { continue };
         match kind {
-            "thread.started" | "turn.started" | "item.started" | "item.updated" => out.structured = true,
+            "thread.started" => {
+                out.structured = true;
+                out.session = v.get("thread_id").and_then(|x| x.as_str()).map(str::to_string);
+            }
+            "turn.started" | "item.started" | "item.updated" => out.structured = true,
             "item.completed" => {
                 out.structured = true;
                 if v.pointer("/item/type").and_then(|x| x.as_str()) == Some("agent_message") {

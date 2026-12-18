@@ -1850,12 +1850,12 @@ impl Room {
         changed
     }
 
-    /// True when `t`'s wake resumes a session of its own (`{session}` in its wake, a session
-    /// bound): that session holds what earlier wakes sent it.
-    /// A wake that forks (`--fork-session`) leaves the session it resumes unchanged, so it never
-    /// counts as resuming.
+    /// True when `t`'s wake resumes a session of its own (a session bound, and `{session}` the
+    /// value of the wake's resume selector, `agent::resumes_bound_session`): that session holds
+    /// what earlier wakes sent it. A `{session}` elsewhere in argv, or a wake that forks or
+    /// continues the latest thread, never counts as resuming.
     fn resumes(&self, t: &str) -> bool {
-        self.agents.get(t).is_some_and(|a| !a.cfg.session.is_empty() && a.cfg.wake.iter().any(|w| w.contains("{session}")) && !a.cfg.wake.iter().any(|w| w == "--fork-session"))
+        self.agents.get(t).is_some_and(|a| !a.cfg.session.is_empty() && crate::agent::resumes_bound_session(&a.cfg.wake))
     }
 
     /// Where `t`'s session stopped reading: the arrival number the room was at when its latest
@@ -3420,10 +3420,15 @@ mod tests {
         let mut cfg = "hop_budget = 3\n".to_string();
         for (agent, reply, code, extra) in agents {
             #[cfg(windows)]
-            let wake = ["cmd".to_string(), "/C".into(), format!("echo {reply}& exit {code}")];
+            let mut wake = vec!["cmd".to_string(), "/C".into(), format!("echo {reply}& exit {code}")];
             #[cfg(unix)]
             // A reply may hold an apostrophe ("You've hit..."): close, escape, reopen the quote.
-            let wake = ["sh".to_string(), "-c".into(), format!("echo '{}'; exit {code}", reply.replace('\'', "'\\''"))];
+            let mut wake = vec!["sh".to_string(), "-c".into(), format!("echo '{}'; exit {code}", reply.replace('\'', "'\\''"))];
+            // A reply naming `{session}` stands for an agent that resumes it: give the wake the
+            // selector (`cmd /C` and `sh -c` ignore the extra arguments).
+            if reply.contains("{session}") {
+                wake.extend(["--resume".into(), "{session}".into()]);
+            }
             cfg.push_str(&format!(
                 "[agents.{agent}]\nenabled = true\nsession = \"s\"\ncwd = {}\nwake = [{}]\n{extra}\n",
                 q(&root.join(format!("cw-{agent}")).display().to_string()),

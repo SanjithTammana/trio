@@ -400,7 +400,10 @@ impl CliAgent {
         let mut cost = parsed.cost;
         let mut tokens = parsed.tokens.clone();
         let mut totals = None;
-        if let Some(now) = parsed.totals.clone().filter(|_| cumulative && matches!(harness, "claude" | "codex")) {
+        // Only totals from the bound session itself (as the run reports it) are a running total
+        // to take a difference from; any other session's are counted whole.
+        let bound = parsed.session.as_deref().is_some_and(|s| s == self.cfg.session);
+        if let Some(now) = parsed.totals.clone().filter(|_| cumulative && bound && matches!(harness, "claude" | "codex")) {
             let now = crate::usage::Totals { session: self.cfg.session.clone(), ..now };
             let share = crate::usage::per_run(&now, self.totals.as_ref());
             if harness == "claude" {
@@ -448,6 +451,36 @@ impl CliAgent {
     }
 }
 
+/// True when the wake resumes the bound session itself: `{session}` is a whole argument and the
+/// value of a resume selector (`--resume {session}`, `-r {session}`, `--session {session}`, the
+/// same with `=`, or Codex's `resume [--json] {session}`), and nothing in the wake picks another
+/// thread (`--fork-session`, `--last`, `--continue`). A `{session}` anywhere else (a system
+/// prompt, a note) does not say which session runs.
+pub fn resumes_bound_session(wake: &[String]) -> bool {
+    const SELECTORS: [&str; 3] = ["--resume", "-r", "--session"];
+    // Flags Codex's `exec resume` takes without a value, between `resume` and the id.
+    const BARE: [&str; 3] = ["--json", "--skip-git-repo-check", "--all"];
+    if wake.iter().any(|a| matches!(a.as_str(), "--fork-session" | "--last" | "--continue")) {
+        return false;
+    }
+    wake.iter().enumerate().any(|(i, a)| {
+        if let Some((flag, v)) = a.split_once('=') {
+            return v == "{session}" && SELECTORS.contains(&flag);
+        }
+        if a != "{session}" || i == 0 {
+            return false;
+        }
+        if SELECTORS.contains(&wake[i - 1].as_str()) {
+            return true;
+        }
+        let mut j = i;
+        while j > 0 && BARE.contains(&wake[j - 1].as_str()) {
+            j -= 1;
+        }
+        j > 0 && wake[j - 1] == "resume"
+    })
+}
+
 impl Entity for CliAgent {
     fn id(&self) -> &str {
         &self.name
@@ -482,12 +515,7 @@ impl Agent for CliAgent {
         wake = preset.locked(&wake, self.write_next.is_some()).map_err(|e| format!("not run: {e}"))?;
         // Running totals come back only from a resumed session, and are only told apart when the
         // wake names the bound session (`--last` or a fork could be another thread each time).
-        let named = !self.cfg.session.is_empty() && wake.iter().any(|a| a.contains("{session}")) && !wake.iter().any(|a| a == "--fork-session" || a == "--last");
-        let cumulative = named && match preset.name {
-            "claude" => wake.iter().any(|a| matches!(a.as_str(), "--resume" | "-r" | "--continue")),
-            "codex" => wake.iter().any(|a| a == "resume"),
-            _ => false,
-        };
+        let cumulative = !self.cfg.session.is_empty() && resumes_bound_session(&wake) && matches!(preset.name, "claude" | "codex");
         let (w, compact_env) = compacting(preset.name, wake, self.compact_next.take());
         wake = w;
         if self.cfg.session.is_empty() && wake.iter().any(|a| a.contains("{session}")) {
@@ -859,9 +887,50 @@ mod tests {
     }
 
     #[test]
+    fn only_a_resume_selector_naming_the_session_resumes_it() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        for yes in [
+            v(&["claude", "-p", "--resume", "{session}"]),
+            v(&["claude", "-p", "--resume={session}"]),
+            v(&["@codex", "exec", "resume", "--json", "{session}", "-m", "gpt-6.2-sol", "-c", "x=1", "-"]),
+            v(&["@agy", "-p={prompt}", "-r", "{session}"]),
+            v(&["@trio", "acp-run", "--session", "{session}", "--", "opencode", "acp"]),
+        ] {
+            assert!(resumes_bound_session(&yes), "{yes:?}");
+        }
+        for no in [
+            v(&["claude", "-p", "--continue", "--append-system-prompt", "session {session}"]),
+            v(&["claude", "-p", "--continue", "--append-system-prompt", "{session}"]),
+            v(&["claude", "-p", "--resume", "{session}", "--fork-session"]),
+            v(&["x", "--note", "{session}"]),
+            v(&["@codex", "exec", "resume", "--last", "{session}"]),
+            v(&["@codex", "exec", "resume", "-m", "{session}"]),
+            v(&["{session}"]),
+        ] {
+            assert!(!resumes_bound_session(&no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn running_totals_from_another_session_are_not_taken_as_a_difference() {
+        let mut a = CliAgent::new("claude", "clay", AgentConfig { enabled: true, session: "s".into(), ..Default::default() });
+        let claude = |total: f64, session: &str| crate::usage::parse_output(&format!(r#"{{"type":"result","result":"ok","total_cost_usd":{total},"session_id":"{session}"}}"#), None);
+        assert_eq!(a.run_share(&claude(5.0, "s"), true, None).0, Some(5.0));
+        // The wake landed in another session: its total is not the bound one's running total.
+        let (cost, _, totals) = a.run_share(&claude(5.25, "other"), true, None);
+        assert_eq!((cost, totals), (Some(5.25), None));
+        assert_eq!(a.totals.as_ref().and_then(|t| t.cost), Some(5.0), "the bound session's baseline is kept");
+        // No session reported: nothing to check against, so no difference either.
+        let none = crate::usage::parse_output(r#"{"type":"result","result":"ok","total_cost_usd":6.0}"#, None);
+        assert_eq!(a.run_share(&none, true, None).2, None);
+        let (cost, _, _) = a.run_share(&claude(6.0, "s"), true, None);
+        assert!((cost.unwrap() - 1.0).abs() < 1e-9, "{cost:?}");
+    }
+
+    #[test]
     fn a_resumed_sessions_running_totals_become_each_runs_share() {
         let mut a = CliAgent::new("claude", "clay", AgentConfig { enabled: true, session: "s".into(), ..Default::default() });
-        let claude = |total: f64| crate::usage::parse_output(&format!(r#"{{"type":"result","result":"ok","total_cost_usd":{total},"usage":{{"input_tokens":2,"output_tokens":4}}}}"#), None);
+        let claude = |total: f64| crate::usage::parse_output(&format!(r#"{{"type":"result","result":"ok","session_id":"s","total_cost_usd":{total},"usage":{{"input_tokens":2,"output_tokens":4}}}}"#), None);
         // The first run after binding counts the session so far (the intro turn included).
         assert_eq!(a.run_share(&claude(0.0201), true, None).0, Some(0.0201));
         let (cost, tokens, totals) = a.run_share(&claude(0.0211), true, None);
@@ -872,10 +941,11 @@ mod tests {
         assert_eq!(a.run_share(&claude(0.5), false, None), (Some(0.5), Some(crate::usage::Tokens { input: Some(2), output: Some(4), ..Default::default() }), None));
         // A new session starts over.
         a.cfg.session = "s2".into();
-        assert_eq!(a.run_share(&claude(0.03), true, None).0, Some(0.03));
+        let s2 = crate::usage::parse_output(r#"{"type":"result","result":"ok","session_id":"s2","total_cost_usd":0.03}"#, None);
+        assert_eq!(a.run_share(&s2, true, None).0, Some(0.03));
 
         let mut c = CliAgent::new("codex", "moss", AgentConfig { enabled: true, session: "zz-not-a-thread".into(), ..Default::default() });
-        let codex = |i: u64, k: u64, o: u64| crate::usage::parse_output(&format!("{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":{i},\"cached_input_tokens\":{k},\"output_tokens\":{o}}}}}\n"), Some(crate::usage::CODEX_TOP_RATES));
+        let codex = |i: u64, k: u64, o: u64| crate::usage::parse_output(&format!("{{\"type\":\"thread.started\",\"thread_id\":\"zz-not-a-thread\"}}\n{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":{i},\"cached_input_tokens\":{k},\"output_tokens\":{o}}}}}\n"), Some(crate::usage::CODEX_TOP_RATES));
         c.run_share(&codex(20938, 13184, 5), true, Some(crate::usage::CODEX_TOP_RATES));
         let (cost, tokens, _) = c.run_share(&codex(44348, 34119, 10), true, Some(crate::usage::CODEX_TOP_RATES));
         let t = tokens.unwrap();
