@@ -40,6 +40,8 @@ pub struct App {
     pub room_id: String,
     /// The last serialized /api/state and the `rev` it was built at.
     pub snapshot: Mutex<Option<(u64, Bytes)>>,
+    /// Bounded in-memory OTLP/HTTP JSON span and metric store.
+    pub otel: Mutex<crate::otel::OtelStore>,
 }
 
 impl App {
@@ -109,6 +111,15 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/pr", get(pr_api))
         .route("/api/version", get(version_api))
         .route("/api/storage", get(storage_api))
+        .route("/api/otel", get(otel_api))
+        .route(
+            "/v1/traces",
+            post(otel_traces_ingest).layer(axum::extract::DefaultBodyLimit::max(crate::otel::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/metrics",
+            post(otel_metrics_ingest).layer(axum::extract::DefaultBodyLimit::max(crate::otel::MAX_BODY_BYTES)),
+        )
         .route("/api/detail", get(detail))
         .route("/api/events", get(events))
         .route("/api/say", post(say))
@@ -516,6 +527,65 @@ async fn storage_api(State(app): State<Arc<App>>) -> Response {
         Ok(report) => Json(report).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect storage").into_response(),
     }
+}
+
+fn otel_authorized(app: &App, headers: &HeaderMap) -> bool {
+    let got = headers
+        .get(crate::otel::OTEL_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    !got.is_empty() && got == app.token
+}
+
+async fn otel_traces_ingest(
+    State(app): State<Arc<App>>,
+    req: Request<Body>,
+) -> Response {
+    if !otel_authorized(&app, req.headers()) {
+        return (StatusCode::FORBIDDEN, "invalid or missing x-trio-otel header").into_response();
+    }
+    let bytes = match axum::body::to_bytes(req.into_body(), crate::otel::MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "payload exceeds 512 KiB").into_response(),
+    };
+    let payload: serde_json::Value = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(_) => return (StatusCode::BAD_REQUEST, "invalid JSON").into_response(),
+    };
+    let mut store = app.otel.lock().expect("otel lock");
+    let _ = store.ingest_traces(&payload);
+    (StatusCode::OK, Json(serde_json::json!({}))).into_response()
+}
+
+async fn otel_metrics_ingest(
+    State(app): State<Arc<App>>,
+    req: Request<Body>,
+) -> Response {
+    if !otel_authorized(&app, req.headers()) {
+        return (StatusCode::FORBIDDEN, "invalid or missing x-trio-otel header").into_response();
+    }
+    let bytes = match axum::body::to_bytes(req.into_body(), crate::otel::MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "payload exceeds 512 KiB").into_response(),
+    };
+    let payload: serde_json::Value = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(_) => return (StatusCode::BAD_REQUEST, "invalid JSON").into_response(),
+    };
+    let mut store = app.otel.lock().expect("otel lock");
+    let _ = store.ingest_metrics(&payload);
+    (StatusCode::OK, Json(serde_json::json!({}))).into_response()
+}
+
+async fn otel_api(State(app): State<Arc<App>>) -> Response {
+    let report = app.otel.lock().expect("otel lock").report();
+    let host = app.hosts.first().map(String::as_str).unwrap_or("127.0.0.1:8964");
+    let mut v = serde_json::to_value(&report).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("otlp_endpoint".into(), serde_json::json!(format!("http://{host}")));
+        obj.insert("header_name".into(), serde_json::json!(crate::otel::OTEL_HEADER));
+    }
+    Json(v).into_response()
 }
 
 async fn version_api() -> Response {
@@ -1052,7 +1122,7 @@ mod tests {
         let before = room.seen.clone();
         let rev = room.rev;
         let (tx, mut rx) = broadcast::channel(16);
-        let app = Arc::new(App { room: Mutex::new(room), token: "t".into(), hosts: vec!["localhost:8964".into()], tx, wake: tokio::sync::Notify::new(), room_id: "r".into(), snapshot: Mutex::new(None) });
+        let app = Arc::new(App { room: Mutex::new(room), token: "t".into(), hosts: vec!["localhost:8964".into()], tx, wake: tokio::sync::Notify::new(), room_id: "r".into(), snapshot: Mutex::new(None), otel: Mutex::new(crate::otel::OtelStore::new()) });
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, HeaderValue::from_static("http://localhost:8964"));
         let response = seen(State(app.clone()), headers.clone(), Json(SeenReq { token: "t".into(), upto: None })).await;
@@ -1081,7 +1151,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".trio")).unwrap();
         std::fs::write(root.join(".trio").join("room.toml"), "hop_budget = 3\n").unwrap();
         let (tx, _) = broadcast::channel(16);
-        let app = Arc::new(App { room: Mutex::new(Room::open(&root).unwrap()), token: "t".into(), hosts: vec![], tx, wake: tokio::sync::Notify::new(), room_id: "r".into(), snapshot: Mutex::new(None) });
+        let app = Arc::new(App { room: Mutex::new(Room::open(&root).unwrap()), token: "t".into(), hosts: vec![], tx, wake: tokio::sync::Notify::new(), room_id: "r".into(), snapshot: Mutex::new(None), otel: Mutex::new(crate::otel::OtelStore::new()) });
         let a = body(&app).await;
         let b = body(&app).await;
         assert_eq!(a.as_ptr(), b.as_ptr(), "an unchanged room was serialized again");
@@ -1102,7 +1172,7 @@ mod tests {
         let mut room = Room::open(&root).unwrap();
         room.tick();
         let (tx, mut rx) = broadcast::channel(16);
-        let app = Arc::new(App { room: Mutex::new(room), token: "t".into(), hosts: vec![], tx, wake: tokio::sync::Notify::new(), room_id: "r".into(), snapshot: Mutex::new(None) });
+        let app = Arc::new(App { room: Mutex::new(room), token: "t".into(), hosts: vec![], tx, wake: tokio::sync::Notify::new(), room_id: "r".into(), snapshot: Mutex::new(None), otel: Mutex::new(crate::otel::OtelStore::new()) });
         // A session joins while no ticker runs; the next state request sees it first.
         std::fs::write(root.join(".trio").join("attached").join("claude.json"), r#"{"surface":"claude","session":"s","since":"t"}"#).unwrap();
         let _ = state(State(app.clone())).await.into_response();

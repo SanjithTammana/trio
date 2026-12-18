@@ -8,6 +8,7 @@ import {
   fetchGroups,
   fetchMarkdownFile,
   fetchMarkdownList,
+  fetchOtel,
   fetchPrStatus,
   fetchSpend,
   fetchTools,
@@ -20,6 +21,7 @@ import {
   type DiffView,
   type FileView,
   type GroupCfg,
+  type OtelReport,
   type PrStatus,
   type SafeConfig,
   type SafeConfigPatch,
@@ -44,6 +46,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
   const [grpMsg, setGrpMsg] = useState<string | null>(null);
   const [files, setFiles] = useState<CardState<string[]>>(initCard);
   const [pr, setPr] = useState<CardState<PrStatus>>(initCard);
+  const [otel, setOtel] = useState<CardState<OtelReport>>(initCard);
   const [selectedFile, setSelectedFile] = useState<string>('');
   const [fileView, setFileView] = useState<FileView | null>(null);
   const [diffView, setDiffView] = useState<DiffView | null>(null);
@@ -95,6 +98,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
     setGroups((p) => ({ ...p, loading: true, error: null }));
     setFiles((p) => ({ ...p, loading: true, error: null }));
     setPr((p) => ({ ...p, loading: true, error: null }));
+    setOtel((p) => ({ ...p, loading: true, error: null }));
 
     // Server REPORT_SEM allows 2 concurrent report jobs; stagger into pairs so we never 503 ourselves.
     await Promise.all([
@@ -116,6 +120,8 @@ export function Harness({ room, token }: { room: string; token: string }) {
       runCard((sig) => fetchGroups(sig).then((r) => r.groups), setGroups, signal),
       runCard(fetchPrStatus, setPr, signal),
     ]);
+    if (signal.aborted) return;
+    await runCard(fetchOtel, setOtel, signal);
   }, []);
 
   const onSaveGroup = async (e: React.FormEvent) => {
@@ -252,7 +258,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
   };
 
   const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
-  const anyLoading = spend.loading || cache.loading || tools.loading || automate.loading || config.loading || groups.loading || files.loading || pr.loading;
+  const anyLoading = spend.loading || cache.loading || tools.loading || automate.loading || config.loading || groups.loading || files.loading || pr.loading || otel.loading;
 
   return (
     <section className="harness" aria-label="Harness analytics and configuration">
@@ -540,6 +546,46 @@ export function Harness({ room, token }: { room: string; token: string }) {
             </ul>
           ) : (
             !groups.error && <p className="harness-muted">No subproject groups configured yet.</p>
+          )}
+        </article>
+
+        <article className="harness-card harness-wide">
+          <h3>Live OTLP &amp; Adaptive Insights</h3>
+          {otel.error && <p className="harness-err" role="alert">{otel.error}</p>}
+          {otel.loading && !otel.data && <p className="harness-muted" role="status">Loading live OTLP telemetry…</p>}
+          {otel.data && (
+            <>
+              <div className="harness-row">
+                <span>
+                  Spans: <strong>{otel.data.spans_buffered}</strong> ({otel.data.total_spans_ingested} total) ·
+                  Metrics: <strong>{otel.data.metrics_ingested}</strong> ·
+                  Errors: <strong>{otel.data.error_spans}</strong>
+                </span>
+                <span className="harness-muted">
+                  <code>{otel.data.otlp_endpoint}/v1/traces</code> (header <code>{otel.data.header_name}</code>)
+                </span>
+              </div>
+              {otel.data.optimizations.length > 0 ? (
+                <ul className="harness-list">
+                  {otel.data.optimizations.map((opt, idx) => (
+                    <li key={`${opt.kind}-${idx}`}>
+                      <strong>{opt.kind}</strong>: {opt.summary} <span className="harness-muted">{opt.action}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="harness-muted">
+                  {otel.data.spans_buffered === 0
+                    ? 'No live OTLP spans ingested yet. Run `trio otel` for Claude Code / Codex setup env vars.'
+                    : 'No adaptive optimization triggers on current live spans.'}
+                </p>
+              )}
+              {otel.data.tools.length > 0 && (
+                <p className="harness-muted">
+                  Top tools: {otel.data.tools.slice(0, 5).map((t) => `${t.name} (${t.calls}x, ${t.avg_duration_ms}ms${t.errors ? `, ${t.errors} err` : ''})`).join(' · ')}
+                </p>
+              )}
+            </>
           )}
         </article>
 

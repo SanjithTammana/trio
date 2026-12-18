@@ -555,3 +555,47 @@ export interface PrStatus {
 }
 
 export const fetchPrStatus = (signal?: AbortSignal) => fetchJson<PrStatus>('/api/pr', signal);
+
+export interface OtelModelStats {
+  model: string;
+  spans: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  avg_duration_ms: number;
+  errors: number;
+}
+
+export interface OtelToolStats {
+  name: string;
+  calls: number;
+  errors: number;
+  total_duration_ms: number;
+  avg_duration_ms: number;
+}
+
+export interface OtelOptimization {
+  kind: string;
+  severity: string;
+  summary: string;
+  action: string;
+}
+
+export interface OtelReport {
+  spans_buffered: number;
+  total_spans_ingested: number;
+  metrics_ingested: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cache_read_tokens: number;
+  total_cache_write_tokens: number;
+  error_spans: number;
+  models: OtelModelStats[];
+  tools: OtelToolStats[];
+  optimizations: OtelOptimization[];
+  otlp_endpoint: string;
+  header_name: string;
+}
+
+export const fetchOtel = (signal?: AbortSignal) => fetchJson<OtelReport>('/api/otel', signal);
