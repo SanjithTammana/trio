@@ -344,3 +344,96 @@ export function components(touches: Record<string, Touch[]>, branches: string[])
   }
   return out;
 }
+
+export interface AgentSpendReport {
+  runs: number;
+  failed_runs: number;
+  secs: number;
+  cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cache_hit_ratio: number;
+}
+
+export interface SpendReport {
+  room: string;
+  total_runs: number;
+  total_failed_runs: number;
+  total_secs: number;
+  total_cost_usd: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cache_read_tokens: number;
+  total_cache_write_tokens: number;
+  cache_hit_ratio: number;
+  agents: Record<string, AgentSpendReport>;
+  hints: string[];
+}
+
+export interface CacheReport {
+  room: string;
+  enabled: boolean;
+  active_enabled: boolean;
+  restart_required: boolean;
+  root: string;
+  entries: { env: string; path: string; exists: boolean; scope: string }[];
+}
+
+export interface ToolInventory {
+  room: string;
+  disabled_tools: string[];
+  tools: {
+    name: string;
+    bin: string;
+    category: string;
+    purpose: string;
+    install_hint: string;
+    enabled: boolean;
+    installed: boolean;
+    resolved_path?: string;
+  }[];
+}
+
+export interface AutomateReport {
+  room: string;
+  min_count: number;
+  events_scanned: number;
+  suggestions: {
+    pattern: string;
+    count: number;
+    target: string;
+    recommendation: string;
+    sample_summaries: string[];
+    est_saved_tokens: number;
+    est_saved_usd: number;
+  }[];
+}
+
+export interface ContextSlice {
+  room: string;
+  query: string;
+  budget_tokens: number;
+  est_tokens: number;
+  total_available_tokens: number;
+  tokens_saved: number;
+  included: { skill: string; block: string | null; path: string; score: number; est_tokens: number; body: string }[];
+  skipped: { skill: string; block: string | null; reason: string; est_tokens: number }[];
+}
+
+async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const r = await fetch(url, { signal });
+  if (!r.ok) {
+    const msg = await r.text().catch(() => '');
+    throw new Error(msg.trim() || `${url}: ${r.status}`);
+  }
+  return r.json();
+}
+
+export const fetchSpend = (signal?: AbortSignal) => fetchJson<SpendReport>('/api/spend', signal);
+export const fetchCache = (signal?: AbortSignal) => fetchJson<CacheReport>('/api/cache', signal);
+export const fetchTools = (signal?: AbortSignal) => fetchJson<ToolInventory>('/api/tools', signal);
+export const fetchAutomate = (signal?: AbortSignal) => fetchJson<AutomateReport>('/api/automate', signal);
+export const fetchContext = (query: string, budget = 4000, signal?: AbortSignal) =>
+  fetchJson<ContextSlice>(`/api/context?q=${encodeURIComponent(query)}&budget=${encodeURIComponent(String(budget))}`, signal);

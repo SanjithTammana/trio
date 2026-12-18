@@ -5,19 +5,23 @@ import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Chat } from './Chat';
 import { Graph, type Pick } from './Graph';
+import { Harness } from './Harness';
 import { Markdown } from './Detail';
 import { State, Who } from './glyph';
 import { morph, unmorph } from './motion';
 import { STATE_LABEL, components, decideGate, liveLine, steer, fetchDetail, findModel, fetchModels, fetchRooms, hhmm, openRoom, lanes, nameOf, setAgentModel, setPaused, timeLabel, usageSource, usageWhy, useSnapshot, type Catalogs, type Gate, type Message, type RoomSummary, type Snapshot, type Usage } from './api';
 
 type Panel = { kind: 'message'; m: Message; key: string } | (Pick & { key: string }) | null;
-type View = 'chat' | 'map';
+type View = 'chat' | 'map' | 'harness';
+
+const parseHash = (): View =>
+  location.hash === '#map' ? 'map' : location.hash === '#harness' ? 'harness' : 'chat';
 
 const keyOf = (p: Pick) => `${p.kind === 'component' ? 'c' : p.kind === 'branch' ? 'b' : 'i'}:${p.id}`;
 
 export default function App() {
   const snap = useSnapshot();
-  const [view, setView] = useState<View>(() => (location.hash === '#map' ? 'map' : 'chat'));
+  const [view, setView] = useState<View>(parseHash);
   const [panel, setPanel] = useState<Panel>(null);
   const [island, setIsland] = useState(false);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -26,7 +30,7 @@ export default function App() {
 
   useEffect(() => { history.replaceState(null, '', `#${view}`); }, [view]);
   useEffect(() => {
-    const on = () => setView(location.hash === '#map' ? 'map' : 'chat');
+    const on = () => setView(parseHash());
     window.addEventListener('hashchange', on);
     return () => window.removeEventListener('hashchange', on);
   }, []);
@@ -56,6 +60,7 @@ export default function App() {
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === '/') { e.preventDefault(); setView('chat'); requestAnimationFrame(() => composer.current?.focus()); }
       else if (e.key === 'g') setView('map');
+      else if (e.key === 'h') setView('harness');
       else if (e.key === 'c') setView('chat');
     };
     window.addEventListener('keydown', onKey);
@@ -72,19 +77,36 @@ export default function App() {
         <div className="island-slot">
           <Island snap={snap} open={island} onToggle={toggleIsland} />
         </div>
-        <nav className="views" role="tablist" aria-label="View">
-          <button role="tab" aria-selected={view === 'chat'} onClick={() => setView('chat')}>Chat<kbd>c</kbd></button>
-          <button role="tab" aria-selected={view === 'map'} onClick={() => setView('map')}>Map<kbd>g</kbd></button>
+        <nav
+          className="views"
+          role="tablist"
+          aria-label="View"
+          onKeyDown={(e) => {
+            const order: View[] = ['chat', 'map', 'harness'];
+            const idx = order.indexOf(view);
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault();
+              const next = order[(idx + (e.key === 'ArrowRight' ? 1 : order.length - 1)) % order.length];
+              setView(next);
+              document.getElementById(`tab-${next}`)?.focus();
+            }
+          }}
+        >
+          <button id="tab-chat" role="tab" aria-selected={view === 'chat'} aria-controls="main-view" tabIndex={view === 'chat' ? 0 : -1} onClick={() => setView('chat')}>Chat<kbd>c</kbd></button>
+          <button id="tab-map" role="tab" aria-selected={view === 'map'} aria-controls="main-view" tabIndex={view === 'map' ? 0 : -1} onClick={() => setView('map')}>Map<kbd>g</kbd></button>
+          <button id="tab-harness" role="tab" aria-selected={view === 'harness'} aria-controls="main-view" tabIndex={view === 'harness' ? 0 : -1} onClick={() => setView('harness')}>Harness<kbd>h</kbd></button>
         </nav>
       </header>
 
-      <main className={`main ${panel ? 'with-panel' : ''}`}>
+      <main id="main-view" role="tabpanel" aria-labelledby={`tab-${view}`} className={`main ${panel && view !== 'harness' ? 'with-panel' : ''}`}>
         {view === 'chat' ? (
           <Chat snap={snap} composerRef={composer} onOpen={(m, el, pointer) => open({ kind: 'message', m, key: m.id }, el, pointer)} />
-        ) : (
+        ) : view === 'map' ? (
           <Graph snap={snap} selected={panel && panel.kind !== 'message' ? panel.key : null} onSelect={(p, el, pointer) => open({ ...p, key: keyOf(p) }, el, pointer)} />
+        ) : (
+          <Harness room={snap.room} />
         )}
-        {panel && (
+        {panel && view !== 'harness' && (
           <aside className="panel" aria-label="Details">
             <button className="close" onClick={(e) => close(e.detail > 0)} aria-label="Close (Esc)">×</button>
             <PanelBody snap={snap} panel={panel} me={me} go={(p) => setPanel({ ...p, key: keyOf(p) })} openMessage={(m) => setPanel({ kind: 'message', m, key: m.id })} />

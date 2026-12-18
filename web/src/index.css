@@ -350,3 +350,35 @@ button.bar:hover .lbl { text-decoration: underline; text-decoration-color: var(-
 .steer-row button[aria-pressed="true"] { border-color: var(--ink); }
 .steer .notes { margin: 4px 0; padding-left: 18px; font-size: 13px; color: var(--ink-2); }
 .steer .err { font-size: 12px; color: var(--accent); }
+
+.harness { padding: 16px 14px 36px; max-width: 1120px; margin: 0 auto; overflow-y: auto; height: 100%; }
+.harness-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
+.harness-head h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.harness-sub { margin: 4px 0 0; font-size: 13px; color: var(--ink-2); }
+.harness-btn { padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+.harness-btn:disabled { opacity: 0.55; cursor: default; }
+.harness-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 14px; }
+.harness-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 14px 16px; min-width: 0; }
+.harness-card h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; }
+.harness-wide { grid-column: 1 / -1; }
+.harness-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.harness-stats > div { background: var(--sunk); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.harness-stats span { font-size: 11px; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.04em; }
+.harness-stats strong { font-size: 14px; font-family: var(--mono); }
+.harness-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0; }
+.harness-table th, .harness-table td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); }
+.harness-table th { color: var(--ink-2); font-weight: 500; font-size: 12px; }
+.harness-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.harness-list li { border-top: 1px solid var(--line); padding-top: 8px; }
+.harness-list li:first-child { border-top: 0; padding-top: 0; }
+.harness-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.harness-badge { font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--ink-2); }
+.harness-badge.is-on { border-color: var(--ink); color: var(--ink); }
+.harness-badge.is-off { opacity: 0.6; }
+.harness-muted { color: var(--ink-2); font-size: 12px; margin: 4px 0 0; }
+.harness-path { font-family: var(--mono); font-size: 11px; color: var(--ink-3); word-break: break-all; margin-top: 2px; }
+.harness-err { color: var(--accent); font-size: 13px; margin: 8px 0; }
+.harness-form { display: flex; gap: 8px; flex-wrap: wrap; }
+.harness-form input { flex: 1; min-width: 220px; padding: 6px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; }
+.harness-form select { padding: 6px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; }
+.harness-ctx { margin-top: 12px; }
