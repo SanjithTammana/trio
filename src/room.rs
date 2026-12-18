@@ -3423,7 +3423,7 @@ mod tests {
             let mut wake = vec!["cmd".to_string(), "/C".into(), format!("echo {reply}& exit {code}")];
             #[cfg(unix)]
             // A reply may hold an apostrophe ("You've hit..."): close, escape, reopen the quote.
-            let mut wake = vec!["sh".to_string(), "-c".into(), format!("echo '{}'; exit {code}", reply.replace('\'', "'\\''"))];
+            let mut wake = vec!["sh".to_string(), "-c".into(), format!("echo '{}'; exit {code}", reply.replace('\'', "'\\''").replace("%CLAUDE_AUTOCOMPACT_PCT_OVERRIDE%", "'\"$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE\"'"))];
             // A reply naming `{session}` stands for an agent that resumes it: give the wake the
             // selector (`cmd /C` and `sh -c` ignore the extra arguments).
             if reply.contains("{session}") {
@@ -3540,22 +3540,26 @@ mod tests {
     async fn a_reroute_carries_the_packet_and_the_full_window() {
         let (root, mut room) = room_with("reroute-packet", &[("claude", "You've hit your session limit - resets 3:45pm", 1), ("codex", "Taking it. {session}", 0)]);
         room.tick();
+        // The item and its history: Claude claimed it, said where it stands, the human set a rule.
+        room.say("claude", "claim XF1: parser rewrite", Some("Split the tokenizer out; tests in parser_test.rs still fail on unicode.".into())).unwrap();
+        room.tick();
+        room.control("constrain", "XF1", Some("keep the public API")).unwrap();
+        room.tick();
         room.say(&room.me(), "@claude look at XF1", None).unwrap();
         room.tick();
         settle(&mut room).await;
         let p = prompt_for(&room, "codex");
         assert!(p.contains("Handoff:") && p.contains("This message was for Claude"), "{p}");
+        assert!(p.contains("- XF1:") && p.contains("Claude claimed it") && p.contains(&format!("Decisions and steps: {}: keep the public API", room.me())), "the item's state and decisions: {p}");
+        assert!(p.contains("Claude's last reply") && p.contains("still fail on unicode"), "what Claude left: {p}");
         assert!(p.contains("Recent messages for you") && p.contains("Your final answer is posted"), "{p}");
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
     async fn a_full_context_compacts_at_the_start_of_the_next_wake() {
-        // The Windows fixture's `echo` expands the variable the run got; the Unix one quotes it.
-        #[cfg(windows)]
+        // The fixture's `echo` prints the variable the run got (`%..%` reads as `$..` on Unix).
         let reply = "ok %CLAUDE_AUTOCOMPACT_PCT_OVERRIDE% {session}";
-        #[cfg(unix)]
-        let reply = "ok {session}";
         let (root, mut room) = room_with("compact", &[("claude", reply, 0), ("codex", "fine", 0)]);
         room.tick();
         let me = room.me();
@@ -3565,7 +3569,6 @@ mod tests {
         room.context.insert("claude".into(), (session, crate::usage::Tokens { context: Some(160_000), window: Some(200_000), ..Default::default() }));
         let ledger = say_and_settle(&root, &mut room, &me, "@claude two").await;
         assert!(ledger.contains("context is 80% full: it compacts before this task"), "{ledger}");
-        #[cfg(windows)]
         assert!(room.messages(50).iter().any(|m| m.summary.contains("ok 75")), "the CLI was asked to compact at 75%");
         assert!(prompt_for(&room, "claude").contains("Your final answer is posted"), "the contract goes with a compaction");
         // Turned off in room.toml: never.

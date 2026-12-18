@@ -621,15 +621,30 @@ mod tests {
         let s = Server { provider: "trio-ollama".into(), label: "Ollama".into(), base: "http://127.0.0.1:11434/v1".into(), port: 11434, models: vec!["chat-a:b".into(), "chat-a-b".into(), "chat-a.b".into()], ..Server::default() };
         let h: Vec<String> = agents(std::slice::from_ref(&s)).into_iter().map(|a| a.handle).collect();
         assert_eq!(h, ["ollama-chat-a-b", "ollama-chat-a-b-2", "ollama-chat-a-b-3"]);
-        let c = agent_config(&merged_config(None, &[s]), "trio-ollama/chat-a:b");
+        let c = agent_config(&merged_config(None, std::slice::from_ref(&s)), "trio-ollama/chat-a:b");
         for k in ["/model", "/small_model", "/agent/title/model", "/agent/summary/model", "/agent/compaction/model"] {
             assert_eq!(c.pointer(k).and_then(Value::as_str), Some("trio-ollama/chat-a:b"), "{k}: nothing OpenCode does on its own may use another model");
         }
         assert!(c.pointer("/provider/trio-ollama").is_some());
-        // The file follows the model, not its place in the list or its handle.
-        let d = Path::new("d");
-        assert_eq!(agent_file(d, "chat-a:b"), agent_file(d, "chat-a:b"));
-        assert_ne!(agent_file(d, "chat-a:b"), agent_file(d, "chat-a-b"));
+        // The file follows the model, not its place in the list or its handle: rediscovery in
+        // another order (which also swaps the colliding handles) keeps each model's path.
+        let dir = std::env::temp_dir().join(format!("trio-stable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("local.json");
+        let first = agents(std::slice::from_ref(&s));
+        let at_first: Vec<(String, PathBuf)> = first.iter().map(|a| a.model.clone()).zip(save_at(&path, std::slice::from_ref(&s), &first).into_iter().map(Option::unwrap)).collect();
+        let mut again = s.clone();
+        again.models.reverse();
+        let second = agents(std::slice::from_ref(&again));
+        assert_ne!(first.iter().map(|a| (&a.handle, &a.model)).collect::<Vec<_>>(), second.iter().map(|a| (&a.handle, &a.model)).collect::<Vec<_>>(), "the handles moved");
+        let at_second: Vec<(String, PathBuf)> = second.iter().map(|a| a.model.clone()).zip(save_at(&path, std::slice::from_ref(&again), &second).into_iter().map(Option::unwrap)).collect();
+        for (model, p) in &at_first {
+            let (_, p2) = at_second.iter().find(|(m, _)| m == model).unwrap();
+            assert_eq!(p, p2, "{model} keeps its file");
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(p2).unwrap()).unwrap();
+            assert_eq!(v["model"].as_str(), Some(model.as_str()), "and the file still runs {model}");
+        }
+        std::fs::remove_dir_all(dir).ok();
         assert!(env(Path::new("x.json")).contains(&"OPENCODE_DISABLE_PROJECT_CONFIG=true".to_string()), "a repository's own opencode.json cannot redirect the provider");
     }
 

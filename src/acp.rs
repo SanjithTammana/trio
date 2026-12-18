@@ -88,17 +88,7 @@ pub fn cmd_run(args: &[String]) -> Result<(), String> {
     let mut prompt = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut prompt).map_err(|e| e.to_string())?;
     let mut session = opts.session.clone().unwrap_or_default();
-    // A local model whose server is down fails here at once, not after the agent's own retries.
-    let ready = crate::local::preflight(opts.model.as_deref(), &opts.env).and_then(|()| local_endpoint(&opts.argv, opts.model.as_deref(), &opts.env));
-    let (out, cost, guarded, context, usage) = match ready.and_then(|()| Conn::start(&opts.argv, &opts.env)) {
-        Ok(mut c) => {
-            let out = c.turn(&opts, prompt.trim_end(), &mut session);
-            let (cost, guarded, context, usage) = (c.cost, c.guarded, c.context, c.usage.take());
-            c.stop();
-            (out, cost, guarded, context, usage)
-        }
-        Err(e) => (Err(e), None, false, None, None),
-    };
+    let (out, cost, guarded, context, usage) = attempt(&opts, prompt.trim_end(), &mut session);
     // Spend counts even when the turn failed after it.
     // Keyed by the agent's command too: two agents may hand out the same session id.
     let key = format!("{}\u{1f}{session}", serde_json::to_string(&opts.argv).unwrap_or_default());
@@ -143,6 +133,26 @@ fn add_usage(v: &mut Value, context: Option<(u64, u64)>, usage: Option<&Value>) 
     v["usage"] = Value::Object(t);
     if context.is_none() {
         v["context_used"] = json!(input.unwrap_or(0) + read.unwrap_or(0) + write.unwrap_or(0));
+    }
+}
+
+/// What one turn gave: the reply (or error), the session's cost, whether it stayed read-only,
+/// its context fill and the prompt's usage.
+type Attempt = (Result<(String, bool), String>, Option<f64>, bool, Option<(u64, u64)>, Option<Value>);
+
+/// One turn, started only once the checks pass: a local model whose server is down fails here at
+/// once, not after the agent's own retries, and a local model whose resolved address is not on
+/// this machine is never started at all.
+fn attempt(opts: &Opts, prompt: &str, session: &mut String) -> Attempt {
+    let ready = crate::local::preflight(opts.model.as_deref(), &opts.env).and_then(|()| local_endpoint(&opts.argv, opts.model.as_deref(), &opts.env));
+    match ready.and_then(|()| Conn::start(&opts.argv, &opts.env)) {
+        Ok(mut c) => {
+            let out = c.turn(opts, prompt, session);
+            let (cost, guarded, context, usage) = (c.cost, c.guarded, c.context, c.usage.take());
+            c.stop();
+            (out, cost, guarded, context, usage)
+        }
+        Err(e) => (Err(e), None, false, None, None),
     }
 }
 
@@ -1068,6 +1078,9 @@ mod tests {
         if !std::env::args().any(|a| a == FAKE) {
             return;
         }
+        if let Ok(mark) = std::env::var("FAKE_ACP_MARK") {
+            let _ = std::fs::write(mark, "started");
+        }
         let switch = std::env::var("FAKE_ACP_SWITCH").is_ok();
         let mut out = std::io::stdout();
         let mut say = |v: Value| {
@@ -1178,6 +1191,33 @@ mod tests {
         let (_, r, _, _) = run(&opts(None, None), "x", &[("FAKE_ACP_STOP".into(), "max_tokens".into())]);
         let (text, err) = r.unwrap();
         assert!(err && text == "the agent stopped (max_tokens) before finishing its answer", "{text}");
+    }
+
+    #[test]
+    fn a_failed_preflight_refuses_before_the_agent_is_started() {
+        let dir = std::env::temp_dir().join(format!("trio-acp-pre-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Trio's config names a server on a port nobody listens on.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let cfg = dir.join("local.json");
+        std::fs::write(&cfg, json!({ "provider": { "trio-down": { "options": { "baseURL": format!("http://127.0.0.1:{closed}/v1") }, "models": { "m": {} } } } }).to_string()).unwrap();
+        let mark = dir.join("started");
+        let mut o = opts(None, Some("trio-down/m"));
+        o.env = vec![("OPENCODE_CONFIG".into(), cfg.display().to_string()), ("FAKE_ACP_MARK".into(), mark.display().to_string())];
+        let mut session = String::new();
+        let (out, ..) = attempt(&o, "hi", &mut session);
+        let err = out.unwrap_err();
+        assert!(crate::usage::limit_stop(&err, chrono::Local::now()).is_some(), "out for now: {err}");
+        // A started agent writes its mark within a moment (the control below shows it does).
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!mark.exists(), "the agent was never started");
+        // The same agent with a model that needs no check does start.
+        let mut ok = opts(None, None);
+        ok.env = vec![("FAKE_ACP_MARK".into(), mark.display().to_string())];
+        assert!(attempt(&ok, "hi", &mut String::new()).0.is_ok());
+        assert!(mark.exists(), "the marker works");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
