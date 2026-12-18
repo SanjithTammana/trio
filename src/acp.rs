@@ -97,6 +97,8 @@ pub fn cmd_run(args: &[String]) -> Result<(), String> {
         Ok((reply, refused)) => (reply, refused),
         Err(e) => (e, true),
     };
+    // The reply is posted to the room: an error a proxy or server echoed could carry the key.
+    let reply = redact_key(reply, crate::local::unsloth_key().as_deref());
     let mut v = json!({ "type": "result", "result": reply, "is_error": is_error, "session_id": session, "read_only_mode": guarded });
     if let Some(c) = cost {
         v["total_cost_usd"] = json!(c);
@@ -104,6 +106,14 @@ pub fn cmd_run(args: &[String]) -> Result<(), String> {
     add_usage(&mut v, context, usage.as_ref());
     println!("{v}");
     Ok(())
+}
+
+/// `text` with every copy of the API key replaced, so a key never reaches the room.
+fn redact_key(text: String, key: Option<&str>) -> String {
+    match key.map(str::trim).filter(|k| k.len() >= 8) {
+        Some(k) if text.contains(k) => text.replace(k, "[api key removed]"),
+        _ => text,
+    }
 }
 
 /// The turn's tokens and context fill, in the result's Claude-like fields (`usage.rs` reads
@@ -960,6 +970,14 @@ fn registry() -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_echoed_key_never_reaches_the_room() {
+        let k = "sk-unsloth-abcdef123456";
+        assert_eq!(redact_key(format!("401 from proxy: Bearer {k} rejected ({k})"), Some(k)), "401 from proxy: Bearer [api key removed] rejected ([api key removed])");
+        assert_eq!(redact_key("fine".into(), Some(k)), "fine");
+        assert_eq!(redact_key("a b".into(), Some(" ")), "a b", "a blank or tiny key removes nothing");
+    }
 
     #[test]
     fn only_this_machine_counts_as_local() {
