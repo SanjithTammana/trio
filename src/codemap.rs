@@ -637,4 +637,31 @@ mod tests {
         assert!(imps.contains(&"os".to_string()));
         assert!(imps.contains(&"utils".to_string()));
     }
+
+    #[test]
+    fn incremental_refresh_equals_cold_rebuild() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("trio-codemap-eq-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "pub fn one() {}\n").unwrap();
+        std::fs::write(root.join("src/b.rs"), "use crate::a;\npub fn two() {}\n").unwrap();
+        let _ = refresh(&root).unwrap();
+
+        // Mutate one file, add one file, delete one file.
+        std::fs::write(root.join("src/a.rs"), "pub fn one_v2() {}\npub struct S;\n").unwrap();
+        std::fs::write(root.join("src/c.py"), "def greet():\n    pass\n").unwrap();
+        std::fs::remove_file(root.join("src/b.rs")).unwrap();
+
+        let (inc, stats) = refresh(&root).unwrap();
+        assert_eq!(stats.reparsed, 2);
+        assert_eq!(stats.removed, 1);
+
+        let _ = std::fs::remove_file(root.join(INDEX_REL));
+        let (cold, _) = refresh(&root).unwrap();
+        assert_eq!(inc.files, cold.files);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

@@ -2,7 +2,8 @@
 // Route changed files to the checks that cover them, run those, and time them.
 //
 //   node scripts/check.mjs            # files changed since HEAD (staged, unstaged, untracked)
-//   node scripts/check.mjs --all      # everything
+//   node scripts/check.mjs --landing  # fast inner-loop gate (explicitly stamps omitted slow tests & crawl)
+//   node scripts/check.mjs --all      # everything (full release gate)
 //   node scripts/check.mjs --since <rev>
 //
 // Rust: clippy always; then the tests of each changed module (`<module>::`), or the whole suite
@@ -15,12 +16,21 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 
 // Modules most others depend on: a change there can break any test.
 const SHARED = new Set(['main', 'model', 'argv', 'paths', 'harness', 'agent', 'source']);
+// Slowest integration tests omitted only in `--landing` mode (always stamped on the final line).
+const LANDING_SKIP = [
+  'room::tests::a_recreated_ref_retires_its_old_generation_and_keeps_ledger_ids_unique',
+  'rewind::tests::restore_reverts_commits_edits_untracked_and_deleted_files',
+  'gitwatch::tests::tips_emit_changes_merges_and_deletions_once',
+  'room::tests::modes_cut_a_worktree_commit_or_gate_and_never_touch_main',
+  'rewind::tests::snapshot_captures_tracked_and_untracked_without_touching_index_head_or_stash',
+];
 const args = process.argv.slice(2);
 const sinceAt = args.indexOf('--since');
 const all = args.includes('--all');
+const landing = args.includes('--landing') && !all;
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8' }).split('\n').filter(Boolean);
-const changed = all ? ['src/main.rs', 'web/src/x'] : [
+const changed = (all || landing) ? ['src/main.rs', 'web/src/x'] : [
   ...git('diff', '--name-only', sinceAt >= 0 ? args[sinceAt + 1] : 'HEAD'),
   ...git('ls-files', '--others', '--exclude-standard'),
 ];
@@ -60,12 +70,13 @@ if (rust.length) {
   }
   const mods = new Set(rust.map((f) => f.replace(/^src\//, '').replace(/(\/mod)?\.rs$/, '').replace(/\//g, '::')));
   // Cargo takes one test filter: more than one changed module runs everything.
-  const full = all || mods.size > 1 || [...mods].some((m) => SHARED.has(m.split('::')[0])) || rust.some(wide);
+  const full = all || landing || mods.size > 1 || [...mods].some((m) => SHARED.has(m.split('::')[0])) || rust.some(wide);
   const filters = full ? [] : [...mods].map((m) => `${m}::`);
+  const skipArgs = landing ? LANDING_SKIP.flatMap((t) => ['--skip', t]) : [];
   // The crawler is the slowest test and mostly waits on frames: it runs in its own process while
   // the rest of the suite runs. Build everything first (it needs the server binary), so the two
   // cargo runs do not race to compile.
-  const crawls = full || mods.has('crawl') || rust.some((f) => f.startsWith('app/'));
+  const crawls = !landing && (full || mods.has('crawl') || rust.some((f) => f.startsWith('app/')));
   let crawl = null;
   let crawlStart = 0;
   if (crawls) {
@@ -85,7 +96,8 @@ if (rust.length) {
       c.on('close', (code) => resolve({ ok: code === 0, out }));
     });
   }
-  const t = run(`tests ${full ? '(all)' : filters.join(' ')}`, 'cargo', ['test', '--release', '--workspace', ...filters, '--', '--skip', 'crawl::', '-Z', 'unstable-options', '--format', 'json', '--report-time']);
+  const label = landing ? '(landing)' : full ? '(all)' : filters.join(' ');
+  const t = run(`tests ${label}`, 'cargo', ['test', '--release', '--workspace', ...filters, '--', '--skip', 'crawl::', ...skipArgs, '-Z', 'unstable-options', '--format', 'json', '--report-time']);
   const tests = t.out.split('\n').filter((l) => l.startsWith('{')).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((e) => e && e.type === 'test' && e.event !== 'started');
   const failed = tests.filter((e) => e.event === 'failed');
   for (const f of failed) console.log(`  failed: ${f.name}\n${(f.stdout || '').split('\n').slice(-8).join('\n')}`);
@@ -121,5 +133,10 @@ if (web.length) {
 }
 if (!rust.length && !web.length) console.log('nothing to check');
 const bad = results.filter((r) => !r.ok);
-console.log(`${bad.length ? 'FAILED' : 'all green'} in ${((Date.now() - STARTED) / 1000).toFixed(1)}s`);
+const elapsed = ((Date.now() - STARTED) / 1000).toFixed(1);
+if (landing) {
+  console.log(`${bad.length ? 'FAILED' : 'landing green'} in ${elapsed}s — LANDING RUN (skipped control crawl + ${LANDING_SKIP.length} tests: ${LANDING_SKIP.join(', ')}; run --all for full gate)`);
+} else {
+  console.log(`${bad.length ? 'FAILED' : 'all green'} in ${elapsed}s`);
+}
 process.exit(bad.length ? 1 : 0);

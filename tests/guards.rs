@@ -132,3 +132,103 @@ fn every_workflow_job_has_a_time_limit() {
     }
     assert!(missing.is_empty(), "jobs without timeout-minutes:\n{}", missing.join("\n"));
 }
+
+/// Every `.rs` file under `src/` or `app/src/` (except entrypoints and `bin/`) must be declared
+/// via `mod <name>;`, `#[path = "..."]`, or `include!`, so no file silently goes uncompiled.
+#[test]
+fn no_orphan_rust_modules() {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&root().join("src"), &mut files);
+    walk(&root().join("app").join("src"), &mut files);
+    let mut orphans = Vec::new();
+    for p in files {
+        let base = p.file_stem().unwrap().to_string_lossy().to_string();
+        if matches!(base.as_str(), "lib" | "main" | "mod") {
+            continue;
+        }
+        let dir = p.parent().unwrap();
+        if dir.file_name().is_some_and(|n| n == "bin") {
+            continue;
+        }
+        let mut candidates = vec![dir.join("lib.rs"), dir.join("main.rs"), dir.join("mod.rs")];
+        if let Some(name) = dir.file_name() {
+            candidates.push(dir.parent().unwrap_or(dir).join(format!("{}.rs", name.to_string_lossy())));
+        }
+        let mod_pat_a = format!("mod {base};");
+        let mod_pat_b = format!("pub mod {base};");
+        let mod_pat_c = format!("pub(crate) mod {base};");
+        let inc_pat = format!("{base}.rs");
+        let declared = candidates.into_iter().any(|c| {
+            let Ok(text) = std::fs::read_to_string(&c) else {
+                return false;
+            };
+            text.lines().any(|l| {
+                let t = l.trim();
+                !t.starts_with("//")
+                    && (t.starts_with(&mod_pat_a)
+                        || t.starts_with(&mod_pat_b)
+                        || t.starts_with(&mod_pat_c)
+                        || (t.contains("include!") && t.contains(&inc_pat))
+                        || (t.contains("#[path") && t.contains(&inc_pat)))
+            })
+        });
+        if !declared {
+            orphans.push(p.display().to_string());
+        }
+    }
+    assert!(orphans.is_empty(), "orphan .rs modules (not declared via mod/include!/path):\n{}", orphans.join("\n"));
+}
+
+/// Root `Cargo.toml` dependencies must stay inside an explicit lean allowlist.
+#[test]
+fn dependencies_stay_within_allowlist() {
+    let allowlist: &[&str] = &[
+        "axum",
+        "chrono",
+        "futures-util",
+        "mime_guess",
+        "rust-embed",
+        "serde",
+        "serde_json",
+        "tokio",
+        "tokio-stream",
+        "toml",
+        "toml_edit",
+        "libc",
+        "windows-sys",
+    ];
+    let text = std::fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    let mut in_deps = false;
+    let mut unexpected = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            in_deps = t == "[dependencies]" || t.ends_with(".dependencies]");
+            continue;
+        }
+        if in_deps && let Some((k, _)) = t.split_once('=') {
+            let name = k.trim();
+            if !allowlist.contains(&name) {
+                unexpected.push(name.to_string());
+            }
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "unapproved Cargo.toml dependencies (review and update tests/guards.rs allowlist): {}",
+        unexpected.join(", ")
+    );
+}

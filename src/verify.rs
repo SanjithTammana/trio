@@ -246,12 +246,14 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
     let mut fit_csv: Option<String> = None;
     let mut max_time: Option<ComplexityClass> = None;
     let mut max_space: Option<ComplexityClass> = None;
+    let mut do_fault_check = false;
     let mut json_out = false;
 
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json_out = true,
+            "--fault-check" => do_fault_check = true,
             "--stage" => {
                 i += 1;
                 let raw = args.get(i).ok_or("--stage requires a value")?;
@@ -282,6 +284,27 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
             _ => return Err(usage().into()),
         }
         i += 1;
+    }
+
+    if do_fault_check {
+        let report = fault_check()?;
+        if json_out {
+            println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+        } else {
+            println!(
+                "fault-check -> {} ({} cases)",
+                if report.passed { "PASS" } else { "FAIL" },
+                report.cases.len()
+            );
+            for c in &report.cases {
+                println!("  [{}] {}: {}", if c.detected { "OK" } else { "MISS" }, c.name, c.detail);
+            }
+        }
+        return if report.passed {
+            Ok(())
+        } else {
+            Err("one or more planted faults were not detected".into())
+        };
     }
 
     if let Some(csv_path) = fit_csv {
@@ -345,7 +368,86 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
 }
 
 fn usage() -> &'static str {
-    "usage: trio verify [room-dir] [--stage <lint|test|security|prove|complexity>] [--fit-csv <path> [--max-time <O(n)>] [--max-space <O(n)>]] [--json]"
+    "usage: trio verify [room-dir] [--stage <lint|test|security|prove|complexity>] [--fit-csv <path> [--max-time <O(n)>] [--max-space <O(n)>]] [--fault-check] [--json]"
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FaultCase {
+    pub name: &'static str,
+    pub detected: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FaultCheckReport {
+    pub passed: bool,
+    pub cases: Vec<FaultCase>,
+}
+
+/// Planted-fault self-test proving Trio's own verifiers actually fail on injected defects.
+pub fn fault_check() -> Result<FaultCheckReport, String> {
+    let mut cases = Vec::new();
+
+    // 1. Quadratic scaling CSV must be rejected when max_time is O(n).
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!("trio-fault-{}-{nanos}.csv", std::process::id()));
+    let csv = "n,time_ms\n10,1.0\n20,4.0\n40,16.0\n80,64.0\n160,256.0\n320,1024.0\n";
+    std::fs::write(&tmp, csv).map_err(|e| format!("write temp csv: {e}"))?;
+    let fit = fit_csv_report(&tmp, Some(ComplexityClass::Linear), None);
+    let _ = std::fs::remove_file(&tmp);
+    match fit {
+        Ok(r) => {
+            let detected = !r.passed && !r.violations.is_empty();
+            cases.push(FaultCase {
+                name: "complexity_rejects_quadratic_as_linear",
+                detected,
+                detail: format!("fitted {} (passed={}, violations={})", r.time.class, r.passed, r.violations.len()),
+            });
+        }
+        Err(e) => {
+            cases.push(FaultCase {
+                name: "complexity_rejects_quadratic_as_linear",
+                detected: false,
+                detail: format!("unexpected error: {e}"),
+            });
+        }
+    }
+
+    // 2. Invalid stage name must be rejected.
+    let stage_err = validate_stage("bogus_stage");
+    cases.push(FaultCase {
+        name: "validate_stage_rejects_unknown",
+        detected: stage_err.is_err(),
+        detail: if stage_err.is_err() {
+            "rejected bogus_stage as expected".into()
+        } else {
+            "accepted invalid stage!".into()
+        },
+    });
+
+    // 3. Reparse-point scanner must fail closed when cap is exhausted.
+    let cap_dir = std::env::temp_dir().join(format!("trio-fault-cap-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&cap_dir).map_err(|e| e.to_string())?;
+    for i in 0..3 {
+        let _ = std::fs::write(cap_dir.join(format!("f{i}.txt")), "x");
+    }
+    let scan_res = crate::sys::has_reparse_points(&cap_dir, 1);
+    let _ = std::fs::remove_dir_all(&cap_dir);
+    cases.push(FaultCase {
+        name: "reparse_scan_fails_closed_at_cap",
+        detected: scan_res.is_err(),
+        detail: if scan_res.is_err() {
+            "refused partial scan at cap".into()
+        } else {
+            "returned partial scan as success!".into()
+        },
+    });
+
+    let passed = cases.iter().all(|c| c.detected);
+    Ok(FaultCheckReport { passed, cases })
 }
 
 /// Read a scaling CSV (capped at 4 MiB) and fit empirical time/space complexity without printing.
@@ -810,6 +912,13 @@ mod tests {
         assert!(run_stages(&dir, Some("bogus")).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fault_check_catches_all_planted_faults() {
+        let rep = fault_check().unwrap();
+        assert!(rep.passed, "planted fault missed: {rep:?}");
+        assert_eq!(rep.cases.len(), 3);
     }
 
     #[test]

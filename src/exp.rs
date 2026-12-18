@@ -261,9 +261,13 @@ pub fn run_experiment(root: &Path, name: &str, keep: bool, force_sealed: bool) -
     let base_sha = git_ok(root, &["rev-parse", &spec.base_ref])?;
     let sealed = spec.sealed || force_sealed;
     let shared_target_dir = root.join(".trio").join("cache").join("cargo-target");
-    if spec.shared_target {
-        let _ = std::fs::create_dir_all(&shared_target_dir);
-    }
+    let _target_lock = if spec.shared_target {
+        std::fs::create_dir_all(&shared_target_dir).map_err(|e| e.to_string())?;
+        let lock_path = root.join(".trio").join("cache").join("cargo-target.lock");
+        Some(crate::oslock::hold(&lock_path, std::time::Duration::from_secs(5))?)
+    } else {
+        None
+    };
 
     let mut results = Vec::new();
     for v in &spec.variants {
@@ -529,6 +533,21 @@ mod tests {
         // Now unlink safely and confirm target data is still intact.
         unlink_dir_link(&link).unwrap();
         assert!(target.join("precious.txt").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn shared_target_lock_excludes_concurrent_holder() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("trio-exp-lock-{}-{nanos}", std::process::id()));
+        let lock_path = root.join(".trio").join("cache").join("cargo-target.lock");
+        let guard = crate::oslock::hold(&lock_path, std::time::Duration::ZERO).unwrap();
+        assert!(crate::oslock::hold(&lock_path, std::time::Duration::from_millis(20)).is_err());
+        drop(guard);
+        assert!(crate::oslock::hold(&lock_path, std::time::Duration::ZERO).is_ok());
         let _ = std::fs::remove_dir_all(root);
     }
 }
