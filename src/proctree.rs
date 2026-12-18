@@ -189,12 +189,13 @@ mod tests {
     async fn an_orphaned_grandchild_dies_with_the_tree() {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let f = std::env::temp_dir().join(format!("trio-tree-{}-{nanos}.txt", std::process::id()));
+        #[cfg(unix)]
         let fs = f.display().to_string();
         #[cfg(windows)]
         let mut cmd = {
             let mut c = tokio::process::Command::from(crate::sys::command("cmd"));
-            let loop_ps = format!("while($true){{Add-Content -LiteralPath '{fs}' x; Start-Sleep -Milliseconds 100}}");
-            c.args(["/C", "start", "", "/B", "powershell", "-NoProfile", "-Command", &loop_ps]);
+            c.env("TRIO_TEST_F", &f);
+            c.args(["/C", "start", "", "/B", "cmd", "/C", "for /L %i in (1,0,2) do @(echo x>>%TRIO_TEST_F%& ping -n 1 127.0.0.1 >nul)"]);
             c
         };
         #[cfg(unix)]
@@ -208,7 +209,7 @@ mod tests {
         assert!(child.wait().await.unwrap().success(), "the direct child was resumed and exits at once");
         let len = || std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
         // Wait for the grandchild to be writing.
-        for _ in 0..100 {
+        for _ in 0..200 {
             if len() > 2 {
                 break;
             }

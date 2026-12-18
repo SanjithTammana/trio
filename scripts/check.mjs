@@ -102,6 +102,18 @@ if (rust.length) {
   }
   mkdirSync('target', { recursive: true });
   appendFileSync('target/check-times.jsonl', timed.map((e) => JSON.stringify({ at: new Date().toISOString(), name: e.name, secs: e.exec_time })).join('\n') + '\n');
+  if (all) {
+    try {
+      const installed = execFileSync('rustup', ['target', 'list', '--installed'], { encoding: 'utf8', env }).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const want = { linux: 'x86_64-unknown-linux-gnu', darwin: 'aarch64-apple-darwin' };
+      for (const [os, target] of Object.entries(want)) {
+        if (process.platform !== os && installed.includes(target)) {
+          const x = run(`check ${target}`, 'cargo', ['check', '--target', target, '-p', 'trio']);
+          if (!x.ok) console.log(x.out.split('\n').filter((l) => /^(warning|error)|-->/.test(l)).slice(0, 20).join('\n'));
+        }
+      }
+    } catch {}
+  }
 }
 if (web.length) {
   run('tsc', 'npx', ['tsc', '--noEmit', '-p', '.'], { cwd: 'web' });
