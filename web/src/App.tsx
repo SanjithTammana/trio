@@ -104,7 +104,7 @@ export default function App() {
         ) : view === 'map' ? (
           <Graph snap={snap} selected={panel && panel.kind !== 'message' ? panel.key : null} onSelect={(p, el, pointer) => open({ ...p, key: keyOf(p) }, el, pointer)} />
         ) : (
-          <Harness room={snap.room} />
+          <Harness room={snap.room} token={snap.token} />
         )}
         {panel && view !== 'harness' && (
           <aside className="panel" aria-label="Details">

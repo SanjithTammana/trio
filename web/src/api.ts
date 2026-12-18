@@ -437,3 +437,40 @@ export const fetchTools = (signal?: AbortSignal) => fetchJson<ToolInventory>('/a
 export const fetchAutomate = (signal?: AbortSignal) => fetchJson<AutomateReport>('/api/automate', signal);
 export const fetchContext = (query: string, budget = 4000, signal?: AbortSignal) =>
   fetchJson<ContextSlice>(`/api/context?q=${encodeURIComponent(query)}&budget=${encodeURIComponent(String(budget))}`, signal);
+
+export interface SafeConfig {
+  shared_cache: boolean;
+  hop_budget: number;
+  cache_ttl: string;
+  local_keep_alive: string;
+  disabled_tools: string[];
+}
+
+export interface SafeConfigPatch {
+  shared_cache?: boolean;
+  hop_budget?: number;
+  cache_ttl?: string;
+  local_keep_alive?: string;
+  disabled_tools?: string[];
+  toggle_tool?: { name: string; enabled: boolean };
+}
+
+export const fetchConfig = (signal?: AbortSignal) => fetchJson<SafeConfig>('/api/config', signal);
+
+export async function saveConfig(
+  token: string,
+  patch: SafeConfigPatch,
+  signal?: AbortSignal,
+): Promise<{ config: SafeConfig; restart_required: boolean }> {
+  const r = await fetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, ...patch }),
+    signal,
+  });
+  if (!r.ok) {
+    const msg = await r.text().catch(() => '');
+    throw new Error(msg.trim() || `config: ${r.status}`);
+  }
+  return r.json();
+}

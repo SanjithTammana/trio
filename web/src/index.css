@@ -382,3 +382,8 @@ button.bar:hover .lbl { text-decoration: underline; text-decoration-color: var(-
 .harness-form input { flex: 1; min-width: 220px; padding: 6px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; }
 .harness-form select { padding: 6px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; }
 .harness-ctx { margin-top: 12px; }
+.harness-settings { display: flex; flex-direction: column; gap: 10px; }
+.harness-setting-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13px; }
+.harness-setting-row select { padding: 4px 8px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; }
+.harness-toggle { background: transparent; cursor: pointer; }
+.harness-toggle:disabled { opacity: 0.55; cursor: default; }

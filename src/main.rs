@@ -21,6 +21,7 @@ mod local;
 mod attach;
 mod sys;
 mod claude_status;
+mod config_edit;
 mod context;
 mod agent;
 mod argv;

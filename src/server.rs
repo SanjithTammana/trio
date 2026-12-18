@@ -101,6 +101,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/tools", get(tools_api))
         .route("/api/automate", get(automate_api))
         .route("/api/context", get(context_api))
+        .route("/api/config", get(config_get).post(config_post))
         .route("/api/detail", get(detail))
         .route("/api/events", get(events))
         .route("/api/say", post(say))
@@ -268,6 +269,74 @@ async fn context_api(State(app): State<Arc<App>>, Query(params): Query<HashMap<S
         Err(e) => {
             eprintln!("trio: /api/context task panicked: {e}");
             (StatusCode::INTERNAL_SERVER_ERROR, "could not resolve context").into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ConfigPostReq {
+    token: String,
+    #[serde(flatten)]
+    patch: crate::config_edit::SafeConfigPatch,
+}
+
+async fn config_get(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::config_edit::read_safe(&root)
+    })
+    .await;
+    match res {
+        Ok(Ok(cfg)) => Json(cfg).into_response(),
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/config GET failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not read config").into_response()
+        }
+        Err(e) => {
+            eprintln!("trio: /api/config GET panicked: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not read config").into_response()
+        }
+    }
+}
+
+async fn config_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<ConfigPostReq>) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let patch = r.patch;
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::config_edit::update_safe(&root, patch)
+    })
+    .await;
+    match res {
+        Ok(Ok(cfg)) => {
+            let (rev, restart_required) = {
+                let mut room = app.room.lock().expect("room lock");
+                let prev_cache = room.cfg.shared_cache.unwrap_or(true);
+                room.cfg.hop_budget = cfg.hop_budget;
+                room.cfg.disabled_tools = cfg.disabled_tools.clone();
+                room.cfg.cache_ttl = Some(cfg.cache_ttl.clone());
+                room.cfg.local_keep_alive = Some(cfg.local_keep_alive.clone());
+                room.rev = room.rev.wrapping_add(1);
+                (room.rev, prev_cache != cfg.shared_cache)
+            };
+            let _ = app.tx.send(rev);
+            Json(serde_json::json!({ "config": cfg, "restart_required": restart_required }))
+                .into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => {
+            eprintln!("trio: /api/config POST panicked: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not update config").into_response()
         }
     }
 }

@@ -2,12 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchAutomate,
   fetchCache,
+  fetchConfig,
   fetchContext,
   fetchSpend,
   fetchTools,
+  saveConfig,
   type AutomateReport,
   type CacheReport,
   type ContextSlice,
+  type SafeConfig,
+  type SafeConfigPatch,
   type SpendReport,
   type ToolInventory,
 } from './api';
@@ -15,11 +19,14 @@ import {
 type CardState<T> = { data: T | null; error: string | null; loading: boolean };
 const initCard = <T,>(): CardState<T> => ({ data: null, error: null, loading: true });
 
-export function Harness({ room }: { room: string }) {
+export function Harness({ room, token }: { room: string; token: string }) {
   const [spend, setSpend] = useState<CardState<SpendReport>>(initCard);
   const [cache, setCache] = useState<CardState<CacheReport>>(initCard);
   const [tools, setTools] = useState<CardState<ToolInventory>>(initCard);
   const [automate, setAutomate] = useState<CardState<AutomateReport>>(initCard);
+  const [config, setConfig] = useState<CardState<SafeConfig>>(initCard);
+  const [saving, setSaving] = useState(false);
+  const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
   const [budget, setBudget] = useState(4000);
@@ -59,8 +66,9 @@ export function Harness({ room }: { room: string }) {
     setCache((p) => ({ ...p, loading: true, error: null }));
     setTools((p) => ({ ...p, loading: true, error: null }));
     setAutomate((p) => ({ ...p, loading: true, error: null }));
+    setConfig((p) => ({ ...p, loading: true, error: null }));
 
-    // Server REPORT_SEM allows 2 concurrent report jobs; stagger into 2 pairs so we never 503 ourselves.
+    // Server REPORT_SEM allows 2 concurrent report jobs; stagger into pairs so we never 503 ourselves.
     await Promise.all([
       runCard(fetchSpend, setSpend, signal),
       runCard(fetchCache, setCache, signal),
@@ -70,7 +78,24 @@ export function Harness({ room }: { room: string }) {
       runCard(fetchTools, setTools, signal),
       runCard(fetchAutomate, setAutomate, signal),
     ]);
+    if (signal.aborted) return;
+    await runCard(fetchConfig, setConfig, signal);
   }, []);
+
+  const applyPatch = async (patch: SafeConfigPatch) => {
+    setSaving(true);
+    setSaveMsg(null);
+    try {
+      const res = await saveConfig(token, patch);
+      setConfig({ data: res.config, error: null, loading: false });
+      setSaveMsg(res.restart_required ? 'Saved (restart room server to apply shared_cache).' : 'Saved.');
+      void loadAll();
+    } catch (err) {
+      setSaveMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   useEffect(() => {
     void loadAll();
@@ -123,6 +148,57 @@ export function Harness({ room }: { room: string }) {
       </div>
 
       <div className="harness-grid">
+        <article className="harness-card">
+          <h3>Room Settings</h3>
+          {config.error && <p className="harness-err" role="alert">{config.error}</p>}
+          {config.data ? (
+            <div className="harness-settings">
+              <label className="harness-setting-row">
+                <span>Shared worktree cache</span>
+                <button
+                  type="button"
+                  className="harness-btn"
+                  disabled={saving}
+                  onClick={() => void applyPatch({ shared_cache: !config.data?.shared_cache })}
+                >
+                  {config.data.shared_cache ? 'Enabled' : 'Disabled'}
+                </button>
+              </label>
+              <label className="harness-setting-row">
+                <span>Hop budget</span>
+                <select
+                  value={config.data.hop_budget}
+                  disabled={saving}
+                  aria-label="Hop budget"
+                  onChange={(e) => void applyPatch({ hop_budget: Number(e.target.value) })}
+                >
+                  {Array.from(new Set([config.data.hop_budget, 2, 3, 5, 8, 12, 20, 30, 50].filter((n) => n >= 1 && n <= 50)))
+                    .sort((a, b) => a - b)
+                    .map((n) => (
+                      <option key={n} value={n}>{n} hops</option>
+                    ))}
+                </select>
+              </label>
+              <label className="harness-setting-row">
+                <span>Claude prompt cache TTL</span>
+                <select
+                  value={config.data.cache_ttl}
+                  disabled={saving}
+                  aria-label="Cache TTL"
+                  onChange={(e) => void applyPatch({ cache_ttl: e.target.value })}
+                >
+                  <option value="1h">1h (default)</option>
+                  <option value="5m">5m</option>
+                  <option value="off">off</option>
+                </select>
+              </label>
+              {saveMsg && <p className="harness-muted" role="status">{saveMsg}</p>}
+            </div>
+          ) : (
+            !config.error && <p className="harness-muted">Loading settings…</p>
+          )}
+        </article>
+
         <article className="harness-card">
           <h3>Spend &amp; Cache Efficiency</h3>
           {spend.error && <p className="harness-err" role="alert">{spend.error}</p>}
@@ -275,9 +351,14 @@ export function Harness({ room }: { room: string }) {
                 <li key={t.name}>
                   <div className="harness-row">
                     <span><strong>{t.name}</strong> <span className="harness-muted">({t.category})</span></span>
-                    <span className={`harness-badge ${!t.enabled ? 'is-off' : t.installed ? 'is-on' : ''}`}>
+                    <button
+                      type="button"
+                      disabled={saving || !config.data}
+                      className={`harness-badge harness-toggle ${!t.enabled ? 'is-off' : t.installed ? 'is-on' : ''}`}
+                      onClick={() => void applyPatch({ toggle_tool: { name: t.name, enabled: !t.enabled } })}
+                    >
                       {!t.enabled ? 'disabled' : t.installed ? 'ready' : 'missing'}
-                    </span>
+                    </button>
                   </div>
                   <div className="harness-muted">{t.purpose}</div>
                 </li>
