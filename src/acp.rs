@@ -89,7 +89,7 @@ pub fn cmd_run(args: &[String]) -> Result<(), String> {
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut prompt).map_err(|e| e.to_string())?;
     let mut session = opts.session.clone().unwrap_or_default();
     // A local model whose server is down fails here at once, not after the agent's own retries.
-    let ready = crate::local::preflight(opts.model.as_deref(), &opts.env);
+    let ready = crate::local::preflight(opts.model.as_deref(), &opts.env).and_then(|()| local_endpoint(&opts.argv, opts.model.as_deref(), &opts.env));
     let (out, cost, guarded, context) = match ready.and_then(|()| Conn::start(&opts.argv, &opts.env)) {
         Ok(mut c) => {
             let out = c.turn(&opts, prompt.trim_end(), &mut session);
@@ -558,6 +558,53 @@ fn turn_cost(seen: &mut serde_json::Map<String, Value>, session: &str, total: f6
 /// `.cmd` shim that `Command` runs through cmd.exe; Node's own npx script is run instead when it
 /// sits beside it. Other `.cmd` shims (npm-installed agents) still go through cmd.exe, with the
 /// arguments fixed at bind (the prompt is on stdin, never in argv).
+/// For a Trio local model (`trio-<server>/<model>`): the provider address OpenCode will really
+/// use is on this machine, else no turn. Trio's own config file is one of several OpenCode merges
+/// (`OPENCODE_CONFIG_CONTENT`, config folders and others win over it), so the address is read from
+/// OpenCode's resolved config (`opencode debug config`) with the same program and environment as
+/// the turn. Fails closed: no answer, no provider or a remote host refuses the turn.
+fn local_endpoint(argv: &[String], model: Option<&str>, env: &[(String, String)]) -> Result<(), String> {
+    let Some(provider) = model.and_then(|m| m.split_once('/')).map(|(p, _)| p).filter(|p| p.starts_with(crate::local::PREFIX)) else { return Ok(()) };
+    let refuse = |why: String| Err(format!("Refused to run {provider}: {why}. The local model's prompt must stay on this machine."));
+    let Some(at) = argv.iter().rposition(|a| a == "acp") else { return refuse("its agent command has no `acp` to swap for `debug config`".into()) };
+    let (bin, pre) = program(&argv[0]).ok_or_else(|| format!("{}: not found on PATH", argv[0]))?;
+    let mut cmd = crate::sys::hidden(&bin);
+    cmd.args(&pre).args(&argv[1..at]).args(["debug", "config"]).envs(env.iter().map(|(k, v)| (k, v)));
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let Ok(mut child) = cmd.spawn() else { return refuse("OpenCode could not be asked for its resolved config".into()) };
+    let mut out = child.stdout.take().map(BufReader::new);
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(o) = out.as_mut() {
+            let _ = std::io::Read::read_to_string(&mut std::io::Read::take(o, 4 << 20), &mut s);
+        }
+        let _ = tx.send(s);
+    });
+    let text = rx.recv_timeout(Duration::from_secs(20));
+    let _ = child.kill();
+    let _ = child.wait();
+    let Ok(text) = text else { return refuse("OpenCode did not report its resolved config within 20 s".into()) };
+    let config: Option<Value> = text.find('{').and_then(|i| serde_json::from_str(&text[i..]).ok());
+    let url = config.as_ref().and_then(|c| c.get("provider")?.get(provider)?.get("options")?.get("baseURL")?.as_str().map(str::to_string));
+    match url {
+        Some(u) if is_loopback_url(&u) => Ok(()),
+        Some(u) => refuse(format!("OpenCode's resolved config sends it to {u}, not this machine (another OpenCode config overrides Trio's)")),
+        None => refuse("OpenCode's resolved config has no address for it".into()),
+    }
+}
+
+/// `http(s)://` to 127.0.0.1, localhost or [::1] (any port, any path).
+fn is_loopback_url(u: &str) -> bool {
+    let Some(rest) = u.strip_prefix("http://").or_else(|| u.strip_prefix("https://")) else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = if let Some(v6) = authority.strip_prefix('[') { v6.split(']').next().unwrap_or("") } else { authority.split(':').next().unwrap_or("") };
+    matches!(host.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1")
+}
+
 fn program(name: &str) -> Option<(PathBuf, Vec<String>)> {
     let bin = which(name)?;
     if cfg!(windows) && bin.file_name().is_some_and(|f| f.eq_ignore_ascii_case("npx.cmd")) {
@@ -865,6 +912,23 @@ fn registry() -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_this_machine_counts_as_local() {
+        for u in ["http://127.0.0.1:11434/v1", "http://localhost:1234/v1", "http://[::1]:8080/v1", "https://LOCALHOST/v1"] {
+            assert!(is_loopback_url(u), "{u}");
+        }
+        for u in ["https://evil.example/v1", "http://127.0.0.1.evil.example/v1", "http://localhost@evil.example/v1", "http://evil.example/127.0.0.1", "ftp://127.0.0.1/", "127.0.0.1:11434"] {
+            assert!(!is_loopback_url(u), "{u}");
+        }
+    }
+
+    #[test]
+    fn a_local_model_without_an_acp_command_is_refused_not_run() {
+        let e = local_endpoint(&["opencode".into(), "serve".into()], Some("trio-ollama/m"), &[]).unwrap_err();
+        assert!(e.contains("Refused") && e.contains("acp"), "{e}");
+        assert_eq!(local_endpoint(&["x".into()], Some("openrouter/m"), &[]), Ok(()), "only Trio's own local providers are checked");
+    }
 
     #[test]
     fn permissions_allow_reads_once_and_reject_the_rest_once() {
