@@ -37,7 +37,7 @@ fn measure_path(label: &str, path: &Path) -> StorageBucket {
             truncated: false,
         };
     };
-    if meta.file_type().is_symlink() {
+    if crate::sys::is_reparse_meta(&meta) {
         return StorageBucket {
             label: label.into(),
             path: path.display().to_string(),
@@ -77,7 +77,7 @@ fn measure_path(label: &str, path: &Path) -> StorageBucket {
             let Ok(m) = std::fs::symlink_metadata(&p) else {
                 continue;
             };
-            if m.file_type().is_symlink() {
+            if crate::sys::is_reparse_meta(&m) {
                 continue;
             }
             if m.is_dir() {
@@ -110,7 +110,7 @@ fn measure_path(label: &str, path: &Path) -> StorageBucket {
 pub fn inspect(room_root: &Path) -> StorageReport {
     let mut buckets = Vec::new();
     let trio_dir = room_root.join(".trio");
-    if std::fs::symlink_metadata(&trio_dir).is_ok_and(|m| !m.file_type().is_symlink()) {
+    if std::fs::symlink_metadata(&trio_dir).is_ok_and(|m| !crate::sys::is_reparse_meta(&m)) {
         buckets.push(measure_path("room ledger", &trio_dir.join("room.jsonl")));
     }
     if let Some(th) = crate::paths::trio_home() {
