@@ -43,7 +43,10 @@ fn no_shell_reads_text_trio_assembled() {
         ("sys.rs", "the one deliberate shell, sys::user_shell_line"),
         ("setup.rs", "a fixed PowerShell script; values travel in environment variables"),
     ];
-    let shells = ["command(\"cmd.exe\")", "command(\"powershell.exe\")", "hidden(\"cmd.exe\")", "hidden(\"bash\")", "hidden(\"sh\")", "command(\"cmd\")", "command(\"sh\")", "command(\"bash\")", "command(\"powershell\")", "command(\"pwsh\")", "hidden(\"cmd\")", "hidden(\"powershell\")"];
+    let shells = ["command(\"cmd.exe\")", "command(\"powershell.exe\")", "hidden(\"cmd.exe\")", "hidden(\"bash\")", "hidden(\"sh\")", "command(\"cmd\")", "command(\"sh\")", "command(\"bash\")", "command(\"powershell\")", "command(\"pwsh\")", "hidden(\"cmd\")", "hidden(\"powershell\")",
+        // Not a shell, but its arguments mean different things per distribution: Ubuntu 22.04's
+        // reads `kill -KILL -<pid>` as every process the user owns. Signal by system call.
+        "command(\"kill\")", "hidden(\"kill\")"];
     let mut files = Vec::new();
     sources(&root().join("src"), &mut files);
     sources(&root().join("app").join("src"), &mut files);
@@ -118,10 +121,12 @@ fn every_workflow_job_has_a_time_limit() {
                     missing.push(format!("{}: job {name}", p.file_name().unwrap().to_string_lossy()));
                 }
                 current = Some((line.trim().trim_end_matches(':').to_string(), false));
-            } else if line.trim_start().starts_with("timeout-minutes:") && line.starts_with("    ") && !line.starts_with("     ") {
-                if let Some((_, has)) = current.as_mut() {
-                    *has = true;
-                }
+            } else if line.trim_start().starts_with("timeout-minutes:")
+                && line.starts_with("    ")
+                && !line.starts_with("     ")
+                && let Some((_, has)) = current.as_mut()
+            {
+                *has = true;
             }
         }
     }

@@ -8,7 +8,9 @@
 //!   every process in it, including ones whose parent already exited. If the job cannot be made
 //!   or joined, the suspended child is killed and the spawn fails: a run is never started unowned.
 //! - Unix: the child leads its own process group (`process_group(0)` at spawn), and the group
-//!   outlives its leader, so `kill -KILL -<pgid>` reaches orphans too.
+//!   outlives its leader, so killpg(pgid, SIGKILL) reaches orphans too. A system call, not the
+//!   `kill` program: Ubuntu 22.04's procps 3.3.17 reads `kill -KILL -<pid>` as `-1`, every process
+//!   the user owns (it took the CI runner down with the tests).
 
 pub struct Tree {
     #[cfg(unix)]
@@ -66,12 +68,12 @@ impl Tree {
         #[cfg(windows)]
         self.job.terminate();
         #[cfg(unix)]
-        if let Some(pid) = self.pid {
-            let _ = crate::sys::command("kill")
-                .args(["-KILL", &format!("-{pid}")])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+        if let Some(pgid) = self.pid.and_then(|p| libc::pid_t::try_from(p).ok()).filter(|p| *p > 1) {
+            // SAFETY: killpg only sends a signal; pgid > 1 is the group this spawn created
+            // (process_group(0)), never 0 (our own group) or 1 (init / every process).
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
         }
     }
 }

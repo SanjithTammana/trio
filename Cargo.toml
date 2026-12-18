@@ -24,5 +24,10 @@ toml = "1.2.2"
 toml_edit = "0.25.20"
 
 # A Windows Job Object owns each agent run's whole process tree (see src/proctree.rs).
+# Signals a process group by system call (the `kill` program parses a negative id differently
+# across distributions).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
