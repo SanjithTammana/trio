@@ -95,12 +95,19 @@ jobs:
           if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { pip install ninja }
           "CC=clang-cl", "CXX=clang-cl", "CMAKE_GENERATOR=Ninja" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Test (native targets only)
-        if: matrix.target != 'x86_64-apple-darwin'
+        if: matrix.target != 'x86_64-apple-darwin' && runner.os != 'Linux'
         # The default shell: Git's bash puts its own `link` ahead of the MSVC linker on Windows.
         # ${{ env.DICTATION }} is filled in by Actions before any shell sees it (empty off Windows).
         run: |
-          # The control crawler is CI's job on the same commit (it hung on Ubuntu 22.04's graphics).
+          # The control crawler is CI's job on the same commit.
           cargo test --locked --workspace ${{ env.DICTATION }} --target ${{ matrix.target }} -- --skip crawl::
+      - name: Test (Linux)
+        if: runner.os == 'Linux'
+        # Ends itself before the job limit so the log survives: a timed-out job keeps none, and the
+        # test harness names any test running past 60 s.
+        run: |
+          # The control crawler is CI's job on the same commit.
+          timeout --signal=INT 25m cargo test --locked --workspace ${{ env.DICTATION }} --target ${{ matrix.target }} -- --skip crawl::
       - name: Build
         run: cargo build --release --locked --workspace ${{ env.DICTATION }} --target ${{ matrix.target }}
       - name: Package
