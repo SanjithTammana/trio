@@ -99,3 +99,31 @@ fn workflows_avoid_the_traps_that_failed_ci() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+#[test]
+fn every_workflow_job_has_a_time_limit() {
+    // Without one a hung job holds a runner until GitHub gives up (46 minutes, twice, on 2026-12-17).
+    let dir = root().join(".github").join("workflows");
+    let mut missing = Vec::new();
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let p = e.path();
+        let text = std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n");
+        let Some(jobs) = text.split("\njobs:\n").nth(1) else { continue };
+        // A job is a two-space-indented key; its body runs to the next one.
+        let mut current: Option<(String, bool)> = None;
+        for line in jobs.lines().chain(std::iter::once("  end:")) {
+            let is_job = line.starts_with("  ") && !line.starts_with("   ") && line.trim_end().ends_with(':') && !line.trim_start().starts_with('#');
+            if is_job {
+                if let Some((name, false)) = current.take() {
+                    missing.push(format!("{}: job {name}", p.file_name().unwrap().to_string_lossy()));
+                }
+                current = Some((line.trim().trim_end_matches(':').to_string(), false));
+            } else if line.trim_start().starts_with("timeout-minutes:") && line.starts_with("    ") && !line.starts_with("     ") {
+                if let Some((_, has)) = current.as_mut() {
+                    *has = true;
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "jobs without timeout-minutes:\n{}", missing.join("\n"));
+}
