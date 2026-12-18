@@ -63,7 +63,7 @@ const CONFIG_CAP: usize = 1 << 20;
 /// OpenCode's provider ids for Trio's servers start with this.
 pub const PREFIX: &str = "trio-";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Server {
     /// `trio-ollama`: the OpenCode provider id.
     pub provider: String,
@@ -72,6 +72,8 @@ pub struct Server {
     pub base: String,
     pub port: u16,
     pub models: Vec<String>,
+    /// Each model's context limit in tokens, where the server reports one (`context_limits`).
+    pub context: std::collections::BTreeMap<String, u64>,
 }
 
 /// Every known port that answers with a model list, checked in parallel.
@@ -90,7 +92,53 @@ fn probe(k: &Kind, host: &str) -> Option<Server> {
     let path = if k.ollama { "/api/tags" } else { "/v1/models" };
     let body = get(host, k.port, path)?;
     let models = models_in(&body, k.ollama)?;
-    Some(Server { provider: format!("{PREFIX}{}", k.id), label: k.label.to_string(), base: format!("http://{host}:{}/v1", k.port), port: k.port, models })
+    let context = if k.ollama { ollama_limits(host, k.port, &models) } else { listed_limits(&body, &models) };
+    Some(Server { provider: format!("{PREFIX}{}", k.id), label: k.label.to_string(), base: format!("http://{host}:{}/v1", k.port), port: k.port, models, context })
+}
+
+/// Context limits an OpenAI-style model list states per model: vLLM's `max_model_len`
+/// (its `/v1/models` model card), or a `context_length` / `context_window` field some servers
+/// add. A server that states none leaves the limit unknown.
+fn listed_limits(body: &str, models: &[String]) -> std::collections::BTreeMap<String, u64> {
+    let v: Value = serde_json::from_str(body).unwrap_or_default();
+    let list = v.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+    list.iter()
+        .filter_map(|m| {
+            let id = m.get("id")?.as_str()?;
+            let n = ["max_model_len", "context_length", "context_window"].iter().find_map(|k| m.get(*k).and_then(Value::as_u64))?;
+            (models.iter().any(|x| x == id) && n > 0).then(|| (id.to_string(), n))
+        })
+        .collect()
+}
+
+/// Ollama's limit for each model, from `POST /api/show` (https://docs.ollama.com/api): the
+/// `num_ctx` the model is set to run with (`parameters`), else the model's own context length
+/// (`model_info["<architecture>.context_length"]`). Asked in parallel, each bounded by REQUEST.
+fn ollama_limits(host: &str, port: u16, models: &[String]) -> std::collections::BTreeMap<String, u64> {
+    std::thread::scope(|s| {
+        let hs: Vec<_> = models
+            .iter()
+            .map(|m| {
+                s.spawn(move || {
+                    let body = request(host, port, "POST", "/api/show", Some(&json!({ "model": m }).to_string()))?;
+                    Some((m.clone(), ollama_limit(&body)?))
+                })
+            })
+            .collect();
+        hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+    })
+}
+
+fn ollama_limit(body: &str) -> Option<u64> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let set = v.get("parameters").and_then(Value::as_str).and_then(|p| {
+        p.lines().find_map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next() == Some("num_ctx")).then(|| w.next()?.parse::<u64>().ok()).flatten()
+        })
+    });
+    let own = || v.get("model_info")?.as_object()?.iter().find(|(k, _)| k.ends_with(".context_length")).and_then(|(_, n)| n.as_u64());
+    set.or_else(own).filter(|n| *n > 0)
 }
 
 /// The chat models a list names; None when the body is not a model list at all. Ollama also
@@ -126,12 +174,18 @@ fn listed(body: &str, ollama: bool) -> Option<Vec<String>> {
 
 /// One HTTP/1.1 GET to a local port: the body of a 200, else None. Bounded by REQUEST.
 fn get(host: &str, port: u16, path: &str) -> Option<String> {
+    request(host, port, "GET", path, None)
+}
+
+/// One HTTP/1.1 request to a local port, with a JSON body when given: the body of a 200.
+fn request(host: &str, port: u16, method: &str, path: &str, body: Option<&str>) -> Option<String> {
     let start = Instant::now();
     let addr: SocketAddr = format!("{host}:{port}").parse().ok()?;
     let mut s = TcpStream::connect_timeout(&addr, CONNECT).ok()?;
     let left = || REQUEST.saturating_sub(start.elapsed()).max(Duration::from_millis(1));
     s.set_write_timeout(Some(left())).ok()?;
-    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+    let send = body.map(|b| format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len())).unwrap_or_else(|| "\r\n".into());
+    s.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n{send}").as_bytes()).ok()?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -235,7 +289,14 @@ pub fn merged_config(existing: Option<&Value>, servers: &[Server]) -> Value {
     for s in servers {
         let mut models = serde_json::Map::new();
         for m in s.models.iter().take(MODELS_CAP) {
-            models.insert(m.clone(), json!({ "name": m }));
+            // A limit the server stated lets OpenCode report the context fill (it sends no
+            // `usage_update` for a model without one, `acp/usage.ts`) and compact in time.
+            // `output: 0` is OpenCode's own default for an unset output limit (provider.ts).
+            let entry = match s.context.get(m) {
+                Some(n) => json!({ "name": m, "limit": { "context": n, "output": 0 } }),
+                None => json!({ "name": m }),
+            };
+            models.insert(m.clone(), entry);
         }
         providers.insert(
             s.provider.clone(),
@@ -478,6 +539,30 @@ mod tests {
         port
     }
 
+    /// An HTTP server on an ephemeral port answering every connection with the body of the first
+    /// route whose key the request contains (404 when none does).
+    fn serve_routes(routes: Vec<(&'static str, String)>) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let routes = routes.clone();
+                std::thread::spawn(move || {
+                    let mut req = [0u8; 4096];
+                    let n = c.read(&mut req).unwrap_or(0);
+                    let text = String::from_utf8_lossy(&req[..n]).to_string();
+                    let resp = match routes.iter().find(|(k, _)| text.contains(k)) {
+                        Some((_, b)) => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len()),
+                        None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
+                    };
+                    let _ = c.write_all(resp.as_bytes());
+                });
+            }
+        });
+        port
+    }
+
     fn kind(port: u16, ollama: bool) -> Kind {
         Kind { port, id: if ollama { "ollama" } else { "lmstudio" }, label: if ollama { "Ollama" } else { "LM Studio" }, ollama }
     }
@@ -503,6 +588,25 @@ mod tests {
     }
 
     #[test]
+    fn context_limits_come_from_the_server_when_it_states_them() {
+        let o = serve_routes(vec![
+            ("/api/tags", r#"{"models":[{"name":"set:1"},{"name":"own:1"},{"name":"bare:1"}]}"#.into()),
+            (r#""model":"set:1""#, r#"{"parameters":"stop \"x\"\nnum_ctx 32768","model_info":{"qwen3.context_length":40960}}"#.into()),
+            (r#""model":"own:1""#, r#"{"model_info":{"general.architecture":"llama","llama.context_length":131072}}"#.into()),
+            (r#""model":"bare:1""#, r#"{"model_info":{}}"#.into()),
+        ]);
+        let v = serve_routes(vec![("/v1/models", r#"{"data":[{"id":"big","max_model_len":8192},{"id":"plain"}]}"#.into())]);
+        let found = discover_on(&[kind(o, true), kind(v, false)], "127.0.0.1");
+        assert_eq!(found[0].context.iter().map(|(k, n)| (k.as_str(), *n)).collect::<Vec<_>>(), [("own:1", 131072), ("set:1", 32768)], "num_ctx wins; none stated stays unknown");
+        assert_eq!(found[1].context.get("big"), Some(&8192));
+        let c = merged_config(None, &found);
+        assert_eq!(c.pointer("/provider/trio-ollama/models/set:1/limit/context").and_then(Value::as_u64), Some(32768));
+        assert_eq!(c.pointer("/provider/trio-ollama/models/set:1/limit/output").and_then(Value::as_u64), Some(0), "OpenCode's default for no output limit");
+        assert!(c.pointer("/provider/trio-ollama/models/bare:1/limit").is_none(), "unknown stays unknown");
+        assert!(c.pointer("/provider/trio-lmstudio/models/plain/limit").is_none());
+    }
+
+    #[test]
     fn a_complete_response_is_read_without_waiting_for_the_server_to_close() {
         for chunked in [false, true] {
             let port = serve_then("200 OK", r#"{"data":[{"id":"m"}]}"#, chunked, Duration::from_secs(5));
@@ -514,7 +618,7 @@ mod tests {
 
     #[test]
     fn handles_stay_distinct_and_each_agent_keeps_opencode_on_its_own_model() {
-        let s = Server { provider: "trio-ollama".into(), label: "Ollama".into(), base: "http://127.0.0.1:11434/v1".into(), port: 11434, models: vec!["chat-a:b".into(), "chat-a-b".into(), "chat-a.b".into()] };
+        let s = Server { provider: "trio-ollama".into(), label: "Ollama".into(), base: "http://127.0.0.1:11434/v1".into(), port: 11434, models: vec!["chat-a:b".into(), "chat-a-b".into(), "chat-a.b".into()], ..Server::default() };
         let h: Vec<String> = agents(std::slice::from_ref(&s)).into_iter().map(|a| a.handle).collect();
         assert_eq!(h, ["ollama-chat-a-b", "ollama-chat-a-b-2", "ollama-chat-a-b-3"]);
         let c = agent_config(&merged_config(None, &[s]), "trio-ollama/chat-a:b");
@@ -546,10 +650,10 @@ mod tests {
 
     #[test]
     fn the_config_keeps_servers_that_are_down_and_takes_what_an_answering_one_lists() {
-        let s = |models: &[&str]| Server { provider: "trio-ollama".into(), label: "Ollama".into(), base: "http://127.0.0.1:11434/v1".into(), port: 11434, models: models.iter().map(|m| m.to_string()).collect() };
+        let s = |models: &[&str]| Server { provider: "trio-ollama".into(), label: "Ollama".into(), base: "http://127.0.0.1:11434/v1".into(), port: 11434, models: models.iter().map(|m| m.to_string()).collect(), ..Server::default() };
         let first = merged_config(None, &[s(&["a:1"])]);
         assert_eq!(first.pointer("/provider/trio-ollama/npm").and_then(Value::as_str), Some("@ai-sdk/openai-compatible"));
-        let lm = Server { provider: "trio-lmstudio".into(), label: "LM Studio".into(), base: "http://127.0.0.1:1234/v1".into(), port: 1234, models: vec!["m".into()] };
+        let lm = Server { provider: "trio-lmstudio".into(), label: "LM Studio".into(), base: "http://127.0.0.1:1234/v1".into(), port: 1234, models: vec!["m".into()], ..Server::default() };
         let second = merged_config(Some(&first), &[lm]);
         assert!(second.pointer("/provider/trio-ollama/models/a:1").is_some(), "Ollama is down now: its entry stays");
         let third = merged_config(Some(&second), &[s(&["b:2"])]);
@@ -571,7 +675,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("local.json");
-        let server = |round: usize| Server { provider: "trio-ollama".into(), label: "Ollama".into(), base: "http://127.0.0.1:11434/v1".into(), port: 11434, models: (0..MODELS_CAP).map(|i| format!("r{round}-m{i}")).collect() };
+        let server = |round: usize| Server { provider: "trio-ollama".into(), label: "Ollama".into(), base: "http://127.0.0.1:11434/v1".into(), port: 11434, models: (0..MODELS_CAP).map(|i| format!("r{round}-m{i}")).collect(), ..Server::default() };
         let mut last = 0;
         for round in 0..6 {
             let s = server(round);
@@ -603,7 +707,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("trio-preflight-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("local.json");
-        let s = |id: &str, port: u16| Server { provider: format!("trio-{id}"), label: id.into(), base: format!("http://127.0.0.1:{port}/v1"), port, models: vec!["m".into()] };
+        let s = |id: &str, port: u16| Server { provider: format!("trio-{id}"), label: id.into(), base: format!("http://127.0.0.1:{port}/v1"), port, models: vec!["m".into()], ..Server::default() };
         std::fs::write(&f, merged_config(None, &[s("up", up_port), s("down", down_port), s("html", html_port)]).to_string()).unwrap();
         let env = vec![("OPENCODE_CONFIG".to_string(), f.display().to_string())];
         assert!(preflight(Some("trio-up/m"), &env).is_ok());
@@ -633,7 +737,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("trio-cap-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("local.json");
-        let s = Server { provider: "trio-big".into(), label: "big".into(), base: format!("http://127.0.0.1:{port}/v1"), port, models: vec!["m0".into()] };
+        let s = Server { provider: "trio-big".into(), label: "big".into(), base: format!("http://127.0.0.1:{port}/v1"), port, models: vec!["m0".into()], ..Server::default() };
         std::fs::write(&f, merged_config(None, &[s]).to_string()).unwrap();
         let env = vec![("OPENCODE_CONFIG".to_string(), f.display().to_string())];
         let last = format!("trio-big/m{}", MODELS_CAP + 4);

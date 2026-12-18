@@ -90,14 +90,14 @@ pub fn cmd_run(args: &[String]) -> Result<(), String> {
     let mut session = opts.session.clone().unwrap_or_default();
     // A local model whose server is down fails here at once, not after the agent's own retries.
     let ready = crate::local::preflight(opts.model.as_deref(), &opts.env).and_then(|()| local_endpoint(&opts.argv, opts.model.as_deref(), &opts.env));
-    let (out, cost, guarded, context) = match ready.and_then(|()| Conn::start(&opts.argv, &opts.env)) {
+    let (out, cost, guarded, context, usage) = match ready.and_then(|()| Conn::start(&opts.argv, &opts.env)) {
         Ok(mut c) => {
             let out = c.turn(&opts, prompt.trim_end(), &mut session);
-            let (cost, guarded, context) = (c.cost, c.guarded, c.context);
+            let (cost, guarded, context, usage) = (c.cost, c.guarded, c.context, c.usage.take());
             c.stop();
-            (out, cost, guarded, context)
+            (out, cost, guarded, context, usage)
         }
-        Err(e) => (Err(e), None, false, None),
+        Err(e) => (Err(e), None, false, None, None),
     };
     // Spend counts even when the turn failed after it.
     // Keyed by the agent's command too: two agents may hand out the same session id.
@@ -111,13 +111,39 @@ pub fn cmd_run(args: &[String]) -> Result<(), String> {
     if let Some(c) = cost {
         v["total_cost_usd"] = json!(c);
     }
-    // The context fill the agent last reported (`usage_update` `used` of `size` tokens).
+    add_usage(&mut v, context, usage.as_ref());
+    println!("{v}");
+    Ok(())
+}
+
+/// The turn's tokens and context fill, in the result's Claude-like fields (`usage.rs` reads
+/// them). The context fill is what the agent last reported (`usage_update` `used` of `size`);
+/// without one (OpenCode 1.19 sends none when it knows no context limit for the model,
+/// `acp/usage.ts`), the fill is read from `session/prompt`'s `usage` the way OpenCode counts it
+/// (input + cache read + cache write) and the window stays unknown. That `usage` is the ACP
+/// `Usage` of the turn's last assistant message (`acp/service.ts` `promptResponse`):
+/// `inputTokens`, `outputTokens`, `thoughtTokens`, `cachedReadTokens`, `cachedWriteTokens`.
+fn add_usage(v: &mut Value, context: Option<(u64, u64)>, usage: Option<&Value>) {
     if let Some((used, size)) = context {
         v["context_used"] = json!(used);
         v["context_window"] = json!(size);
     }
-    println!("{v}");
-    Ok(())
+    let Some(u) = usage.filter(|u| u.is_object()) else { return };
+    let n = |k: &str| u.get(k).and_then(Value::as_u64);
+    let (input, output, thought, read, write) = (n("inputTokens"), n("outputTokens"), n("thoughtTokens"), n("cachedReadTokens"), n("cachedWriteTokens"));
+    if input.is_none() && output.is_none() {
+        return;
+    }
+    let mut t = serde_json::Map::new();
+    for (k, x) in [("input_tokens", input), ("output_tokens", output.map(|o| o + thought.unwrap_or(0))), ("cache_read_input_tokens", read), ("cache_creation_input_tokens", write)] {
+        if let Some(x) = x {
+            t.insert(k.into(), json!(x));
+        }
+    }
+    v["usage"] = Value::Object(t);
+    if context.is_none() {
+        v["context_used"] = json!(input.unwrap_or(0) + read.unwrap_or(0) + write.unwrap_or(0));
+    }
 }
 
 struct Conn {
@@ -137,6 +163,8 @@ struct Conn {
     cost: Option<f64>,
     /// Tokens in the session's context and its window size, as the agent last reported them.
     context: Option<(u64, u64)>,
+    /// The `usage` of the turn's `session/prompt` answer, if it gave one.
+    usage: Option<Value>,
     /// The mode Trio picked; `guarded` stays true only while the agent remains in it.
     picked_mode: Option<String>,
     guarded: bool,
@@ -182,7 +210,7 @@ impl Conn {
                 }
             }
         });
-        Ok(Conn { child, tx: Some(wtx), rx, end: Instant::now() + RUN_WAIT, next: 0, session: String::new(), collect: false, reply: String::new(), cost: None, context: None, picked_mode: None, guarded: false })
+        Ok(Conn { child, tx: Some(wtx), rx, end: Instant::now() + RUN_WAIT, next: 0, session: String::new(), collect: false, reply: String::new(), cost: None, context: None, usage: None, picked_mode: None, guarded: false })
     }
 
     fn stop(mut self) {
@@ -353,6 +381,7 @@ impl Conn {
         self.collect = true;
         let done = self.call("session/prompt", json!({ "sessionId": session, "prompt": [{ "type": "text", "text": prompt }] }), TURN_WAIT).map_err(|e| e.signin(&auth, "session/prompt"))?;
         self.drain();
+        self.usage = done.get("usage").filter(|u| u.is_object()).cloned();
         let stop = done.get("stopReason").and_then(Value::as_str).unwrap_or("none");
         let reply = std::mem::take(&mut self.reply);
         if stop == "end_turn" {
@@ -1086,8 +1115,12 @@ mod tests {
                     say(update(&json!("other"), json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "NOT MINE " } })));
                     let chunk = format!("{} mode={mode} model={model} perm={perm} prompt={text}", s.as_str().unwrap_or(""));
                     say(update(&s, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": chunk } })));
-                    say(update(&s, json!({ "sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": { "amount": 0.3, "currency": "USD" } })));
-                    json!({ "stopReason": std::env::var("FAKE_ACP_STOP").unwrap_or_else(|_| "end_turn".into()) })
+                    // OpenCode sends no usage_update for a model with no known context limit.
+                    if std::env::var("FAKE_ACP_NO_LIMIT").is_err() {
+                        say(update(&s, json!({ "sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": { "amount": 0.3, "currency": "USD" } })));
+                    }
+                    let usage = json!({ "inputTokens": 7, "outputTokens": 3, "thoughtTokens": 2, "cachedReadTokens": 5, "totalTokens": 17 });
+                    json!({ "stopReason": std::env::var("FAKE_ACP_STOP").unwrap_or_else(|_| "end_turn".into()), "usage": usage, "_meta": {} })
                 }
                 other => {
                     say(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("no {other}") } }));
@@ -1145,6 +1178,26 @@ mod tests {
         let (_, r, _, _) = run(&opts(None, None), "x", &[("FAKE_ACP_STOP".into(), "max_tokens".into())]);
         let (text, err) = r.unwrap();
         assert!(err && text == "the agent stopped (max_tokens) before finishing its answer", "{text}");
+    }
+
+    #[test]
+    fn a_turn_without_a_context_limit_still_reports_its_tokens() {
+        let o = opts(None, None);
+        let mut c = Conn::start(&o.argv, &[("FAKE_ACP_NO_LIMIT".into(), "1".into())]).unwrap();
+        let mut session = String::new();
+        assert!(c.turn(&o, "hi", &mut session).is_ok());
+        let (context, usage) = (c.context, c.usage.take());
+        c.stop();
+        assert_eq!(context, None, "no usage_update came");
+        let mut v = json!({ "type": "result", "result": "done", "is_error": false, "session_id": session });
+        add_usage(&mut v, context, usage.as_ref());
+        let t = crate::usage::parse_output(&v.to_string(), None).tokens.expect("tokens reach the room");
+        assert_eq!((t.input, t.output, t.cache_read, t.context, t.window), (Some(7), Some(5), Some(5), Some(12), None), "{v}");
+        // With a usage_update, its fill and window win.
+        let mut v = json!({ "type": "result", "result": "done", "is_error": false });
+        add_usage(&mut v, Some((10, 100)), usage.as_ref());
+        let t = crate::usage::parse_output(&v.to_string(), None).tokens.unwrap();
+        assert_eq!((t.context, t.window, t.input), (Some(10), Some(100), Some(7)));
     }
 
     #[test]
