@@ -93,6 +93,14 @@ fn probe(k: &Kind, host: &str) -> Option<Server> {
 /// lists its cloud models (`gpt-oss:120b-cloud`, with `remote_host`): served from 127.0.0.1 but
 /// run on Ollama's servers on the user's account, so they are not local and are left out.
 pub fn models_in(body: &str, ollama: bool) -> Option<Vec<String>> {
+    let mut out = listed(body, ollama)?;
+    out.truncate(MODELS_CAP);
+    Some(out)
+}
+
+/// Every chat model a list names, uncapped: whether a bound model is still served is read from
+/// the whole (byte-capped) answer, so the discovery cap never reads as "removed".
+fn listed(body: &str, ollama: bool) -> Option<Vec<String>> {
     let v: Value = serde_json::from_str(body).ok()?;
     let list = v.get(if ollama { "models" } else { "data" })?.as_array()?;
     let cloud = |m: &Value, name: &str| {
@@ -109,7 +117,6 @@ pub fn models_in(body: &str, ollama: bool) -> Option<Vec<String>> {
         .filter(|m| !m.to_ascii_lowercase().contains("embed") && crate::switch::plain("model", m).is_ok() && !m.contains('{'))
         .collect();
     out.dedup();
-    out.truncate(MODELS_CAP);
     Some(out)
 }
 
@@ -156,7 +163,7 @@ fn complete(raw: &[u8]) -> bool {
 /// The models a server serves now (OpenAI's `/v1/models`, which Ollama serves too); None when
 /// it does not answer with a model list.
 fn serving(port: u16) -> Option<Vec<String>> {
-    models_in(&get("127.0.0.1", port, "/v1/models")?, false)
+    listed(&get("127.0.0.1", port, "/v1/models")?, false)
 }
 
 /// The body of a complete `200` response (Content-Length or chunked).
@@ -536,6 +543,23 @@ mod tests {
         // Anything else is left to the agent.
         assert!(preflight(Some("openrouter/x"), &env).is_ok() && preflight(Some("trio-down/m"), &[]).is_ok() && preflight(None, &env).is_ok());
         drop(hung);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_bound_model_past_the_discovery_cap_is_still_served() {
+        let list = (0..MODELS_CAP + 5).map(|i| format!(r#"{{"id":"m{i}"}}"#)).collect::<Vec<_>>().join(",");
+        let body: &'static str = Box::leak(format!(r#"{{"data":[{list}]}}"#).into_boxed_str());
+        assert_eq!(models_in(body, false).unwrap().len(), MODELS_CAP, "discovery stays capped");
+        let port = serve("200 OK", body, false);
+        let dir = std::env::temp_dir().join(format!("trio-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("local.json");
+        let s = Server { provider: "trio-big".into(), label: "big".into(), base: format!("http://127.0.0.1:{port}/v1"), port, models: vec!["m0".into()] };
+        std::fs::write(&f, merged_config(None, &[s]).to_string()).unwrap();
+        let env = vec![("OPENCODE_CONFIG".to_string(), f.display().to_string())];
+        let last = format!("trio-big/m{}", MODELS_CAP + 4);
+        assert_eq!(preflight(Some(&last), &env), Ok(()), "the 45th model is served");
         std::fs::remove_dir_all(dir).ok();
     }
 
