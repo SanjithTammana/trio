@@ -112,6 +112,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/version", get(version_api))
         .route("/api/storage", get(storage_api))
         .route("/api/otel", get(otel_api))
+        .route("/api/codemap", get(codemap_api))
         .route(
             "/v1/traces",
             post(otel_traces_ingest).layer(axum::extract::DefaultBodyLimit::max(crate::otel::MAX_BODY_BYTES)),
@@ -586,6 +587,23 @@ async fn otel_api(State(app): State<Arc<App>>) -> Response {
         obj.insert("header_name".into(), serde_json::json!(crate::otel::OTEL_HEADER));
     }
     Json(v).into_response()
+}
+
+async fn codemap_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        let map = crate::codemap::load(&root);
+        crate::codemap::overview(&map, 15)
+    })
+    .await;
+    match res {
+        Ok(ov) => Json(ov).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not read codemap").into_response(),
+    }
 }
 
 async fn version_api() -> Response {

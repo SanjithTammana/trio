@@ -21,6 +21,7 @@ mod local;
 mod attach;
 mod sys;
 mod claude_status;
+mod codemap;
 mod config_edit;
 mod context;
 mod agent;
@@ -104,6 +105,7 @@ fn main() {
         Some("route") => route::cmd(&args[1..]),
         Some("storage") => storage::cmd(&args[1..]),
         Some("otel") => otel::cmd(&args[1..]),
+        Some("codemap") => codemap::cmd(&args[1..]),
         Some("acp-run") => acp::cmd_run(&args[1..]),
         // Claude Code's status line: never fail it, whatever happens.
         Some("statusline") if matches!(args.get(1).map(String::as_str), Some("setup")) => claude_status::cmd_setup(),
@@ -119,7 +121,7 @@ fn main() {
             }),
             _ => Err("usage: trio hook <claude|codex> <prompt|stop|session-start>".into()),
         },
-        _ => Err("usage: trio quickstart [dir] [--agents a,b] [--no-open] | trio doctor [--json] | trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] [--env NAME=value].. | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio rewind <room-dir> <msg-id> [--yes] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"] | trio mcp [room-dir] | trio spend [room-dir] [--json] | trio verify [room-dir] [--stage <lint|test|security|prove|complexity>] [--fit-csv <path> [--max-time <O(n)>] [--max-space <O(n)>]] [--json] | trio cache [room-dir] [--json] | trio tools [room-dir] [--json] | trio automate [room-dir] [--min-count N] [--json] | trio context [room-dir] \"<query>\" [--budget N] [--json] | trio screen <owner/repo> [--json] | trio group [room-dir] list|set|remove [--json] | trio optimize [room-dir] [--apply|--dry-run] [--json] | trio pr [room-dir] status|sync-reviews|create [--json] | trio update [--check|--apply] [--json] | trio review-packet [room-dir] [--base <ref>] [--out <path>] [--json] | trio route [room-dir] \"<task>\" [--json] | trio storage [room-dir] [--json] | trio otel [room-dir] [--export] [--json]".into()),
+        _ => Err("usage: trio quickstart [dir] [--agents a,b] [--no-open] | trio doctor [--json] | trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] [--env NAME=value].. | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio rewind <room-dir> <msg-id> [--yes] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"] | trio mcp [room-dir] | trio spend [room-dir] [--json] | trio verify [room-dir] [--stage <lint|test|security|prove|complexity>] [--fit-csv <path> [--max-time <O(n)>] [--max-space <O(n)>]] [--json] | trio cache [room-dir] [--json] | trio tools [room-dir] [--json] | trio automate [room-dir] [--min-count N] [--json] | trio context [room-dir] \"<query>\" [--budget N] [--json] | trio screen <owner/repo> [--json] | trio group [room-dir] list|set|remove [--json] | trio optimize [room-dir] [--apply|--dry-run] [--json] | trio pr [room-dir] status|sync-reviews|create [--json] | trio update [--check|--apply] [--json] | trio review-packet [room-dir] [--base <ref>] [--out <path>] [--json] | trio route [room-dir] \"<task>\" [--json] | trio storage [room-dir] [--json] | trio otel [room-dir] [--export] [--json] | trio codemap [room-dir] [refresh|hubs|orphans|impact <file>] [--json]".into()),
     };
     if let Err(e) = code {
         eprintln!("trio: {e}");
