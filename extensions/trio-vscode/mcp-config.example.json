@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "trio": {
+      "type": "stdio",
+      "command": "trio",
+      "args": ["mcp", "${workspaceFolder}"]
+    }
+  }
+}

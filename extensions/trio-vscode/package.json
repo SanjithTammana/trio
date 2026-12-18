@@ -1,0 +1,83 @@
+{
+  "name": "trio-vscode",
+  "displayName": "Trio Harness Bridge",
+  "description": "Connects VS Code / Code-OSS to a local Trio room server (agents, spend, PR/CI status, trait context routing, and steering).",
+  "version": "0.1.0",
+  "publisher": "sanjithtammana",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "workspaceContains:.trio/server.json",
+    "workspaceContains:.trio/room.toml"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "trio",
+          "title": "Trio",
+          "icon": "$(comment-discussion)"
+        }
+      ]
+    },
+    "views": {
+      "trio": [
+        {
+          "id": "trioRoomView",
+          "name": "Room & Harness"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "trio.refresh",
+        "title": "Trio: Refresh Room",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "trio.openWeb",
+        "title": "Trio: Open Room in Browser"
+      },
+      {
+        "command": "trio.openHarness",
+        "title": "Trio: Open Harness Analytics"
+      },
+      {
+        "command": "trio.say",
+        "title": "Trio: Post Message to Room"
+      },
+      {
+        "command": "trio.interrupt",
+        "title": "Trio: Interrupt Running Agent"
+      },
+      {
+        "command": "trio.resolveContext",
+        "title": "Trio: Preview Trait Context Routing"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "trio.refresh",
+          "when": "view == trioRoomView",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.6.0"
+  }
+}
