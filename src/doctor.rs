@@ -247,13 +247,60 @@ pub fn report_local(local: &[LocalAgent]) -> String {
     let mut out = String::from("\nLocal models (no quota; each runs through OpenCode):\n");
     for l in local {
         let how = match local_bind_args(".", l) {
-            Some(a) => format!("add: trio {}", a.iter().map(|a| if a.contains(char::is_whitespace) || a.contains('"') { format!("'{a}'") } else { a.clone() }).collect::<Vec<_>>().join(" ")),
+            Some(a) if cfg!(windows) => format!("add (PowerShell): {}", powershell_line(&a)),
+            Some(a) => format!("add (bash, zsh): {}", posix_line(&a)),
             None if l.acp.is_none() => format!("needs OpenCode: {OPENCODE_INSTALL}"),
             None => "Trio could not write its OpenCode config under ~/.trio/opencode".to_string(),
         };
         out.push_str(&format!("  {:<32} {how}\n", l.agent.label));
     }
     out
+}
+
+/// `trio <args>` for PowerShell, 5.1 and 7 alike. PowerShell 5.1 passes an argument holding
+/// `"` to a program without escaping it (and 7.3+ does escape it), so no one quoting of the
+/// value works in both. After the stop-parsing token `--%` PowerShell hands the rest of the line
+/// to the program as written, in both versions, so it is written the way the program reads its
+/// command line (the Windows C runtime rules, which Rust's `std::env::args` follows). Only a
+/// `%NAME%` naming a set environment variable would still be expanded; Trio's paths hold none.
+pub fn powershell_line(args: &[String]) -> String {
+    let quote = |a: &String| -> String {
+        if !a.is_empty() && !a.contains(|c: char| c.is_whitespace() || c == '"') {
+            return a.clone();
+        }
+        let mut out = String::from('"');
+        let mut slashes = 0;
+        for c in a.chars() {
+            match c {
+                '\\' => slashes += 1,
+                '"' => {
+                    out.push_str(&"\\".repeat(slashes * 2 + 1));
+                    out.push('"');
+                    slashes = 0;
+                }
+                c => {
+                    out.push_str(&"\\".repeat(slashes));
+                    out.push(c);
+                    slashes = 0;
+                }
+            }
+        }
+        out.push_str(&"\\".repeat(slashes * 2));
+        out.push('"');
+        out
+    };
+    format!("trio --% {}", args.iter().map(quote).collect::<Vec<_>>().join(" "))
+}
+
+/// `trio <args>` for bash and other POSIX shells: single quotes, an apostrophe as `'\''`.
+pub fn posix_line(args: &[String]) -> String {
+    let quote = |a: &String| -> String {
+        if !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+".contains(c)) {
+            return a.clone();
+        }
+        format!("'{}'", a.replace('\'', "'\\''"))
+    };
+    format!("trio {}", args.iter().map(quote).collect::<Vec<_>>().join(" "))
 }
 
 /// Antigravity's usage per model group, one line each.
@@ -333,6 +380,94 @@ mod tests {
         assert_eq!((local_row(&missing)["state"].as_str(), local_row(&missing)["fix"].as_str()), (Some("needs-opencode"), Some(OPENCODE_INSTALL)));
         assert!(report_local(&[missing]).contains(OPENCODE_INSTALL));
         assert!(report_local(&[]).contains("11434"));
+    }
+
+    /// The Windows C runtime's command-line split (what `trio.exe` sees after `--%`).
+    fn crt_split(line: &str) -> Vec<String> {
+        let (mut out, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+        let cs: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < cs.len() {
+            let c = cs[i];
+            if c == '\\' {
+                let n = cs[i..].iter().take_while(|&&x| x == '\\').count();
+                if cs.get(i + n) == Some(&'"') {
+                    cur.push_str(&"\\".repeat(n / 2));
+                    if n % 2 == 1 {
+                        cur.push('"');
+                        i += n + 1;
+                        continue;
+                    }
+                } else {
+                    cur.push_str(&"\\".repeat(n));
+                }
+                i += n;
+                continue;
+            }
+            match c {
+                '"' => {
+                    quoted = !quoted;
+                    any = true;
+                }
+                c if c.is_whitespace() && !quoted => {
+                    if any || !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                    any = false;
+                }
+                c => cur.push(c),
+            }
+            i += 1;
+        }
+        if any || !cur.is_empty() {
+            out.push(cur);
+        }
+        out
+    }
+
+    /// A POSIX shell's split of single-quoted and bare words.
+    fn posix_split(line: &str) -> Vec<String> {
+        let (mut out, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+        let cs: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < cs.len() {
+            match cs[i] {
+                '\'' => {
+                    quoted = !quoted;
+                    any = true;
+                }
+                '\\' if !quoted => {
+                    i += 1;
+                    cur.push(cs[i]);
+                }
+                c if c.is_whitespace() && !quoted => {
+                    if any || !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                    any = false;
+                }
+                c => cur.push(c),
+            }
+            i += 1;
+        }
+        if any || !cur.is_empty() {
+            out.push(cur);
+        }
+        out
+    }
+
+    #[test]
+    fn the_printed_bind_line_reads_back_as_the_same_arguments() {
+        let agent = crate::local::Agent { handle: "ollama-qwen3-8b".into(), label: "qwen3:8b (Ollama)".into(), model: "trio-ollama/qwen3:8b".into(), server: "Ollama".into() };
+        let l = LocalAgent { agent, acp: Some(r#""C:\Program Files\O'Neil\opencode.cmd" acp"#.into()), env: vec![r"OPENCODE_CONFIG=C:\Users\O'Neil Smith\.trio\opencode\models\q.json".into(), "OPENCODE_DISABLE_PROJECT_CONFIG=true".into()] };
+        let args = local_bind_args(".", &l).unwrap();
+        let ps = powershell_line(&args);
+        let rest = ps.strip_prefix("trio --% ").expect("stop-parsing: PowerShell passes the rest as written");
+        assert_eq!(crt_split(rest), args, "{ps}");
+        let sh = posix_line(&args);
+        assert_eq!(posix_split(sh.strip_prefix("trio ").unwrap()), args, "{sh}");
+        let report = report_local(&[l]);
+        assert!(report.contains(if cfg!(windows) { "add (PowerShell): trio --% bind" } else { "add (bash, zsh): trio bind" }), "{report}");
     }
 
     #[test]
