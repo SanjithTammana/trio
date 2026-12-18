@@ -316,6 +316,9 @@ pub struct CliAgent {
     codex_log: Option<(String, PathBuf)>,
     /// How long the room keeps caches warm between wakes (its `cache_ttl`, `local_keep_alive`).
     pub warm: Warm,
+    /// Room root + toggle for shared dependency/build caches across agent worktrees.
+    cache_room: Option<PathBuf>,
+    shared_cache: bool,
 }
 
 /// How long caches stay warm between wakes: the room's `cache_ttl` (Claude's prompt cache,
@@ -381,7 +384,12 @@ pub struct RewindWake {
 impl CliAgent {
     pub fn new(name: &str, hue: &'static str, cfg: AgentConfig) -> Self {
         let mirror = FileMirror(cfg.transcript.clone());
-        Self { name: name.to_string(), hue, cfg, mirror, run: None, once: None, write_next: None, compact_next: None, rewind_next: None, totals: None, codex_log: None, warm: Warm::default() }
+        Self { name: name.to_string(), hue, cfg, mirror, run: None, once: None, write_next: None, compact_next: None, rewind_next: None, totals: None, codex_log: None, warm: Warm::default(), cache_room: None, shared_cache: false }
+    }
+
+    pub fn set_shared_cache(&mut self, room_root: &Path, enabled: bool) {
+        self.cache_room = Some(room_root.to_path_buf());
+        self.shared_cache = enabled;
     }
 
     /// Reap a finished run once. The reply is the run's own `{out}` file when the template has
@@ -644,6 +652,11 @@ impl Agent for CliAgent {
         }
         for (k, v) in warm_env(preset.name, &self.warm, user_env) {
             cmd.env(k, v);
+        }
+        if let Some(root) = &self.cache_room {
+            for (k, v) in crate::cache::cache_env(root, self.shared_cache, |k| std::env::var_os(k).is_some()) {
+                cmd.env(k, v);
+            }
         }
         // The run owns its whole tree from the first instruction, or it does not start.
         let (mut child, tree) = crate::proctree::spawn(&mut cmd).map_err(|e| format!("{}: {e}", bin.display()))?;

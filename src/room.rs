@@ -90,6 +90,10 @@ pub struct RoomCfg {
     /// write run before auto-committing. If it fails, changes wait at a supervised gate.
     #[serde(default)]
     pub check_cmd: Vec<String>,
+    /// Share Cargo/pnpm/uv/pip/Go dependency and build caches across agent worktrees (`true`
+    /// default; set `false` to isolate caches per worktree).
+    #[serde(default)]
+    pub shared_cache: Option<bool>,
 }
 
 fn de_string_or_int<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -647,7 +651,9 @@ impl Room {
             .iter()
             .map(|(name, c)| {
                 let hue = hues.iter().find(|(n, _)| n == name).map(|(_, h)| *h).unwrap_or("dusk");
-                (name.clone(), CliAgent::new(name, hue, c.clone()))
+                let mut agent = CliAgent::new(name, hue, c.clone());
+                agent.set_shared_cache(&root, cfg.shared_cache.unwrap_or(true));
+                (name.clone(), agent)
             })
             .collect();
         let roster: Vec<(String, Vec<String>)> = order.iter().map(|n| (n.clone(), cfg.agents[n].roles())).collect();

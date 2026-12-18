@@ -96,6 +96,8 @@ fn graph_snapshot(room: &Room, work: &HashMap<String, crate::work::Work>) -> ser
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/api/state", get(state))
+        .route("/api/spend", get(spend_api))
+        .route("/api/cache", get(cache_api))
         .route("/api/detail", get(detail))
         .route("/api/events", get(events))
         .route("/api/say", post(say))
@@ -128,6 +130,47 @@ async fn guard(State(app): State<Arc<App>>, req: Request<Body>, next: Next) -> R
     };
     res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
+}
+
+async fn spend_api(State(app): State<Arc<App>>) -> Response {
+    let root = app.room.lock().expect("room lock").root.clone();
+    match tokio::task::spawn_blocking(move || crate::spend::summarize(&root)).await {
+        Ok(Ok(report)) => Json(report).into_response(),
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/spend failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not summarize spend").into_response()
+        }
+        Err(e) => {
+            eprintln!("trio: /api/spend task panicked: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not summarize spend").into_response()
+        }
+    }
+}
+
+async fn cache_api(State(app): State<Arc<App>>) -> Response {
+    let (root, active_enabled) = {
+        let room = app.room.lock().expect("room lock");
+        (room.root.clone(), room.cfg.shared_cache.unwrap_or(true))
+    };
+    match tokio::task::spawn_blocking(move || crate::cache::status(&root)).await {
+        Ok(Ok(st)) => Json(serde_json::json!({
+            "room": st.room,
+            "enabled": st.enabled,
+            "active_enabled": active_enabled,
+            "restart_required": st.enabled != active_enabled,
+            "root": st.root,
+            "entries": st.entries,
+        }))
+        .into_response(),
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/cache failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect cache").into_response()
+        }
+        Err(e) => {
+            eprintln!("trio: /api/cache task panicked: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect cache").into_response()
+        }
+    }
 }
 
 async fn state(State(app): State<Arc<App>>) -> Response {

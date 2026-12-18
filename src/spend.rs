@@ -7,10 +7,11 @@ use crate::room::RoomCfg;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+const MAX_CFG_BYTES: u64 = 1024 * 1024;
 const MAX_LEDGER_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -100,24 +101,69 @@ fn print_human(r: &SpendReport) {
     }
 }
 
-/// Read `.trio/room.toml` without replaying the room ledger.
+/// Read `.trio/room.toml` (capped at 1 MiB) without replaying the room ledger.
 pub fn read_room_cfg(room_root: &Path) -> Result<RoomCfg, String> {
     let toml_path = room_root.join(".trio").join("room.toml");
-    match std::fs::read_to_string(&toml_path) {
-        Ok(raw) => toml::from_str::<RoomCfg>(&raw).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(RoomCfg::default()),
-        Err(e) => Err(e.to_string()),
+    let file = match File::open(&toml_path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RoomCfg::default()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut raw = String::new();
+    file.take(MAX_CFG_BYTES + 1)
+        .read_to_string(&mut raw)
+        .map_err(|e| e.to_string())?;
+    if raw.len() as u64 > MAX_CFG_BYTES {
+        return Err(format!("{} exceeded {MAX_CFG_BYTES} byte limit", toml_path.display()));
     }
+    toml::from_str::<RoomCfg>(&raw).map_err(|e| e.to_string())
 }
 
-fn open_ledger_consistent(ledger_path: &Path) -> Result<Option<File>, String> {
+fn read_ledger_bounded(ledger_path: &Path) -> Result<Option<Vec<Event>>, String> {
     if !ledger_path.exists() {
         return Ok(None);
     }
     let mut last_err = None;
     for attempt in 0..5 {
         match File::open(ledger_path) {
-            Ok(f) => return Ok(Some(f)),
+            Ok(f) => {
+                let mut reader = BufReader::new(f.take(MAX_LEDGER_BYTES + 1));
+                let mut events = Vec::new();
+                let mut bytes = 0_u64;
+                let mut line = String::new();
+                let mut io_err = None;
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            bytes += n as u64;
+                            if bytes > MAX_LEDGER_BYTES {
+                                return Err(format!(
+                                    "ledger {} exceeded {MAX_LEDGER_BYTES} byte read limit",
+                                    ledger_path.display()
+                                ));
+                            }
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if let Ok(ev) = serde_json::from_str::<Event>(trimmed) {
+                                events.push(ev);
+                            }
+                        }
+                        Err(e) => {
+                            io_err = Some(e.to_string());
+                            break;
+                        }
+                    }
+                }
+                if let Some(e) = io_err {
+                    last_err = Some(e);
+                } else {
+                    return Ok(Some(events));
+                }
+            }
             Err(e) => last_err = Some(e.to_string()),
         }
         if attempt < 4 {
@@ -125,7 +171,7 @@ fn open_ledger_consistent(ledger_path: &Path) -> Result<Option<File>, String> {
         }
     }
     Err(format!(
-        "failed to open ledger {}: {}",
+        "failed to read ledger {}: {}",
         ledger_path.display(),
         last_err.unwrap_or_else(|| "unknown error".into())
     ))
@@ -144,7 +190,7 @@ fn ratio(cache_read: u64, input: u64, cache_write: u64) -> f64 {
 pub fn summarize(room_root: &Path) -> Result<SpendReport, String> {
     let cfg = read_room_cfg(room_root)?;
     let ledger_path = room_root.join(".trio").join("room.jsonl");
-    let file = open_ledger_consistent(&ledger_path)?;
+    let events = read_ledger_bounded(&ledger_path)?;
 
     let mut agents: BTreeMap<String, AgentSpend> = BTreeMap::new();
     let mut total_cost = 0.0_f64;
@@ -156,32 +202,8 @@ pub fn summarize(room_root: &Path) -> Result<SpendReport, String> {
     let mut total_cache_read = 0_u64;
     let mut total_cache_write = 0_u64;
 
-    if let Some(f) = file {
-        let mut reader = BufReader::new(f);
-        let mut bytes_read = 0_u64;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = reader
-                .read_line(&mut line)
-                .map_err(|e| format!("read ledger {}: {e}", ledger_path.display()))?;
-            if n == 0 {
-                break;
-            }
-            bytes_read += n as u64;
-            if bytes_read > MAX_LEDGER_BYTES {
-                return Err(format!(
-                    "ledger {} exceeded {MAX_LEDGER_BYTES} byte read limit",
-                    ledger_path.display()
-                ));
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(ev) = serde_json::from_str::<Event>(trimmed) else {
-                continue;
-            };
+    if let Some(evs) = events {
+        for ev in evs {
             if let Body::RunFinished { agent, exit, secs, cost, tokens, .. } = ev.body {
                 let entry = agents.entry(agent).or_default();
                 entry.runs += 1;
