@@ -56,6 +56,10 @@ const BODY_CAP: usize = 1 << 20;
 /// otherwise mean thousands of config files before `trio doctor` can answer.
 const MODELS_CAP: usize = 40;
 const AGENTS_CAP: usize = 80;
+/// Per-model files kept beyond the latest scan's (newest first), and the most of any config
+/// file Trio reads back.
+const FILES_KEEP: usize = 40;
+const CONFIG_CAP: usize = 1 << 20;
 /// OpenCode's provider ids for Trio's servers start with this.
 pub const PREFIX: &str = "trio-";
 
@@ -211,15 +215,27 @@ pub fn agent_config(all: &Value, model: &str) -> Value {
     v
 }
 
-/// `servers` added to an existing Trio config: a server found now replaces its entry's address
-/// and adds its models; one not answering now keeps its entry (an agent bound to it reports it
-/// down instead of failing to find its model).
+/// `servers` added to an existing Trio config: a server found now replaces its entry with what
+/// it lists now (a model it no longer lists is dropped); one not answering now keeps its entry
+/// (an agent bound to it reports it down instead of failing to find its model).
+///
+/// Bounded: only providers of a known kind are kept from the old file, each with at most
+/// MODELS_CAP models, so rescans never grow it (at most KINDS × MODELS_CAP models in all).
 pub fn merged_config(existing: Option<&Value>, servers: &[Server]) -> Value {
     let mut providers = existing.and_then(|e| e.get("provider")).and_then(Value::as_object).cloned().unwrap_or_default();
+    providers.retain(|id, _| KINDS.iter().any(|k| id.strip_prefix(PREFIX) == Some(k.id)));
+    for p in providers.values_mut() {
+        if let Some(models) = p.get_mut("models").and_then(Value::as_object_mut) {
+            let extra: Vec<String> = models.keys().skip(MODELS_CAP).cloned().collect();
+            for k in extra {
+                models.shift_remove(&k);
+            }
+        }
+    }
     for s in servers {
-        let mut models = providers.get(&s.provider).and_then(|p| p.get("models")).and_then(Value::as_object).cloned().unwrap_or_default();
-        for m in &s.models {
-            models.entry(m.clone()).or_insert_with(|| json!({ "name": m }));
+        let mut models = serde_json::Map::new();
+        for m in s.models.iter().take(MODELS_CAP) {
+            models.insert(m.clone(), json!({ "name": m }));
         }
         providers.insert(
             s.provider.clone(),
@@ -234,37 +250,71 @@ pub fn merged_config(existing: Option<&Value>, servers: &[Server]) -> Value {
 /// once (the window runs `doctor` and `harnesses` together) take turns under an OS lock, so
 /// neither loses what the other found.
 pub fn save(servers: &[Server], agents: &[Agent]) -> Vec<Option<PathBuf>> {
+    match config_path() {
+        Some(path) => save_at(&path, servers, agents),
+        None => agents.iter().map(|_| None).collect(),
+    }
+}
+
+fn save_at(path: &Path, servers: &[Server], agents: &[Agent]) -> Vec<Option<PathBuf>> {
     let none = || agents.iter().map(|_| None).collect();
-    let Some(path) = config_path() else { return none() };
+    let path = path.to_path_buf();
     if servers.is_empty() {
         return none();
     }
     let Ok(_held) = crate::oslock::hold(&path.with_extension("json.lock"), Duration::from_secs(5)) else { return none() };
     let write = |p: &Path, v: &Value| -> Option<()> {
         let text = serde_json::to_string_pretty(v).ok()?;
-        if std::fs::read_to_string(p).ok().as_deref() != Some(text.as_str()) {
+        if read_small(p).as_deref() != Some(text.as_str()) {
             crate::sys::write_atomic(p, text.as_bytes()).ok()?;
         }
         Some(())
     };
-    let existing = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let existing = read_small(&path).and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let all = merged_config(existing.as_ref(), servers);
     if write(&path, &all).is_none() {
         return none();
     }
     let dir = path.with_file_name("models");
-    agents
+    let out: Vec<Option<PathBuf>> = agents
         .iter()
         .map(|a| {
             let p = agent_file(&dir, &a.model);
             write(&p, &agent_config(&all, &a.model)).map(|()| p)
         })
-        .collect()
+        .collect();
+    prune(&dir, &out);
+    out
+}
+
+/// Keep the files this scan wrote, and of the rest only the FILES_KEEP newest: a model gone for
+/// a while loses its file. Trio does not know here which rooms bind which model, so it keeps by
+/// age; a pruned file comes back at the same path (`agent_file`) once its model is served again,
+/// and until then an agent bound to it could not run anyway.
+fn prune(dir: &Path, kept: &[Option<PathBuf>]) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut old: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json") && !kept.iter().flatten().any(|k| k == p))
+        .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
+        .collect();
+    old.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in old.into_iter().skip(FILES_KEEP) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// A config file's text, unless it is over CONFIG_CAP bytes (then None: it is not Trio's).
+fn read_small(p: &Path) -> Option<String> {
+    let mut text = String::new();
+    std::fs::File::open(p).ok()?.take(CONFIG_CAP as u64 + 1).read_to_string(&mut text).ok()?;
+    (text.len() <= CONFIG_CAP).then_some(text)
 }
 
 /// (provider id, port) of each server in Trio's config.
 fn saved_servers(path: &Path) -> Vec<(String, u16)> {
-    let Some(v) = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Vec::new() };
+    let Some(v) = read_small(path).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Vec::new() };
     v.get("provider")
         .and_then(Value::as_object)
         .into_iter()
@@ -495,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn the_config_keeps_servers_that_are_down_and_adds_new_models() {
+    fn the_config_keeps_servers_that_are_down_and_takes_what_an_answering_one_lists() {
         let s = |models: &[&str]| Server { provider: "trio-ollama".into(), label: "Ollama".into(), base: "http://127.0.0.1:11434/v1".into(), port: 11434, models: models.iter().map(|m| m.to_string()).collect() };
         let first = merged_config(None, &[s(&["a:1"])]);
         assert_eq!(first.pointer("/provider/trio-ollama/npm").and_then(Value::as_str), Some("@ai-sdk/openai-compatible"));
@@ -504,7 +554,7 @@ mod tests {
         assert!(second.pointer("/provider/trio-ollama/models/a:1").is_some(), "Ollama is down now: its entry stays");
         let third = merged_config(Some(&second), &[s(&["b:2"])]);
         let models: Vec<&String> = third.pointer("/provider/trio-ollama/models").and_then(Value::as_object).unwrap().keys().collect();
-        assert_eq!(models, ["a:1", "b:2"]);
+        assert_eq!(models, ["b:2"], "Ollama answers again: what it lists now");
         let dir = std::env::temp_dir().join(format!("trio-local-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("local.json");
@@ -512,6 +562,34 @@ mod tests {
         let mut saved = saved_servers(&f);
         saved.sort();
         assert_eq!(saved, [("trio-lmstudio".to_string(), 1234), ("trio-ollama".to_string(), 11434)]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_saved_catalog_and_its_files_stay_bounded_across_rescans() {
+        let dir = std::env::temp_dir().join(format!("trio-growth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("local.json");
+        let server = |round: usize| Server { provider: "trio-ollama".into(), label: "Ollama".into(), base: "http://127.0.0.1:11434/v1".into(), port: 11434, models: (0..MODELS_CAP).map(|i| format!("r{round}-m{i}")).collect() };
+        let mut last = 0;
+        for round in 0..6 {
+            let s = server(round);
+            let agents = agents(std::slice::from_ref(&s));
+            let paths = save_at(&path, std::slice::from_ref(&s), &agents);
+            assert!(paths.iter().all(Option::is_some));
+            last = std::fs::metadata(&path).unwrap().len();
+        }
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let models = v.pointer("/provider/trio-ollama/models").and_then(Value::as_object).unwrap();
+        assert_eq!(models.len(), MODELS_CAP, "only the latest scan's models are kept for a server that answers");
+        assert!(models.keys().all(|k| k.starts_with("r5-")));
+        let files = std::fs::read_dir(dir.join("models")).unwrap().count();
+        assert!(files <= MODELS_CAP + FILES_KEEP, "{files} files under models/");
+        // An oversized config is not read at all.
+        assert!(last < CONFIG_CAP as u64);
+        std::fs::write(&path, " ".repeat(CONFIG_CAP + 1)).unwrap();
+        assert!(saved_servers(&path).is_empty());
         std::fs::remove_dir_all(dir).ok();
     }
 
