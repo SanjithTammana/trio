@@ -25,6 +25,7 @@ pub struct AgentSpend {
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub cache_hit_ratio: f64,
+    pub cache_write_ratio: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +40,7 @@ pub struct SpendReport {
     pub total_cache_read_tokens: u64,
     pub total_cache_write_tokens: u64,
     pub cache_hit_ratio: f64,
+    pub cache_write_ratio: f64,
     pub agents: BTreeMap<String, AgentSpend>,
     pub hints: Vec<String>,
 }
@@ -252,14 +254,28 @@ pub(crate) fn summarize_from_events(
 
     for entry in agents.values_mut() {
         entry.cache_hit_ratio = ratio(entry.cache_read_tokens, entry.input_tokens, entry.cache_write_tokens);
+        entry.cache_write_ratio = ratio(entry.cache_write_tokens, entry.input_tokens, entry.cache_read_tokens);
     }
     let overall_hit = ratio(total_cache_read, total_in, total_cache_write);
+    let overall_write = ratio(total_cache_write, total_in, total_cache_read);
 
     let mut hints = Vec::new();
-    if (total_in + total_cache_write) > 10_000 && overall_hit < 0.30 {
+    let total_prompt = total_in + total_cache_read + total_cache_write;
+    if total_prompt > 10_000 && overall_hit < 0.30 {
         hints.push(format!(
             "low prompt cache hit ratio ({:.1}%): keep system/skill prefixes stable and avoid mid-session context churn",
             overall_hit * 100.0
+        ));
+    }
+    if total_prompt > 10_000 && overall_write > 0.15 {
+        hints.push(format!(
+            "high cache-write churn ({:.1}%): consider stabilizing prefixes or tuning `cache_ttl`/`compact_at`",
+            overall_write * 100.0
+        ));
+    }
+    if total_runs >= 50 {
+        hints.push(format!(
+            "high room run count ({total_runs} runs): compact or start a fresh branch room to keep cache-read volume low"
         ));
     }
     if total_runs >= 4 && (total_failed as f64 / total_runs as f64) > 0.25 {
@@ -301,6 +317,7 @@ pub(crate) fn summarize_from_events(
         total_cache_read_tokens: total_cache_read,
         total_cache_write_tokens: total_cache_write,
         cache_hit_ratio: overall_hit,
+        cache_write_ratio: overall_write,
         agents,
         hints,
     }

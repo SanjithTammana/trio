@@ -188,6 +188,7 @@ fn dispatch_tool(room_root: &Path, name: &str, args: &Value) -> Result<Value, To
         "list_tools" => tool_list_tools(room_root),
         "suggest_automations" => tool_suggest_automations(room_root, args),
         "resolve_context" => tool_resolve_context(room_root, args),
+        "route_task" => tool_route_task(room_root, args),
         "say" => tool_say(room_root, args),
         "hold" => tool_control(room_root, "hold", args, false),
         "resume" => tool_control(room_root, "resume", args, false),
@@ -322,6 +323,12 @@ fn tool_resolve_context(room_root: &Path, args: &Value) -> Result<Value, ToolErr
         .clamp(256, 32_000) as usize;
     let slice = crate::context::resolve(room_root, query, budget).map_err(ToolError::Execution)?;
     serde_json::to_value(slice).map_err(|e| ToolError::Execution(e.to_string()))
+}
+
+fn tool_route_task(room_root: &Path, args: &Value) -> Result<Value, ToolError> {
+    let task = required_str(args, "task")?;
+    let decision = crate::route::route_task(room_root, task).map_err(ToolError::Execution)?;
+    serde_json::to_value(decision).map_err(|e| ToolError::Execution(e.to_string()))
 }
 
 fn tool_say(room_root: &Path, args: &Value) -> Result<Value, ToolError> {
@@ -557,6 +564,15 @@ fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "route_task",
+            "description": "Deterministically route a task to deterministic_tool (0 tok), small_model, or frontier_model.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "task": { "type": "string" } },
+                "required": ["task"]
+            }
+        }),
+        json!({
             "name": "say",
             "description": "Post a message to the Trio room ledger as the room's configured operator identity.",
             "inputSchema": {
@@ -686,7 +702,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names.len(), 13);
+        assert_eq!(names.len(), 14);
         for forbidden in ["merge", "push", "rewind", "approve_gate"] {
             assert!(!names.contains(&forbidden), "unexpected tool {forbidden}");
             let req = json!({
@@ -878,6 +894,21 @@ mod tests {
         )
         .expect("ctx json");
         assert_eq!(ctx_json["included"][0]["body"], "Run audit.");
+
+        let route_req = json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": { "name": "route_task", "arguments": { "task": "fix lint and format" } }
+        })
+        .to_string();
+        let route_resp = handle_request(dir.path(), &route_req).expect("route_task resp");
+        assert_eq!(route_resp["result"]["isError"], false);
+        let route_json: Value = serde_json::from_str(
+            route_resp["result"]["content"][0]["text"].as_str().expect("route text"),
+        )
+        .expect("route json");
+        assert_eq!(route_json["tier"], "deterministic_tool");
     }
 
     #[test]

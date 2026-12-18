@@ -108,6 +108,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/groups", get(groups_get).post(groups_post))
         .route("/api/pr", get(pr_api))
         .route("/api/version", get(version_api))
+        .route("/api/storage", get(storage_api))
         .route("/api/detail", get(detail))
         .route("/api/events", get(events))
         .route("/api/say", post(say))
@@ -498,6 +499,22 @@ async fn pr_api(State(app): State<Arc<App>>) -> Response {
             (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect pull request").into_response()
         }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect pull request").into_response(),
+    }
+}
+
+async fn storage_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::storage::inspect(&root)
+    })
+    .await;
+    match res {
+        Ok(report) => Json(report).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect storage").into_response(),
     }
 }
 
