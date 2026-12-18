@@ -85,11 +85,24 @@ impl Drop for Server {
 }
 
 /// A room on disk: room.toml and its ledger, then its server.
+/// A command that opens no console window of its own (on Windows a process started from one
+/// without a console otherwise gets a new terminal window for every worker and server).
+fn hidden(program: &Path) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 fn room(home: &Path, tag: &str, toml: &str, ledger: &[serde_json::Value]) -> (PathBuf, Server) {
     let root = room_files(tag, toml, ledger);
     let bin = trio_bin();
     assert!(bin.exists(), "the crawler needs the trio server: run `cargo build --bin trio` first ({})", bin.display());
-    let child = std::process::Command::new(&bin)
+    let child = hidden(&bin)
         .args(["open"])
         .arg(&root)
         .args(["--no-browser", "--port", "0"])
@@ -418,7 +431,7 @@ fn every_control_on_every_screen_works() {
         .map(|tag| {
             let home = home.join(tag);
             std::fs::create_dir_all(&home).unwrap();
-            let child = std::process::Command::new(&exe)
+            let child = hidden(&exe)
                 .args(["crawl::crawl_worker", "--exact", "--nocapture", "--test-threads=1"])
                 .env("TRIO_CRAWL_WORKER", tag)
                 .env("TRIO_HOME", &home)

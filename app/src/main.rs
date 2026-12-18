@@ -14,6 +14,8 @@ mod app;
 mod chat;
 #[cfg(test)]
 mod crawl;
+#[cfg(feature = "dictation")]
+mod dictate;
 mod effects;
 mod glyph;
 mod home;

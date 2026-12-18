@@ -10,6 +10,30 @@ use crate::glyph;
 use eframe::egui::{self, pos2, vec2, Id, Key, KeyboardShortcut, Modifiers, Painter, Rect, Stroke, StrokeKind, UiBuilder};
 use std::sync::{Arc, Mutex};
 
+/// The draft once a send of `sent` has landed: what was added after it stays; a draft that no
+/// longer starts with what was sent (edited during the send) is left alone rather than lost.
+fn after_send(draft: &str, sent: &str) -> String {
+    match draft.strip_prefix(sent) {
+        Some(rest) => rest.trim_start().to_string(),
+        None => draft.to_string(),
+    }
+}
+
+/// What the composer says about a draft's length: nothing while it is short, how much is left
+/// near MAX, and past it the headline the message will have.
+fn split_hint(draft: &str) -> Option<String> {
+    let n = draft.trim().chars().count();
+    if n > MAX {
+        let (head, _) = crate::model::split_for_send(draft);
+        Some(format!("Headline: {head}  \u{b7}  the full text opens as its detail"))
+    } else if n + 20 > MAX {
+        Some(format!("{} left before the first sentence becomes the headline", MAX - n))
+    } else {
+        None
+    }
+}
+
+/// Past this many characters a message is split into a headline and its detail (`model::split_for_send`).
 const MAX: usize = 140;
 const COL: f32 = 880.0;
 /// Gutter width: 20 px per lane (you, then each agent).
@@ -34,10 +58,16 @@ pub struct ChatState {
     pub attached: Arc<Mutex<Vec<(u64, String, Att)>>>,
     /// The attachments the send in flight carries: only these leave the list when it lands.
     sent_files: Vec<u64>,
+    /// The draft as it was sent: only that leaves the box when the send lands (dictation or typing
+    /// that arrived meanwhile stays).
+    sent_draft: String,
     /// Read agents' replies aloud, and the last message already read (or skipped).
     pub read_aloud: bool,
     pub spoken_upto: Option<String>,
     pub speaker: Option<crate::speech::Speaker>,
+    /// Speech to text on the device (whisper.cpp), when built with the `dictation` feature.
+    #[cfg(feature = "dictation")]
+    pub dictation: crate::dictate::Dictation,
     pub draft: String,
     pub focus: bool,
     busy: bool,
@@ -82,7 +112,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, d
         app.chat.busy = false;
         match r {
             Ok(()) => {
-                app.chat.draft.clear();
+                let sent = std::mem::take(&mut app.chat.sent_draft);
+                app.chat.draft = after_send(&app.chat.draft, &sent);
                 let sent = std::mem::take(&mut app.chat.sent_files);
                 app.chat.attached.lock().expect("attached").retain(|(id, _, _)| !sent.contains(id));
                 app.chat.error = None;
@@ -272,11 +303,16 @@ pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, d
             app.chat.focus = true;
         }
     }
-    let n = app.chat.draft.chars().count();
-    let over = n > MAX;
-    let count = if over { "long: the first sentence becomes the line, the rest its detail".to_string() } else { format!("{n}/{MAX}") };
-    let cg = paint::line(&cu, &count, theme::mono(11.0), if over { t.accent } else { t.ink3 }, inner.width() - (x - inner.left()) - 8.0);
-    cu.painter().galley(pos2(inner.right() - cg.size().x, tools_y + 2.0), cg, t.ink3);
+    // Not a limit: a message is a headline (what the chat, map and agents scan) plus a detail. A
+    // short one is all headline; past MAX the first sentence becomes the headline and the whole
+    // text its detail. So nothing shows until that is near, then where the split will fall.
+    if let Some(hint) = split_hint(&app.chat.draft) {
+        let room = (inner.width() - (x - inner.left()) - 8.0).max(80.0);
+        let mut job = egui::text::LayoutJob::single_section(hint, paint::fmt(theme::sans(11.5), t.ink3));
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let cg = cu.fonts_mut(|f| f.layout_job(job));
+        cu.painter().galley(pos2(inner.right() - cg.size().x, tools_y + 2.0), cg, t.ink3);
+    }
 
     // The box: textarea and Send.
     let box_top = tools_y + 20.0 + 6.0;
@@ -358,6 +394,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, d
         let slot = app.chat.sent.clone();
         let ctx = ui.ctx().clone();
         app.chat.sent_files = ready_ids;
+        app.chat.sent_draft = app.chat.draft.clone();
         crate::net::background(move || c.say_with(&token, &text, &ready), move |r| {
             *slot.lock().expect("sent") = Some(r);
             ctx.request_repaint();
@@ -371,6 +408,41 @@ pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, d
     open
 }
 
+
+/// The dictate button: click to listen, click again to have the words typed into the draft.
+#[cfg(feature = "dictation")]
+fn dictation(cu: &egui::Ui, app: &mut TrioApp, snap: &Snapshot, x: &mut f32, action: &dyn Fn(&egui::Ui, &mut f32, &str, &str, bool) -> bool) {
+    use crate::dictate::Phase;
+    let d = &mut app.chat.dictation;
+    if let Some(text) = d.poll() {
+        let draft = &mut app.chat.draft;
+        if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
+            draft.push(' ');
+        }
+        draft.push_str(&text);
+        app.chat.focus = true;
+    }
+    app.chat.dictation.seen();
+    let phase = app.chat.dictation.phase();
+    let label = match phase {
+        Phase::Idle => "Dictate".to_string(),
+        Phase::Preparing => "Getting ready\u{2026} \u{b7} click to cancel".to_string(),
+        Phase::Fetching => format!("Getting the speech model ({} MB)\u{2026} \u{b7} click to cancel", crate::dictate::model().mb),
+        // The dot grows with the microphone level, so it is plain that it hears.
+        Phase::Listening => format!("{} Listening \u{b7} click to stop", if app.chat.dictation.level() > 0.05 { "\u{25cf}" } else { "\u{25cb}" }),
+        Phase::Working => "Writing it down\u{2026}".to_string(),
+    };
+    if phase != Phase::Idle {
+        cu.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+    }
+    if action(cu, x, &label, "Dictate", phase == Phase::Listening) {
+        let words = crate::dictate::vocabulary(snap.graph.items.iter().map(|i| i.id.as_str()).chain(snap.agents.keys().map(String::as_str)));
+        app.chat.dictation.toggle(words);
+    }
+    if let Some(e) = app.chat.dictation.error.take() {
+        app.chat.error = Some(e);
+    }
+}
 
 /// Attach, read aloud, and the attached files. Returns the new bottom of the composer.
 #[allow(clippy::too_many_arguments)]
@@ -394,6 +466,8 @@ fn actions_row(ui: &egui::Ui, cu: &egui::Ui, app: &mut TrioApp, snap: &Snapshot,
     if HAS_PICKER && snap.attachments && action(cu, &mut x, "Attach files\u{2026}", "Attach files", false) {
         pick_files(app, snap);
     }
+    #[cfg(feature = "dictation")]
+    dictation(cu, app, snap, &mut x, &action);
     let speak_label = if app.chat.read_aloud { "Reading replies aloud" } else { "Read replies aloud" };
     if action(cu, &mut x, speak_label, speak_label, app.chat.read_aloud) {
         app.chat.read_aloud = !app.chat.read_aloud;
@@ -565,5 +639,26 @@ pub fn read_new(app: &mut TrioApp, snap: &Snapshot) {
     // Only the newest reply is spoken: each new one cuts the last.
     if let (Some(m), Some(s)) = (fresh.last(), &app.chat.speaker) {
         s.say(&crate::speech::spoken(&name_of(&m.from, me), &m.summary));
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_landed_send_keeps_what_was_added_meanwhile() {
+        assert_eq!(after_send("PRG1 go", "PRG1 go"), "");
+        assert_eq!(after_send("PRG1 go and rerun lot A", "PRG1 go"), "and rerun lot A");
+        assert_eq!(after_send("PRG2 changed", "PRG1 go"), "PRG2 changed");
+    }
+
+    #[test]
+    fn the_length_hint_is_quiet_then_shows_the_headline() {
+        assert_eq!(split_hint("PRG1 look at lot A"), None, "a short message says nothing");
+        assert!(split_hint(&"a".repeat(130)).unwrap().starts_with("10 left"));
+        let long = format!("Stalls on lot A look shifted by half a pitch. {}", "More detail here. ".repeat(10));
+        assert_eq!(split_hint(&long).unwrap(), "Headline: Stalls on lot A look shifted by half a pitch.  \u{b7}  the full text opens as its detail");
     }
 }
