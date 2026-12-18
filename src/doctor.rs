@@ -5,6 +5,10 @@
 //! It also finds, with nothing to configure, every other agent CLI installed here that speaks the
 //! Agent Client Protocol: the public ACP registry matched against PATH (`acp::installed`). Those
 //! are listed, never started: adding one (`trio bind`) is what runs and checks it.
+//!
+//! And the models served on this machine (Ollama, LM Studio, any OpenAI-compatible server on a
+//! usual port: `local.rs`), each an agent that runs through OpenCode, with no quota. Looking is
+//! one bounded request per port to 127.0.0.1, asking only for the model list.
 
 use std::path::PathBuf;
 
@@ -182,25 +186,119 @@ pub fn report_others(others: &Result<Vec<crate::acp::Found>, String>) -> String 
     }
 }
 
+/// A local model ready to add: how `trio bind` takes it, through OpenCode when it is installed.
+pub struct LocalAgent {
+    pub agent: crate::local::Agent,
+    /// `"<opencode path>" acp`, as `--agent` takes it; None: OpenCode is not installed.
+    pub acp: Option<String>,
+    /// `OPENCODE_CONFIG=<Trio's file for this model>` and the rest of `local::env`; empty when
+    /// that file could not be written.
+    pub env: Vec<String>,
+}
+
+/// What `trio doctor` and `trio harnesses` find besides the presets: the local models (their
+/// servers written to Trio's OpenCode config) and the installed ACP agents.
+pub fn local_agents() -> Vec<LocalAgent> {
+    let servers = crate::local::discover();
+    let agents = crate::local::agents(&servers);
+    let paths = crate::local::save(&servers, &agents);
+    let opencode = crate::acp::which("opencode").map(|p| crate::acp::Found { id: "opencode".into(), name: "OpenCode".into(), argv: vec![p.display().to_string(), "acp".into()], path: p }.agent());
+    agents.into_iter().zip(paths).map(|(agent, path)| LocalAgent { agent, acp: opencode.clone(), env: path.as_deref().map(crate::local::env).unwrap_or_default() }).collect()
+}
+
+/// The `trio bind` arguments that add a local model.
+pub fn local_bind_args(room: &str, l: &LocalAgent) -> Option<Vec<String>> {
+    if l.env.is_empty() {
+        return None;
+    }
+    let mut v: Vec<String> = vec!["bind".into(), room.into(), l.agent.handle.clone(), "--harness".into(), "acp".into(), "--agent".into(), l.acp.clone()?, "--model".into(), l.agent.model.clone()];
+    for e in &l.env {
+        v.extend(["--env".into(), e.clone()]);
+    }
+    Some(v)
+}
+
+/// A local model as a `trio doctor --json` row (the shape the window's add-agent screen reads).
+pub fn local_row(l: &LocalAgent) -> serde_json::Value {
+    let ready = l.acp.is_some() && !l.env.is_empty();
+    let fix = match (&l.acp, l.env.is_empty()) {
+        (None, _) => serde_json::json!(OPENCODE_INSTALL),
+        (Some(_), true) => serde_json::json!("Trio could not write its OpenCode config under ~/.trio/opencode: check that folder"),
+        _ => serde_json::Value::Null,
+    };
+    serde_json::json!({
+        "name": l.agent.handle, "label": l.agent.label, "agent": true,
+        "state": if ready { "found" } else { "needs-opencode" },
+        "path": serde_json::Value::Null,
+        "detail": format!("a local model on {}; runs through OpenCode; no quota (unmetered/local)", l.agent.server),
+        "fix": fix,
+        "harness": "acp", "acp": l.acp, "model": l.agent.model, "env": l.env, "usage": "unmetered/local",
+    })
+}
+
+const OPENCODE_INSTALL: &str = "npm install -g opencode-ai";
+
+/// The local models found, as rows under the report.
+pub fn report_local(local: &[LocalAgent]) -> String {
+    if local.is_empty() {
+        let ports: Vec<String> = crate::local::KINDS.iter().map(|k| k.port.to_string()).collect();
+        return format!("\nNo local model server is running (looked on 127.0.0.1 ports {}).\n", ports.join(", "));
+    }
+    let mut out = String::from("\nLocal models (no quota; each runs through OpenCode):\n");
+    for l in local {
+        let how = match local_bind_args(".", l) {
+            Some(a) => format!("add: trio {}", a.iter().map(|a| if a.contains(char::is_whitespace) || a.contains('"') { format!("'{a}'") } else { a.clone() }).collect::<Vec<_>>().join(" ")),
+            None if l.acp.is_none() => format!("needs OpenCode: {OPENCODE_INSTALL}"),
+            None => "Trio could not write its OpenCode config under ~/.trio/opencode".to_string(),
+        };
+        out.push_str(&format!("  {:<32} {how}\n", l.agent.label));
+    }
+    out
+}
+
+/// Antigravity's usage per model group, one line each.
+pub fn report_agy(groups: &[crate::agy::Group]) -> String {
+    let mut out = String::new();
+    for g in groups {
+        let u = crate::usage::assess(Some(&g.reading), None, 0.0, None, crate::usage::epoch_now());
+        let w: Vec<String> = g.reading.windows.iter().map(|w| format!("{} {:.0}% used", w.label, w.used)).collect();
+        out.push_str(&format!("  Antigravity {}: {} ({})\n", g.name, u.why(), w.join(", ")));
+    }
+    if !out.is_empty() {
+        out.insert_str(0, "\nUsage:\n");
+    }
+    out
+}
+
 pub fn cmd(args: &[String]) -> Result<(), String> {
-    // The tools are checked while the registry is read.
-    let (checks, others) = std::thread::scope(|s| {
+    // The tools are checked while the registry is read and the local ports are looked at.
+    let (checks, others, local, agy) = std::thread::scope(|s| {
         let o = s.spawn(others);
-        (check_all(), o.join().expect("others"))
+        let l = s.spawn(local_agents);
+        let g = s.spawn(|| if crate::agent::resolve_bin("@agy").is_ok_and(|p| p.is_file()) { crate::agy::groups_now() } else { Vec::new() });
+        (check_all(), o.join().expect("others"), l.join().unwrap_or_default(), g.join().unwrap_or_default())
     });
     if args.iter().any(|a| a == "--json") {
         let mut rows: Vec<serde_json::Value> = checks
             .iter()
-            .map(|c| serde_json::json!({ "name": c.tool.name, "label": c.tool.label, "agent": c.tool.agent, "state": c.state, "path": c.path, "detail": c.detail, "fix": c.fix() }))
+            .map(|c| {
+                let mut row = serde_json::json!({ "name": c.tool.name, "label": c.tool.label, "agent": c.tool.agent, "state": c.state, "path": c.path, "detail": c.detail, "fix": c.fix() });
+                if c.tool.name == "antigravity" && !agy.is_empty() {
+                    let now = crate::usage::epoch_now();
+                    row["usage_groups"] = agy.iter().map(|g| serde_json::json!({ "account": crate::agy::account(&g.key), "group": g.name, "usage": crate::usage::assess(Some(&g.reading), None, 0.0, None, now) })).collect();
+                }
+                row
+            })
             .collect();
         // The same row shape: `harness` and `acp` say how to add one.
         // Found, not checked: state "found" (adding it is the check).
         rows.extend(others.iter().flatten().map(|f| {
             serde_json::json!({ "name": f.id, "label": f.name, "agent": true, "state": "found", "path": f.path, "detail": "installed; adding it checks that it speaks ACP and can keep a session", "fix": serde_json::Value::Null, "harness": "acp", "acp": f.agent() })
         }));
+        rows.extend(local.iter().map(local_row));
         println!("{}", serde_json::Value::Array(rows));
     } else {
-        print!("{}{}", report(&checks), report_others(&others));
+        print!("{}{}{}{}", report(&checks), report_agy(&agy), report_others(&others), report_local(&local));
     }
     Ok(())
 }
@@ -218,6 +316,23 @@ mod tests {
                 assert!(c.fix().is_some() || (state == State::SignedOut && t.sign_in.is_empty()), "{} {state:?}", t.name);
             }
         }
+    }
+
+    #[test]
+    fn local_models_are_rows_the_window_can_add_in_one_click() {
+        let agent = crate::local::Agent { handle: "ollama-qwen3-8b".into(), label: "qwen3:8b (Ollama)".into(), model: "trio-ollama/qwen3:8b".into(), server: "Ollama".into() };
+        let ready = LocalAgent { agent: agent.clone(), acp: Some("C:/x/opencode.cmd acp".into()), env: vec!["OPENCODE_CONFIG=C:/h/.trio/opencode/local.json".into(), "OPENCODE_DISABLE_PROJECT_CONFIG=true".into()] };
+        let row = local_row(&ready);
+        assert_eq!((row["state"].as_str(), row["harness"].as_str(), row["model"].as_str(), row["usage"].as_str()), (Some("found"), Some("acp"), Some("trio-ollama/qwen3:8b"), Some("unmetered/local")));
+        assert_eq!(row["env"][0].as_str(), Some("OPENCODE_CONFIG=C:/h/.trio/opencode/local.json"));
+        let args = local_bind_args("/r", &ready).unwrap();
+        assert_eq!(args[..5], ["bind", "/r", "ollama-qwen3-8b", "--harness", "acp"]);
+        assert!(args.windows(2).any(|w| w[0] == "--env" && w[1].starts_with("OPENCODE_CONFIG=")));
+        // Without OpenCode the model is shown with the one command that makes it addable.
+        let missing = LocalAgent { agent, acp: None, env: ready.env.clone() };
+        assert_eq!((local_row(&missing)["state"].as_str(), local_row(&missing)["fix"].as_str()), (Some("needs-opencode"), Some(OPENCODE_INSTALL)));
+        assert!(report_local(&[missing]).contains(OPENCODE_INSTALL));
+        assert!(report_local(&[]).contains("11434"));
     }
 
     #[test]

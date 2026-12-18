@@ -151,8 +151,13 @@ impl AgentConfig {
 
     /// A `command` agent is its own account: nothing ties two of your own scripts together.
     pub fn account(&self, handle: &str) -> String {
+        let model = || self.model.clone().or_else(|| crate::usage::model_of(&self.wake));
         self.account.clone().unwrap_or_else(|| match self.harness(handle).name {
             "command" => handle.to_string(),
+            // Each Antigravity model group has limits of its own (`agy.rs`).
+            "antigravity" => crate::agy::account_of(model().as_deref()),
+            // A model on a local server Trio found draws on that server alone (`local.rs`).
+            "acp" => model().and_then(|m| crate::local::account_of(&m)).unwrap_or_else(|| "acp".into()),
             h => h.to_string(),
         })
     }

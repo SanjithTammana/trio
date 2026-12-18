@@ -26,6 +26,9 @@ pub struct Bind<'a> {
     pub launch: Option<&'a crate::acp::Launch>,
 }
 
+/// The (account, reading) pairs a harness can read now.
+pub type UsageFn = fn() -> Vec<(String, Reading)>;
+
 /// Creates an agent's session: (session id, wake argv).
 pub type BindFn = fn(&Bind) -> Result<(String, Vec<String>), String>;
 
@@ -39,8 +42,10 @@ pub struct Preset {
     pub model: Option<&'static str>,
     /// Create the agent's session: (session id, wake argv).
     pub bind: Option<BindFn>,
-    /// The account's current usage windows, when the CLI exposes them.
-    pub usage: Option<fn() -> Option<Reading>>,
+    /// The current usage windows of the accounts this harness reads, as (account, reading).
+    /// Must not wait on anything slow: the room calls it on its own loop (a CLI that takes
+    /// seconds is read in the background, `bgcache.rs`).
+    pub usage: Option<UsageFn>,
     /// How a wake takes a reasoning effort.
     pub effort: Effort,
     /// The edits that let a wake write in a worktree (`{v}`: its path). Empty: this harness only
@@ -169,9 +174,11 @@ const AGY_WRITE: &[Edit] = &[
 pub const PRESETS: &[Preset] = &[
     Preset { name: "claude", label: "Claude Code", attach: true, model: Some("opus"), bind: Some(bind_claude), usage: Some(usage_claude), effort: CLAUDE_EFFORT, write: CLAUDE_WRITE, lock: CLAUDE_LOCK },
     Preset { name: "codex", label: "Codex", attach: true, model: Some("gpt-6.2-sol"), bind: Some(bind_codex), usage: Some(usage_codex), effort: CODEX_EFFORT, write: CODEX_WRITE, lock: &[] },
-    Preset { name: "antigravity", label: "Antigravity", attach: false, model: Some("gemini-4-hydrogen-high"), bind: Some(bind_antigravity), usage: None, effort: Effort::InModelId, write: AGY_WRITE, lock: &[] },
+    Preset { name: "antigravity", label: "Antigravity", attach: false, model: Some("gemini-4-hydrogen-high"), bind: Some(bind_antigravity), usage: Some(crate::agy::readings), effort: Effort::InModelId, write: AGY_WRITE, lock: &[] },
     // acp-run keeps its agent read-only, and a command is the user's own: neither is made writable.
-    Preset { name: "acp", label: "ACP agent", attach: false, model: None, bind: Some(bind_acp), usage: None, effort: Effort::Unknown, write: &[], lock: &[] },
+    // The usage an ACP agent has is its runs' limit reports, and for a local model whether its
+    // server answers (`local.rs`).
+    Preset { name: "acp", label: "ACP agent", attach: false, model: None, bind: Some(bind_acp), usage: Some(crate::local::readings), effort: Effort::Unknown, write: &[], lock: &[] },
     Preset { name: "command", label: "Command", attach: false, model: None, bind: None, usage: None, effort: Effort::Unknown, write: &[], lock: &[] },
 ];
 
@@ -191,13 +198,13 @@ pub fn names() -> String {
     PRESETS.iter().map(|p| p.name).collect::<Vec<_>>().join(", ")
 }
 
-fn usage_claude() -> Option<Reading> {
-    crate::usage::claude_file().and_then(|p| crate::usage::claude_reading(&p))
+fn usage_claude() -> Vec<(String, Reading)> {
+    crate::usage::claude_file().and_then(|p| crate::usage::claude_reading(&p)).map(|r| ("claude".to_string(), r)).into_iter().collect()
 }
 
-fn usage_codex() -> Option<Reading> {
-    let sessions = crate::paths::home()?.join(".codex").join("sessions");
-    crate::usage::codex_latest_log(&sessions).and_then(|l| crate::usage::codex_reading(&l))
+fn usage_codex() -> Vec<(String, Reading)> {
+    let Some(sessions) = crate::paths::home().map(|h| h.join(".codex").join("sessions")) else { return Vec::new() };
+    crate::usage::codex_latest_log(&sessions).and_then(|l| crate::usage::codex_reading(&l)).map(|r| ("codex".to_string(), r)).into_iter().collect()
 }
 
 fn bind_claude(b: &Bind) -> Result<(String, Vec<String>), String> {

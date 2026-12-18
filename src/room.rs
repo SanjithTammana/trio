@@ -1789,8 +1789,9 @@ impl Room {
                 continue;
             }
             read.push(h.name);
-            if let Some(r) = h.usage.and_then(|f| f()) {
-                self.readings.insert(h.name.to_string(), r);
+            // Keyed by account: one harness can read several (Antigravity's model groups).
+            for (account, r) in h.usage.map(|f| f()).unwrap_or_default() {
+                self.readings.insert(account, r);
             }
         }
     }
