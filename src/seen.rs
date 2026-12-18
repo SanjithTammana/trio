@@ -210,7 +210,7 @@ mod tests {
     #[test]
     fn an_agent_digest_covers_what_others_did_since_its_last_run() {
         let events = vec![
-            ev("r1", "2026-11-23T09:00", "sanjith", Body::RunStarted { agent: "codex".into(), hop: 1, trigger: "m0".into() }),
+            ev("r1", "2026-11-23T09:00", "sanjith", Body::RunStarted { agent: "codex".into(), hop: 1, trigger: "m0".into(), session: None }),
             ev("c1", "2026-11-23T09:30", "claude", Body::Commit { branch: "claude/x".into(), sha: "abc12345".into(), subject: "XF1 fix".into(), touches: vec![], merged: false, gone: false }),
             ev("c2", "2026-11-23T09:40", "codex", Body::Claim { item: "XF9".into() }),
         ].into_iter().zip(1..).map(|(e, pos)| (pos, e)).collect::<Vec<_>>();
@@ -255,7 +255,7 @@ mod tests {
         let at = "2026-11-23T09:00";
         let claim = |item| Body::Claim { item: String::from(item) };
         let rows = [
-            (1, ev("run", at, "sanjith", Body::RunStarted { agent: "codex".into(), hop: 1, trigger: "m".into() })),
+            (1, ev("run", at, "sanjith", Body::RunStarted { agent: "codex".into(), hop: 1, trigger: "m".into(), session: None })),
             (7, ev("latest", "2026-11-23T12:00", "claude", claim("XF7"))),
             (2, ev("same", at, "claude", claim("XF2"))),
             (3, ev("first", "2026-11-23T09:01", "claude", claim("XF3"))),

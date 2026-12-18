@@ -260,6 +260,56 @@ fn codex_line(line: &str) -> Option<Reading> {
     (!windows.is_empty()).then_some(Reading { windows, observed, source: "Codex session log" })
 }
 
+/// The session log of Codex thread `id`: `rollout-<time>-<id>.jsonl` under a dated folder,
+/// searched newest day first, at most `DAYS_SEARCHED` days back.
+pub fn codex_log_of(sessions: &Path, id: &str) -> Option<PathBuf> {
+    const DAYS_SEARCHED: usize = 400;
+    if id.is_empty() || id.contains(['/', '\\', '.']) {
+        return None;
+    }
+    let dated = |p: &Path| -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(p).ok().into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir() && p.file_name().is_some_and(|n| !n.is_empty() && n.to_string_lossy().bytes().all(|b| b.is_ascii_digit()))).collect();
+        v.sort();
+        v.reverse();
+        v
+    };
+    let suffix = format!("-{id}.jsonl");
+    dated(sessions)
+        .iter()
+        .flat_map(|y| dated(y))
+        .flat_map(|m| dated(&m))
+        .take(DAYS_SEARCHED)
+        .find_map(|d| std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("rollout-") && n.ends_with(&suffix) })))
+}
+
+/// The context of a Codex session after its latest turn, from its log's last `token_count`:
+/// (`last_token_usage.total_tokens`, `model_context_window`).
+pub fn codex_context(log: &Path) -> Option<(u64, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(log).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(TAIL_BYTES);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    text.lines().skip(usize::from(start > 0)).collect::<Vec<_>>().into_iter().rev().find_map(|line| {
+        let mut cut = line.len().min(256);
+        while !line.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if !line[..cut].contains("\"token_count\"") {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        if v.pointer("/payload/type")?.as_str()? != "token_count" {
+            return None;
+        }
+        let info = v.pointer("/payload/info")?;
+        Some((info.pointer("/last_token_usage/total_tokens")?.as_u64()?, info.get("model_context_window")?.as_u64()?))
+    })
+}
+
 /// 300 -> "5h", 10080 -> "7d".
 fn span(minutes: i64) -> String {
     match minutes {
@@ -283,6 +333,87 @@ pub struct RunOut {
     pub error_text: String,
     /// A usage limit the run reported in structured form: (resets at, epoch seconds; which window).
     pub limit: Option<(i64, Option<String>)>,
+    /// Tokens and context fill, as reported (see `Totals` for which numbers are session totals).
+    pub tokens: Option<Tokens>,
+    /// What a resumed session reports as running totals: Claude's `total_cost_usd`, Codex's
+    /// `turn.completed.usage` (observed 2026-12-17: both grow across `--resume` / `exec resume`
+    /// runs of one session). The room subtracts the previous run's to get this run's.
+    pub totals: Option<Totals>,
+}
+
+/// One run's tokens and how full the session's context is after it. Every field is optional:
+/// a harness that does not report one leaves it unknown, never zero.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tokens {
+    /// Input not read from the prompt cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<u64>,
+    /// Tokens in the context after the run (its last request plus its answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+    /// The model's context window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<u64>,
+}
+
+impl Tokens {
+    /// Context used, percent of the window, when both are known.
+    pub fn fill(&self) -> Option<f64> {
+        match (self.context, self.window) {
+            (Some(c), Some(w)) if w > 0 => Some(c as f64 * 100.0 / w as f64),
+            _ => None,
+        }
+    }
+    fn is_empty(&self) -> bool {
+        *self == Tokens::default()
+    }
+}
+
+/// A session's running totals as a run reported them, and the session they belong to.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Totals {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
+    /// Codex: input (cached included), cached input and output tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+}
+
+/// This run's share of running totals: `now` minus the previous run's `before` in the same
+/// session. A total that went down (a new session, a reset) or has no earlier reading counts
+/// whole, so spend is over-counted rather than lost.
+pub fn per_run(now: &Totals, before: Option<&Totals>) -> Totals {
+    // The counters are one sample: if any went down (a reset), none of them can be trusted as a
+    // base, and the whole reading counts.
+    let fell = |x: Option<u64>, b: Option<u64>| matches!((x, b), (Some(x), Some(b)) if x < b);
+    let before = before.filter(|b| b.session == now.session).filter(|b| {
+        !(fell(now.input, b.input) || fell(now.cached, b.cached) || fell(now.output, b.output) || matches!((now.cost, b.cost), (Some(x), Some(c)) if x < c))
+    });
+    let n = |x: Option<u64>, b: Option<u64>| x.map(|x| b.filter(|b| *b <= x).map_or(x, |b| x - b));
+    Totals {
+        session: now.session.clone(),
+        cost: now.cost.map(|c| before.and_then(|b| b.cost).filter(|b| *b <= c).map_or(c, |b| c - b)),
+        input: n(now.input, before.and_then(|b| b.input)),
+        cached: n(now.cached, before.and_then(|b| b.cached)),
+        output: n(now.output, before.and_then(|b| b.output)),
+    }
+}
+
+/// Dollars for Codex tokens at `(input, cached input, output)` per-million rates.
+pub fn price((i, c, o): (f64, f64, f64), input: u64, cached: u64, output: u64) -> f64 {
+    ((input.saturating_sub(cached)) as f64 * i + cached as f64 * c + output as f64 * o) / 1_000_000.0
 }
 
 /// The usage limit a Claude stream-json run was stopped by: `{"type":"system","subtype":"api_retry",
@@ -347,7 +478,7 @@ pub fn parse_output(stdout: &str, rates: Option<(f64, f64, f64)>) -> RunOut {
         } else {
             String::new()
         };
-        return RunOut { structured: true, reply: response.filter(|r| !error && !r.trim().is_empty()), cost: None, error, error_text, limit: None };
+        return RunOut { structured: true, reply: response.filter(|r| !error && !r.trim().is_empty()), cost: None, error, error_text, limit: None, ..RunOut::default() };
     }
     // Claude: one JSON object (JSON lines fail to parse as one value and fall through).
     if t.starts_with('{')
@@ -391,7 +522,39 @@ fn claude_result(v: &serde_json::Value) -> RunOut {
         cost: v.get("total_cost_usd").and_then(serde_json::Value::as_f64),
         error,
         limit: None,
+        tokens: claude_tokens(v),
+        totals: v.get("total_cost_usd").and_then(serde_json::Value::as_f64).map(|c| Totals { cost: Some(c), ..Totals::default() }),
     }
+}
+
+/// A Claude result's tokens: `usage` is this run's own (its `iterations` are the requests, the
+/// last of which is the context now); `modelUsage` is the session's per model, and gives the
+/// window of the model that carried most of it. `trio acp-run` results carry `context_used` and
+/// `context_window` from the agent's `usage_update`.
+fn claude_tokens(v: &serde_json::Value) -> Option<Tokens> {
+    let n = |x: &serde_json::Value, k: &str| x.get(k).and_then(serde_json::Value::as_u64);
+    let mut t = Tokens { context: n(v, "context_used"), window: n(v, "context_window"), ..Tokens::default() };
+    if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+        t.input = n(u, "input_tokens");
+        t.output = n(u, "output_tokens");
+        t.cache_read = n(u, "cache_read_input_tokens");
+        t.cache_write = n(u, "cache_creation_input_tokens");
+        let last = u.get("iterations").and_then(|i| i.as_array()).and_then(|a| a.last());
+        // Without per-request numbers a one-request run's totals are its context; a longer run's
+        // are not, so they are left unknown.
+        let single = u.get("iterations").is_none() && v.get("num_turns").and_then(serde_json::Value::as_u64).is_some_and(|n| n <= 1);
+        if let Some(x) = last.or(single.then_some(u)) {
+            let parts = [n(x, "input_tokens"), n(x, "cache_read_input_tokens"), n(x, "cache_creation_input_tokens"), n(x, "output_tokens")];
+            if parts.iter().any(Option::is_some) {
+                t.context = Some(parts.iter().map(|p| p.unwrap_or(0)).sum());
+            }
+        }
+        let main = v.get("modelUsage").and_then(|m| m.as_object()).and_then(|m| {
+            m.values().max_by_key(|x| ["inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"].iter().map(|k| n(x, k).unwrap_or(0)).sum::<u64>())
+        });
+        t.window = t.window.or_else(|| main.and_then(|x| n(x, "contextWindow")));
+    }
+    (!t.is_empty()).then_some(t)
 }
 
 /// Codex: JSON lines with typed events.
@@ -427,7 +590,9 @@ fn codex_lines(t: &str, rates: Option<(f64, f64, f64)>) -> RunOut {
         }
     }
     if out.structured && input + output > 0 {
-        out.cost = rates.map(|(i, c, o)| ((input.saturating_sub(cached)) as f64 * i + cached as f64 * c + output as f64 * o) / 1_000_000.0);
+        out.cost = rates.map(|r| price(r, input, cached, output));
+        out.tokens = Some(Tokens { input: Some(input.saturating_sub(cached)), output: Some(output), cache_read: Some(cached), ..Tokens::default() });
+        out.totals = Some(Totals { input: Some(input), cached: Some(cached), output: Some(output), ..Totals::default() });
     }
     if out.error {
         out.reply = None;
@@ -629,6 +794,62 @@ mod tests {
         let plain = parse_output("ready", None);
         assert!(!plain.structured && plain.reply.is_none());
         assert_eq!(model_of(&["@codex".into(), "exec".into(), "-m".into(), "gpt-6.2-sol".into()]).as_deref(), Some("gpt-6.2-sol"));
+    }
+
+    #[test]
+    fn claude_and_codex_report_tokens_context_and_running_totals() {
+        // A resumed Claude run, as observed 2026-12-17: `usage` is the run's own, `modelUsage`
+        // and `total_cost_usd` are the session's so far.
+        let claude = r#"{"type":"result","is_error":false,"result":"eight","total_cost_usd":0.0211,"num_turns":1,
+            "usage":{"input_tokens":2,"cache_creation_input_tokens":150,"cache_read_input_tokens":9008,"output_tokens":4,
+              "iterations":[{"input_tokens":2,"output_tokens":4,"cache_read_input_tokens":9008,"cache_creation_input_tokens":150}]},
+            "modelUsage":{"claude-haiku-5-5":{"inputTokens":14,"cacheReadInputTokens":54683,"cacheCreationInputTokens":5114,"contextWindow":1000000},
+                          "claude-sonnet-5-5":{"inputTokens":2,"cacheReadInputTokens":4159,"cacheCreationInputTokens":4760,"contextWindow":200000}}}"#;
+        let o = parse_output(claude, None);
+        let t = o.tokens.unwrap();
+        assert_eq!((t.input, t.output, t.cache_read, t.cache_write), (Some(2), Some(4), Some(9008), Some(150)));
+        assert_eq!((t.context, t.window), (Some(9164), Some(1_000_000)), "the last request plus its answer, of the session's main model");
+        assert_eq!(o.totals.unwrap().cost, Some(0.0211));
+        // Several requests: only the last one is the context now.
+        let multi = r#"{"type":"result","result":"x","usage":{"input_tokens":10,"cache_read_input_tokens":300,"cache_creation_input_tokens":0,"output_tokens":20,
+            "iterations":[{"input_tokens":5,"cache_read_input_tokens":100,"output_tokens":10},{"input_tokens":5,"cache_read_input_tokens":200,"output_tokens":10}]},"num_turns":2}"#;
+        assert_eq!(parse_output(multi, None).tokens.unwrap().context, Some(215));
+        let unknown = r#"{"type":"result","result":"x","usage":{"input_tokens":10,"output_tokens":20},"num_turns":3}"#;
+        assert_eq!(parse_output(unknown, None).tokens.unwrap().context, None, "per-request numbers missing: unknown, not a guess");
+        assert_eq!(parse_output(r#"{"type":"result","result":"x"}"#, None).tokens, None);
+
+        // Codex `exec resume` reports the thread's totals; the room takes this run's share.
+        let codex = |i: u64, c: u64, o: u64| format!("{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":{i},\"cached_input_tokens\":{c},\"output_tokens\":{o}}}}}\n");
+        let first = parse_output(&codex(20938, 13184, 5), Some(CODEX_TOP_RATES)).totals.unwrap();
+        let second = Totals { session: "t".into(), ..parse_output(&codex(44348, 34119, 10), Some(CODEX_TOP_RATES)).totals.unwrap() };
+        let share = per_run(&second, Some(&Totals { session: "t".into(), ..first.clone() }));
+        assert_eq!((share.input, share.cached, share.output), (Some(23410), Some(20935), Some(5)));
+        assert_eq!(per_run(&second, Some(&first)).input, Some(44348), "another session's totals are not subtracted");
+        let c = Totals { session: "s".into(), cost: Some(0.0211), ..Totals::default() };
+        assert!((per_run(&c, Some(&Totals { cost: Some(0.0201), ..c.clone() })).cost.unwrap() - 0.001).abs() < 1e-9);
+        assert_eq!(per_run(&c, Some(&Totals { cost: Some(0.5), ..c.clone() })).cost, Some(0.0211), "a total that fell counts whole");
+        assert_eq!(per_run(&c, None).cost, Some(0.0211));
+        let reset = Totals { session: "t".into(), input: Some(200), cached: Some(100), output: Some(120), ..Totals::default() };
+        let high = Totals { session: "t".into(), input: Some(1000), cached: Some(900), output: Some(100), ..Totals::default() };
+        let r = per_run(&reset, Some(&high));
+        assert_eq!((r.input, r.cached, r.output), (Some(200), Some(100), Some(120)), "one counter fell: the reading counts whole");
+    }
+
+    #[test]
+    fn a_codex_threads_context_comes_from_its_session_log() {
+        let dir = std::env::temp_dir().join(format!("trio-codex-ctx-{}-{}", std::process::id(), line!()));
+        let day = dir.join("2026").join("12").join("17");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::create_dir_all(dir.join("2026").join("12").join("18")).unwrap();
+        let id = "01a286ea-cf56-76b3-81ac-90795ceb2960";
+        let log = day.join(format!("rollout-2026-12-17T20-11-05-{id}.jsonl"));
+        let tc = |total: u64| format!(r#"{{"timestamp":"2026-12-18T02:11:18.191Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"total_tokens":44358}},"last_token_usage":{{"input_tokens":23410,"total_tokens":{total}}},"model_context_window":475000}},"rate_limits":null}}}}"#);
+        std::fs::write(&log, format!("{}\n{}\n{}\n", tc(100), tc(23415), r#"{"type":"response_item","payload":{"text":"\"token_count\""}}"#)).unwrap();
+        std::fs::write(day.join("rollout-2026-12-17T20-00-00-other.jsonl"), tc(1)).unwrap();
+        assert_eq!(codex_log_of(&dir, id).as_deref(), Some(log.as_path()));
+        assert_eq!(codex_log_of(&dir, "../x"), None);
+        assert_eq!(codex_context(&log), Some((23415, 475000)));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

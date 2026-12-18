@@ -180,6 +180,10 @@ fn snapshot(room: &Room, token: &str, room_id: &str) -> serde_json::Value {
         .map(|a| {
             let mut u = serde_json::json!(room.usage(a));
             u["held"] = serde_json::json!(room.held_for(a));
+            // Context fill after its latest run, where its harness reports it; absent: unknown.
+            if let Some(t) = room.context_of(a) {
+                u["context"] = serde_json::json!({ "used": t.context, "window": t.window, "cache_read": t.cache_read, "cache_write": t.cache_write, "input": t.input, "output": t.output });
+            }
             (a.to_string(), u)
         })
         .collect();
