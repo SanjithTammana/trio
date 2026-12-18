@@ -107,6 +107,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/diff", get(diff_api))
         .route("/api/groups", get(groups_get).post(groups_post))
         .route("/api/pr", get(pr_api))
+        .route("/api/version", get(version_api))
         .route("/api/detail", get(detail))
         .route("/api/events", get(events))
         .route("/api/say", post(say))
@@ -498,6 +499,14 @@ async fn pr_api(State(app): State<Arc<App>>) -> Response {
         }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect pull request").into_response(),
     }
+}
+
+async fn version_api() -> Response {
+    Json(serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "update_cmd": "trio update --apply",
+    }))
+    .into_response()
 }
 
 async fn state(State(app): State<Arc<App>>) -> Response {
