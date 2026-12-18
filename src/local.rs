@@ -360,7 +360,7 @@ fn prune(dir: &Path, kept: &[Option<PathBuf>]) {
         .filter(|p| p.extension().is_some_and(|x| x == "json") && !kept.iter().flatten().any(|k| k == p))
         .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
         .collect();
-    old.sort_by(|a, b| b.0.cmp(&a.0));
+    old.sort_by_key(|x| std::cmp::Reverse(x.0));
     for (_, p) in old.into_iter().skip(FILES_KEEP) {
         let _ = std::fs::remove_file(p);
     }
