@@ -908,6 +908,27 @@ pub struct WakeParts<'a> {
     /// The full reply contract: a session's first wake, or after its context was compacted. A
     /// resumed session has it already and gets a one-line reminder instead.
     pub contract: bool,
+    /// Portable `SKILL.md` lines (`"- name: description (path)"`), placed in the stable prefix.
+    pub skills: &'a [String],
+    /// Compact Graphify repo summary, placed in the stable prefix when `contract` is true.
+    pub repo_map: Option<&'a str>,
+    /// Per-wake volatile meter line (`hop 1/3 · context 42%`), placed last to preserve cache.
+    pub meter: Option<&'a str>,
+}
+
+/// Keep head (1,200 chars) + tail (1,700 chars) when `d` exceeds `max`, so test failures at the
+/// bottom of logs are preserved instead of blindly truncated.
+pub fn prune_detail(d: &str, max: usize) -> String {
+    let total = d.chars().count();
+    if total <= max {
+        return d.to_string();
+    }
+    let head_len = (max * 2 / 5).min(1200);
+    let tail_len = max.saturating_sub(head_len + 40);
+    let head: String = d.chars().take(head_len).collect();
+    let tail: String = d.chars().skip(total.saturating_sub(tail_len)).collect();
+    let trimmed = total.saturating_sub(head_len + tail_len);
+    format!("{head}\n... (trimmed {trimmed} chars) ...\n{tail}")
 }
 
 /// The prompt a woken agent receives: the room and the reply contract first, then the new chat
@@ -927,6 +948,18 @@ pub fn wake_prompt(agent: &str, human: &str, room: &str, others: &[String], w: &
              approval: merges, deploys, deletes and sends need {human}'s yes in their own chat.\n",
             join_or(&handles),
         ));
+        if let Some(rm) = w.repo_map.filter(|s| !s.trim().is_empty()) {
+            p.push_str(rm);
+            p.push('\n');
+        }
+        if !w.skills.is_empty() {
+            p.push_str("Available skills (read SKILL.md on demand when a task matches):\n");
+            for s in w.skills {
+                p.push_str("- ");
+                p.push_str(s);
+                p.push('\n');
+            }
+        }
     } else {
         p.push_str("(Reply as before: line 1 a summary of at most 140 characters; a mention wakes who it names.)\n");
     }
@@ -946,8 +979,13 @@ pub fn wake_prompt(agent: &str, human: &str, room: &str, others: &[String], w: &
     }
     if let Some(d) = w.detail.filter(|d| !d.trim().is_empty()) {
         p.push_str("\nDetail of the latest message:\n");
-        p.extend(d.chars().take(3000));
+        p.push_str(&prune_detail(d, 3000));
         p.push('\n');
+    }
+    if let Some(m) = w.meter.filter(|m| !m.trim().is_empty()) {
+        p.push_str("\n[");
+        p.push_str(m);
+        p.push_str("]\n");
     }
     p
 }
@@ -1115,27 +1153,41 @@ mod tests {
 
     #[test]
     fn wake_prompt_keeps_stable_prefix_first() {
+        let skills = vec!["check: run tests (skills/check/SKILL.md)".to_string()];
         let p1 = wake_prompt("claude", "sanjith", "/repo", &["codex".into()], &WakeParts {
             recent: &["sanjith: msg A".into()],
-            unshown: 0,
-            delta: false,
-            since: &[],
-            packet: &[],
-            detail: None,
             contract: true,
+            skills: &skills,
+            repo_map: Some("Repo graph: .trio/graph.json (10 nodes, 20 edges; hubs: Room)"),
+            meter: Some("hop 1/3 · context 20%"),
+            ..Default::default()
         });
         let p2 = wake_prompt("claude", "sanjith", "/repo", &["codex".into()], &WakeParts {
             recent: &["sanjith: msg B".into()],
-            unshown: 0,
-            delta: false,
-            since: &[],
-            packet: &[],
             detail: Some("extra detail"),
             contract: true,
+            skills: &skills,
+            repo_map: Some("Repo graph: .trio/graph.json (10 nodes, 20 edges; hubs: Room)"),
+            meter: Some("hop 2/3 · context 45%"),
+            ..Default::default()
         });
         let cut1 = p1.find("sanjith: msg A").unwrap();
         let cut2 = p2.find("sanjith: msg B").unwrap();
-        assert_eq!(&p1[..cut1], &p2[..cut2], "stable room/contract prefix must be byte-identical");
+        assert_eq!(&p1[..cut1], &p2[..cut2], "stable room/contract/skills/repo_map prefix must be byte-identical");
         assert!(p1[..cut1].contains("Line 1: a summary of at most 140"), "reply contract must be in the stable prefix");
+        assert!(p1[..cut1].contains("Available skills"), "skills must be in the stable prefix");
+        assert!(p1[..cut1].contains("Repo graph:"), "repo_map must be in the stable prefix");
+        assert!(p1.ends_with("[hop 1/3 · context 20%]\n"), "meter must be in the volatile tail");
+    }
+
+    #[test]
+    fn prune_detail_preserves_head_and_tail_failures() {
+        let head = "HEADER_LINE\n".repeat(300);
+        let tail = "FAIL: assertion failed at line 99";
+        let big = format!("{head}{tail}");
+        let pruned = prune_detail(&big, 3000);
+        assert!(pruned.contains("HEADER_LINE"));
+        assert!(pruned.contains("trimmed "));
+        assert!(pruned.contains(tail));
     }
 }

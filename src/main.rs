@@ -42,6 +42,7 @@ mod source;
 mod models;
 mod rewind;
 mod seen;
+mod skills;
 mod switch;
 mod usage;
 mod write;
@@ -67,6 +68,8 @@ fn main() {
         Some("models") => models::cmd(&args[1..]),
         Some("agent") => switch::cmd(&args[1..]),
         Some("rewind") => cmd_rewind(&args[1..]),
+        Some("skills") => cmd_skills(&args[1..]),
+        Some("skill") => cmd_skill(&args[1..]),
         Some("acp-run") => acp::cmd_run(&args[1..]),
         // Claude Code's status line: never fail it, whatever happens.
         Some("statusline") if matches!(args.get(1).map(String::as_str), Some("setup")) => claude_status::cmd_setup(),
@@ -159,6 +162,39 @@ fn cmd_say(args: &[String]) -> Result<(), String> {
     // poll, and a mention is routed even while no window is open. No server is not an error.
     hook::poke(&room.root);
     Ok(())
+}
+
+fn cmd_skills(args: &[String]) -> Result<(), String> {
+    let dir = positional(args).into_iter().next().ok_or("usage: trio skills <room-dir> [--json]")?;
+    let root = PathBuf::from(&dir);
+    let room = room::Room::open_read(&root).map_err(|e| e.to_string())?;
+    let list = skills::discover(&room.root, &room.cfg.skills);
+    if args.iter().any(|a| a == "--json") {
+        println!("{}", serde_json::to_string_pretty(&list).unwrap_or_default());
+    } else if list.is_empty() {
+        println!("no skills found");
+    } else {
+        for s in list {
+            println!("{}: {} ({})", s.name, s.description, s.path.display());
+        }
+    }
+    Ok(())
+}
+
+fn cmd_skill(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("add") => {
+            let pos = positional(&args[1..]);
+            let (room, src) = match pos.as_slice() {
+                [r, s] => (PathBuf::from(r), PathBuf::from(s)),
+                _ => return Err("usage: trio skill add <room-dir> <skill-dir>".into()),
+            };
+            let s = skills::import_skill(&room, &src)?;
+            println!("imported {} -> {}", s.name, s.path.display());
+            Ok(())
+        }
+        _ => Err("usage: trio skill add <room-dir> <skill-dir>".into()),
+    }
 }
 
 fn cmd_rewind(args: &[String]) -> Result<(), String> {

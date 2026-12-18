@@ -280,6 +280,11 @@ impl Client {
         self.post("/api/control", token, serde_json::json!({ "token": token, "verb": verb, "item": item, "text": text }))
     }
 
+    /// Stop a running agent mid-run, optionally posting a corrective steer message.
+    pub fn interrupt(&self, token: &str, agent: &str, steer: Option<&str>) -> Result<(), String> {
+        self.post("/api/interrupt", token, serde_json::json!({ "token": token, "agent": agent, "steer": steer }))
+    }
+
     /// Change an agent's model from its next run.
     pub fn set_model(&self, token: &str, handle: &str, model: &str) -> Result<(), String> {
         self.post("/api/agent", token, serde_json::json!({ "token": token, "handle": handle, "model": model }))

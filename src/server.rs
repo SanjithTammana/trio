@@ -104,6 +104,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/agent", post(agent_model))
         .route("/api/gate", post(gate))
         .route("/api/control", post(control))
+        .route("/api/interrupt", post(interrupt))
         .route("/api/rewind", post(rewind))
         // An attachment streams in as raw bytes; the handler enforces the room's limit itself.
         .route("/api/attach", post(attach).layer(axum::extract::DefaultBodyLimit::disable()))
@@ -421,6 +422,25 @@ async fn gate(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<Gat
     match change(&app, |room| room.decide(&r.name, &r.id, r.approve)) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::CONFLICT, e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct InterruptReq {
+    token: String,
+    agent: String,
+    #[serde(default)]
+    steer: Option<String>,
+}
+
+/// Stop a running agent mid-run, optionally posting a corrective steer message.
+async fn interrupt(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<InterruptReq>) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match change(&app, |room| room.interrupt(&r.agent, r.steer.as_deref())) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
 }
 

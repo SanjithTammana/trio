@@ -657,7 +657,10 @@ impl TrioApp {
             Some(_) => PICK_H + if model_error.contains_key(wn) { 18.0 } else { 0.0 },
             None => 0.0,
         };
-        let rows_h: f32 = rows.iter().zip(&lane).map(|(r, wn)| paint::wrapped(ui, r, theme::sans(12.5), t.bg, row_w).size().y.max(20.0) + 8.0 + closed_pick_h(wn)).sum();
+        let rows_h: f32 = rows.iter().zip(&lane).map(|(r, wn)| {
+            let stop_w = if wn != me && snap.agents.get(wn.as_str()).is_some_and(|a| a.running) { 48.0 } else { 0.0 };
+            paint::wrapped(ui, r, theme::sans(12.5), t.bg, row_w - stop_w).size().y.max(20.0) + 8.0 + closed_pick_h(wn)
+        }).sum();
         // Each waiting change: its line, then Approve and Reject.
         let gate_lines: Vec<String> = snap.gates.iter().map(|g| g.line(me)).collect();
         let gates_h: f32 = gate_lines.iter().map(|l| paint::wrapped(ui, l, theme::sans(12.5), t.bg, open_w - 32.0).size().y + 6.0 + 26.0 + 10.0).sum();
@@ -782,12 +785,25 @@ impl TrioApp {
         let p = iu.painter().clone();
         let mut y = inner.top();
         for (wn, full) in lane.iter().zip(&rows) {
+            let is_running = wn != me && snap.agents.get(wn.as_str()).is_some_and(|a| a.running);
+            let stop_w = if is_running { 48.0 } else { 0.0 };
             glyph::who(&p, Rect::from_min_size(pos2(inner.left() + 2.0, y + 5.0), vec2(10.0, 10.0)), wn, me, false, t.bg);
             let ng = paint::line(&iu, &name_of(wn, me), theme::sans(12.5), t.bg, 58.0);
             p.galley(pos2(inner.left() + 22.0, y + 1.0), ng, t.bg);
-            let sg = paint::wrapped(&iu, full, theme::sans(12.5), ink_on(0.72), inner.width() - 88.0);
+            let sg = paint::wrapped(&iu, full, theme::sans(12.5), ink_on(0.72), inner.width() - 88.0 - stop_w);
             let h = sg.size().y.max(20.0);
             p.galley(pos2(inner.left() + 88.0, y + 1.0), sg, t.bg);
+            if is_running {
+                let sr = Rect::from_min_size(pos2(inner.right() - 42.0, y), vec2(42.0, 20.0));
+                let shit = Hit::new(&iu, sr, Id::unique(("island-stop", wn)), &format!("Stop {}", name_of(wn, me)));
+                p.rect_stroke(sr, 10.0, Stroke::new(1.0, if shit.hot() { t.accent } else { ink_on(0.35) }), StrokeKind::Inside);
+                paint::centered(&p, sr, "Stop", theme::sans(11.5), if shit.hot() { t.accent } else { t.bg });
+                paint::focus_ring(&p, &shit.resp, t, 10.0);
+                if shit.clicked() {
+                    let (client, token, agent) = (self.client.clone(), snap.token.clone(), wn.to_string());
+                    crate::net::background(move || client.interrupt(&token, &agent, None), |_| {});
+                }
+            }
             if let Some((current, list)) = pickable(wn) {
                 // The model, as a pill that opens the list; a pick applies from the next run.
                 let effort = snap.agents.get(wn.as_str()).and_then(|a| a.effort.clone()).map(|e| format!(" \u{b7} {e}")).unwrap_or_default();

@@ -82,6 +82,14 @@ pub struct RoomCfg {
     /// forever, `0` unload at once, `off` leaves Ollama's own default).
     #[serde(default, deserialize_with = "de_string_or_int")]
     pub local_keep_alive: Option<String>,
+    /// Extra portable skill folders (relative to the room or absolute) to scan alongside
+    /// `.trio/skills`, `.agents/skills`, `.claude/skills`, `.cursor/skills`, and `~/.trio/skills`.
+    #[serde(default)]
+    pub skills: Vec<PathBuf>,
+    /// Optional deterministic check command (explicit argv, no shell) run in the worktree after a
+    /// write run before auto-committing. If it fails, changes wait at a supervised gate.
+    #[serde(default)]
+    pub check_cmd: Vec<String>,
 }
 
 fn de_string_or_int<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -556,6 +564,8 @@ pub struct Room {
     snapshots: Vec<(u64, Event)>,
     /// Agents whose next wake should fork/reset from a rewind point with a handoff packet.
     rewind_pending: HashMap<String, RewindResume>,
+    /// Agents stopped mid-run by the human (`Room::interrupt`), so `reap` reports a clean stop.
+    interrupted: std::collections::HashSet<String>,
     /// Every prompt a wake built, for the tests.
     #[cfg(test)]
     prompts: Vec<(String, String)>,
@@ -710,6 +720,7 @@ impl Room {
             packets: Default::default(),
             snapshots: Vec::new(),
             rewind_pending: HashMap::new(),
+            interrupted: Default::default(),
             #[cfg(test)]
             prompts: Vec::new(),
             triggers: HashMap::new(),
@@ -1556,7 +1567,33 @@ impl Room {
         let compact = self.compact_for(t, resumes);
         let signature = format!("{me}|{}", others.join(","));
         let contract = last.is_none() || compact.is_some() || self.compacted.contains(t) || self.contract_sent.get(t) != Some(&(session.clone(), signature.clone()));
-        let parts = crate::agent::WakeParts { recent: &lines, unshown, delta: last.is_some(), since: &since, packet: &packet, detail, contract };
+        let skill_lines: Vec<String> = if contract {
+            crate::skills::discover(&self.root, &self.cfg.skills)
+                .into_iter()
+                .map(|s| format!("{}: {} ({})", s.name, s.description, s.path.display()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let repo_map = if contract { repo_map_line(&self.root) } else { None };
+        let fill_part = self
+            .context_of(t)
+            .and_then(crate::usage::Tokens::fill)
+            .map(|p| format!(" · context {p:.0}%"))
+            .unwrap_or_default();
+        let meter = format!("hop {}/{}{fill_part}", self.hop, self.cfg.hop_budget);
+        let parts = crate::agent::WakeParts {
+            recent: &lines,
+            unshown,
+            delta: last.is_some(),
+            since: &since,
+            packet: &packet,
+            detail,
+            contract,
+            skills: &skill_lines,
+            repo_map: repo_map.as_deref(),
+            meter: Some(&meter),
+        };
         let mut prompt = wake_prompt(t, &me, &room, &others, &parts);
         let notes = self.constraint_lines(e);
         if !notes.is_empty() {
@@ -1696,6 +1733,11 @@ impl Room {
     /// a run that answered) or leave it at a gate (`supervised`, or a run that did not answer).
     fn after_write(&mut self, t: &str, w: Option<crate::write::WriteRun>, answer: Option<&str>) {
         let Some(w) = w else { return };
+        let check_err = if answer.is_some() && !self.cfg.check_cmd.is_empty() {
+            run_check_cmd(&self.cfg.check_cmd, &w.wt.path).err()
+        } else {
+            None
+        };
         let snap = w.wt.snapshot();
         let after_tree = crate::rewind::worktree_tree(&w.wt.path).ok();
         let (tree, parent, files) = match snap {
@@ -1709,7 +1751,10 @@ impl Room {
             Err(err) => return self.record("trio", Body::Status { text: clip(&format!("{}'s changes on {} could not be read: {err}", cap(t), w.wt.branch), 160) }),
         };
         let gate = crate::write::Gate { agent: t.to_string(), item: w.item.clone(), repo: w.wt.repo.clone(), parent, tree, files, summary: answer.unwrap_or("(no answer)").to_string() };
-        if answer.is_some() && w.mode == crate::write::Mode::Worktree {
+        if let Some(tail) = &check_err {
+            self.record("trio", Body::Status { text: clip(&format!("{} check failed on {}: {tail}", cap(t), w.wt.branch), 160) });
+        }
+        if answer.is_some() && w.mode == crate::write::Mode::Worktree && check_err.is_none() {
             let _ = self.commit_gate(&gate);
             return;
         }
@@ -2269,6 +2314,11 @@ impl Room {
                 if let Some(s) = r.live.summary() {
                     self.record("trio", Body::Status { text: clip(&format!("{}: {s}", cap(&n)), 160) });
                 }
+                if self.interrupted.remove(&n) {
+                    self.record("trio", Body::Status { text: clip(&format!("{} stopped by {}", cap(&n), self.me()), 120) });
+                    changed = true;
+                    continue;
+                }
                 let answer = r.reply.as_deref().and_then(split_reply).map(|(s, _)| s);
                 self.after_write(&n, r.write.clone(), answer.as_deref());
                 // A usage limit: the agent is out until its reset, and the message it was woken
@@ -2587,6 +2637,133 @@ impl Room {
         self.replay = true;
         self.tick();
         Ok(RewindReport { target: msg_id.to_string(), restored, undo_refs })
+    }
+
+    /// Stop a currently running agent mid-run, optionally posting a corrective steer message
+    /// addressed to it so its next wake picks up the redirect.
+    pub fn interrupt(&mut self, agent: &str, steer: Option<&str>) -> Result<(), String> {
+        let a = self.agents.get_mut(agent).ok_or_else(|| format!("unknown agent {agent}"))?;
+        if !a.is_running() {
+            return Err(format!("{} is not running", cap(agent)));
+        }
+        let steer = steer.map(str::trim).filter(|s| !s.is_empty());
+        if steer.is_some_and(|s| s.chars().count() > 500) {
+            return Err("a steer note is at most 500 characters".into());
+        }
+        let active_item = a.writing().map(|w| w.item.clone());
+        self.interrupted.insert(agent.to_string());
+        a.kill();
+        self.record("trio", Body::Status { text: clip(&format!("{} interrupted {}", self.me(), cap(agent)), 120) });
+        if let Some(text) = steer {
+            let with_item = match active_item {
+                Some(it) if !text.contains(&it) => format!("{it}: {text}"),
+                _ => text.to_string(),
+            };
+            let msg = format!("@{agent} {with_item}");
+            let (summary, detail) = crate::model::split_reply(&msg).unwrap_or_else(|| (clip(&msg, SUMMARY_MAX), None));
+            self.say(&self.me(), &summary, detail)?;
+        }
+        self.rev += 1;
+        Ok(())
+    }
+}
+
+/// Run a deterministic check command (explicit argv, no shell) in `dir` with a 60s timeout.
+/// Drains stdout/stderr concurrently into bounded 4 KB tails so pipes never deadlock.
+fn run_check_cmd(argv: &[String], dir: &Path) -> Result<(), String> {
+    let (bin, args) = argv.split_first().ok_or("empty check_cmd")?;
+    let stem = Path::new(bin).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if matches!(stem.as_str(), "cmd" | "sh" | "bash" | "powershell" | "pwsh") {
+        return Err("check_cmd cannot invoke a shell; pass the program and args directly".into());
+    }
+    let mut cmd = crate::sys::command(bin);
+    cmd.args(args)
+        .current_dir(dir)
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for k in ["PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "CARGO_HOME", "RUSTUP_HOME"] {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
+        }
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("{bin}: {e}"))?;
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut tail = Vec::new();
+            if let Some(mut r) = pipe {
+                let mut buf = [0u8; 2048];
+                while let Ok(n) = r.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    tail.extend_from_slice(&buf[..n]);
+                    if tail.len() > 8192 {
+                        tail.drain(..tail.len() - 4096);
+                    }
+                }
+            }
+            let cut = tail.len().saturating_sub(4096);
+            String::from_utf8_lossy(&tail[cut..]).into_owned()
+        })
+    };
+    let out_h = drain(child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
+    let err_h = drain(child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("check_cmd timed out after 60s".into());
+            }
+            Err(e) => return Err(format!("{bin}: {e}")),
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let err_s = err_h.join().unwrap_or_default();
+    let out_s = out_h.join().unwrap_or_default();
+    let text = if !err_s.trim().is_empty() { err_s } else { out_s };
+    let tail = text.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
+    Err(if tail.is_empty() { format!("exit {}", status.code().unwrap_or(-1)) } else { clip(&tail, 120) })
+}
+
+/// Read a compact 1-line summary from a local Graphify `graph.json` if present (<= 20 MB).
+fn repo_map_line(root: &Path) -> Option<String> {
+    let candidates = [
+        (".trio/graph.json", root.join(".trio").join("graph.json")),
+        ("graphify-out/graph.json", root.join("graphify-out").join("graph.json")),
+    ];
+    let (rel, path) = candidates.into_iter().find(|(_, p)| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= 20 * 1024 * 1024))?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let nodes = v.get("nodes").and_then(|n| n.as_array())?;
+    let links = v.get("links").and_then(|l| l.as_array())?;
+    let mut deg: HashMap<&str, usize> = HashMap::new();
+    for l in links {
+        if let Some(s) = l.get("source").and_then(|x| x.as_str()) {
+            *deg.entry(s).or_default() += 1;
+        }
+        if let Some(t) = l.get("target").and_then(|x| x.as_str()) {
+            *deg.entry(t).or_default() += 1;
+        }
+    }
+    let labels: HashMap<&str, &str> = nodes
+        .iter()
+        .filter_map(|n| Some((n.get("id")?.as_str()?, n.get("label")?.as_str()?)))
+        .collect();
+    let mut top: Vec<(&str, usize)> = deg.into_iter().collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let hubs: Vec<String> = top.into_iter().filter_map(|(id, _)| labels.get(id).copied()).filter(|l| !l.is_empty()).take(5).map(|l| clip(l, 40)).collect();
+    if hubs.is_empty() {
+        Some(clip(&format!("Repo graph: {rel} ({} nodes, {} edges)", nodes.len(), links.len()), 240))
+    } else {
+        Some(clip(&format!("Repo graph: {rel} ({} nodes, {} edges; hubs: {})", nodes.len(), links.len(), hubs.join(", ")), 240))
     }
 }
 
@@ -4468,6 +4645,47 @@ mod tests {
         room.tick();
         settle(&mut room).await;
         assert!(room.prompts.iter().any(|(a, p)| a == "claude" && p.contains("The room was rewound to an earlier message")), "{:?}", room.prompts);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn interrupt_kills_running_agent_and_posts_optional_steer() {
+        let (root, mut room) = room_with_cfg("interrupt", &[("claude", "ok", 0, "")]);
+        // Make claude sleep long enough to be running when we interrupt it.
+        #[cfg(windows)]
+        {
+            room.agents.get_mut("claude").unwrap().cfg.wake = vec!["cmd".into(), "/C".into(), "ping -n 10 127.0.0.1 >nul".into()];
+        }
+        #[cfg(unix)]
+        {
+            room.agents.get_mut("claude").unwrap().cfg.wake = vec!["sh".into(), "-c".into(), "sleep 10".into()];
+        }
+        room.tick();
+        room.say(&room.me(), "@claude start long task", None).unwrap();
+        room.tick();
+        assert!(room.agents["claude"].is_running());
+
+        room.interrupt("claude", Some("use Postgres instead")).unwrap();
+        settle(&mut room).await;
+        assert!(!room.agents["claude"].is_running());
+        let msgs: Vec<String> = room.messages(50).into_iter().map(|m| m.summary).collect();
+        assert!(msgs.iter().any(|s| s.contains("stopped by") || s.contains("interrupted")), "{msgs:?}");
+        assert!(msgs.iter().any(|s| s.contains("@claude use Postgres instead")), "{msgs:?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn check_cmd_failure_blocks_worktree_autocommit_and_creates_gate() {
+        let root = git_room("check-cmd");
+        let wt = crate::write::Worktree::for_room(&root, &root, Some(Path::new(".trio/wt")), "claude", "XF1", "main").unwrap();
+        std::fs::write(wt.path.join("README.md"), "edited\n").unwrap();
+        let mut room = Room::open_read(&root).unwrap();
+        room.cfg.check_cmd = vec!["git".into(), "rev-parse".into(), "--verify".into(), "refs/heads/nonexistent-branch-for-test".into()];
+        room.after_write("claude", Some(crate::write::WriteRun { item: "XF1".into(), wt: wt.clone(), mode: crate::write::Mode::Worktree }), Some("edited readme"));
+        room.tick();
+        assert_eq!(room.gates.len(), 1, "failed check_cmd must hold changes at a gate instead of auto-committing");
+        assert!(room.messages(50).iter().any(|m| m.summary.contains("check failed on")));
+        let _ = git(&root, &["worktree", "remove", "--force", &wt.path.to_string_lossy()]);
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -96,6 +96,7 @@ export interface Live { tools: number; edits: number; commands: number; tests: n
 export interface Constraint { item: string; notes: string[] }
 /** Steer an item: hold, resume, constrain (with text) or clear its notes. */
 export const steer = (token: string, verb: 'hold' | 'resume' | 'constrain' | 'clear', item: string, text?: string) => post('/api/control', { token, verb, item, text });
+export const interrupt = (token: string, agent: string, steer?: string) => post('/api/interrupt', { token, agent, steer });
 export const rewind = (token: string, id: string, force = false) => post('/api/rewind', { token, id, force });
 /** "3 edits · 2 tests (1 failed) · now Edit": what a running agent is doing, or nothing. */
 export function liveLine(l?: Live | null): string {
