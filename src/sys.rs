@@ -213,6 +213,57 @@ pub fn read_file_bounded(path: &Path, max_bytes: u64) -> std::io::Result<String>
     Ok(out)
 }
 
+/// Remove a directory link (junction on Windows, symlink on Unix) WITHOUT traversing its target.
+pub fn unlink_dir_link(path: &Path) -> Result<(), String> {
+    if !is_reparse_or_symlink(path) {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        // On Windows, RemoveDirectoryW (`remove_dir`) removes NTFS junctions and directory
+        // symlinks without deleting target contents.
+        std::fs::remove_dir(path)
+            .or_else(|_| std::fs::remove_file(path))
+            .map_err(|e| format!("failed to unlink {}: {e}", path.display()))
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::remove_file(path)
+            .or_else(|_| std::fs::remove_dir(path))
+            .map_err(|e| format!("failed to unlink {}: {e}", path.display()))
+    }
+}
+
+/// Create a zero-copy directory link from `link` -> `target`.
+/// Uses NTFS junction (`mklink /J`) on Windows so no admin/Developer Mode privileges are required.
+pub fn create_dir_link(target: &Path, link: &Path) -> Result<(), String> {
+    if let Some(parent) = link.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = hidden("cmd");
+        cmd.args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let out = cmd.output().map_err(|e| format!("mklink /J failed: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "mklink /J failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+            .map_err(|e| format!("symlink {} -> {} failed: {e}", link.display(), target.display()))
+    }
+}
+
 /// Replace `path` with `bytes`, all or nothing:
 /// - through a temp file no other writer can share (pid, counter and time in its name, created
 ///   new), flushed to disk before it takes the name;

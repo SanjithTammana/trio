@@ -113,6 +113,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/storage", get(storage_api))
         .route("/api/otel", get(otel_api))
         .route("/api/codemap", get(codemap_api))
+        .route("/api/profile", get(profile_api))
         .route(
             "/v1/traces",
             post(otel_traces_ingest).layer(axum::extract::DefaultBodyLimit::max(crate::otel::MAX_BODY_BYTES)),
@@ -603,6 +604,15 @@ async fn codemap_api(State(app): State<Arc<App>>) -> Response {
     match res {
         Ok(ov) => Json(ov).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not read codemap").into_response(),
+    }
+}
+
+async fn profile_api(State(app): State<Arc<App>>) -> Response {
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || crate::profile::load(&root)).await;
+    match res {
+        Ok(p) => Json(p).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not read profile").into_response(),
     }
 }
 

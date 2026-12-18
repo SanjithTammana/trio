@@ -138,53 +138,7 @@ fn git_is_dirty(repo: &Path) -> bool {
 
 /// Remove a directory link (junction on Windows, symlink on Unix) WITHOUT traversing its target.
 pub fn unlink_dir_link(path: &Path) -> Result<(), String> {
-    if !crate::sys::is_reparse_or_symlink(path) {
-        return Ok(());
-    }
-    #[cfg(windows)]
-    {
-        // On Windows, RemoveDirectoryW (`remove_dir`) removes NTFS junctions and directory
-        // symlinks without deleting target contents.
-        std::fs::remove_dir(path)
-            .or_else(|_| std::fs::remove_file(path))
-            .map_err(|e| format!("failed to unlink {}: {e}", path.display()))
-    }
-    #[cfg(not(windows))]
-    {
-        std::fs::remove_file(path)
-            .or_else(|_| std::fs::remove_dir(path))
-            .map_err(|e| format!("failed to unlink {}: {e}", path.display()))
-    }
-}
-
-/// Create a zero-copy directory link from `link` -> `target`.
-fn create_dir_link(target: &Path, link: &Path) -> Result<(), String> {
-    if let Some(parent) = link.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    #[cfg(windows)]
-    {
-        // `mklink /J` works without administrator or Developer Mode privileges.
-        let mut cmd = crate::sys::hidden("cmd");
-        cmd.args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        let out = cmd.output().map_err(|e| format!("mklink /J failed: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "mklink /J failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(())
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link)
-            .map_err(|e| format!("symlink {} -> {} failed: {e}", link.display(), target.display()))
-    }
+    crate::sys::unlink_dir_link(path)
 }
 
 /// Mandatory pre-removal guard: unlink recorded links, then refuse worktree removal if ANY
@@ -321,7 +275,7 @@ pub fn run_experiment(root: &Path, name: &str, keep: bool, force_sealed: bool) -
             }
             let src = root.join(rel);
             let dst = wt.join(rel);
-            if src.is_dir() && !dst.exists() && create_dir_link(&src, &dst).is_ok() {
+            if src.is_dir() && !dst.exists() && crate::sys::create_dir_link(&src, &dst).is_ok() {
                 linked_paths.push(dst);
                 linked_labels.push(rel.clone());
             }
@@ -522,7 +476,7 @@ mod tests {
         std::fs::write(target.join("precious.txt"), "keep me").unwrap();
 
         let link = wt.join("data");
-        create_dir_link(&target, &link).unwrap();
+        crate::sys::create_dir_link(&target, &link).unwrap();
 
         // Pass empty recorded_links so the unrecorded link triggers the hard refusal guard.
         let err = safe_remove_worktree(&root, &wt, &[]).unwrap_err();
