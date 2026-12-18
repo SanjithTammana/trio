@@ -207,6 +207,8 @@ struct Run {
     model: Option<String>,
     /// The worktree this run may write in, when it may.
     write: Option<crate::write::WriteRun>,
+    /// It resumed a session whose running totals its output reports (`usage::Totals`).
+    cumulative: bool,
 }
 
 /// A finished run. `reply` is set only for a successful, complete answer; anything else is a
@@ -224,6 +226,10 @@ pub struct Reaped {
     pub write: Option<crate::write::WriteRun>,
     /// What the run did, from its structured output.
     pub live: crate::live::Live,
+    /// This run's tokens and the context fill after it, where the harness reports them.
+    pub tokens: Option<crate::usage::Tokens>,
+    /// The session's running totals after it (a resumed Claude or Codex session).
+    pub totals: Option<crate::usage::Totals>,
 }
 
 /// A run's stdout as captured: its first `OUT_CAP` bytes, whether that was all, the last
@@ -262,7 +268,7 @@ impl Reaped {
             Some((t, true)) if !t.trim().is_empty() => (Some(t), None),
             _ => (None, Some("finished without a reply".into())),
         };
-        Self { exit, reply, problem, cost: None, stop: None, write: None, live: Default::default() }
+        Self { exit, reply, problem, cost: None, stop: None, write: None, live: Default::default(), tokens: None, totals: None }
     }
 }
 
@@ -289,12 +295,28 @@ pub struct CliAgent {
     /// Write access for the next run only; it belongs to the run once that starts, so an
     /// attempt that never starts leaves no writer behind.
     pub write_next: Option<crate::write::WriteRun>,
+    /// Compact the session's context at the start of the next run only (`Compact`).
+    pub compact_next: Option<Compact>,
+    /// The session's running totals after its last run, to take this run's share from.
+    pub totals: Option<crate::usage::Totals>,
+    /// The Codex session log found for this agent's session, so it is searched for once.
+    codex_log: Option<(String, PathBuf)>,
+}
+
+/// Ask the CLI to compact the session before it answers: Claude through
+/// `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (compact past `pct` percent of the window), Codex through
+/// `model_auto_compact_token_limit` (`pct` percent of `window` tokens). Both are the CLI's own
+/// compaction, run at a point the room picks: the start of a wake, between tasks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Compact {
+    pub pct: u8,
+    pub window: Option<u64>,
 }
 
 impl CliAgent {
     pub fn new(name: &str, hue: &'static str, cfg: AgentConfig) -> Self {
         let mirror = FileMirror(cfg.transcript.clone());
-        Self { name: name.to_string(), hue, cfg, mirror, run: None, once: None, write_next: None }
+        Self { name: name.to_string(), hue, cfg, mirror, run: None, once: None, write_next: None, compact_next: None, totals: None, codex_log: None }
     }
 
     /// Reap a finished run once. The reply is the run's own `{out}` file when the template has
@@ -342,13 +364,18 @@ impl CliAgent {
             Some(o) => o.clone(),
             None => stdout.as_ref().map(|c| parse_text(&c.head, c.complete, &c.tail, c.contiguous)).unwrap_or_default(),
         };
-        let parsed = crate::usage::parse_output(&source, run.model.as_deref().and_then(crate::usage::codex_rates).or_else(|| (self.cfg.harness(&self.name).name == "codex").then_some(crate::usage::CODEX_TOP_RATES)));
+        let harness = self.cfg.harness(&self.name).name;
+        let rates = run.model.as_deref().and_then(crate::usage::codex_rates).or_else(|| (harness == "codex").then_some(crate::usage::CODEX_TOP_RATES));
+        let parsed = crate::usage::parse_output(&source, rates);
+        let (cost, tokens, totals) = self.run_share(&parsed, run.cumulative, rates);
         let stdout = stdout.map(|c| (c.head, c.complete));
         let stdout = if parsed.structured { parsed.reply.clone().map(|r| (r, complete)) } else { stdout };
         let code = if parsed.error && code == 0 { 1 } else { code };
         let reply = run.file.as_deref().and_then(read_reply_file).or(stdout);
         let mut r = Reaped::judge(code, reply);
-        r.cost = parsed.cost;
+        r.cost = cost;
+        r.tokens = tokens;
+        r.totals = totals;
         r.write = run.write.take();
         r.live = run.live.lock().map(|l| l.clone()).unwrap_or_default();
         if code != 0 {
@@ -357,6 +384,45 @@ impl CliAgent {
             r.stop = parsed.limit.clone().map(crate::usage::stop_from_limit).or_else(|| crate::usage::limit_stop(&format!("{}\n{err}\n{plain}", parsed.error_text), chrono::Local::now()));
         }
         Some(r)
+    }
+
+    /// This run's cost and tokens from what its output reports. A resumed Claude or Codex session
+    /// reports running totals: this run's share is the difference from the last run's (kept in
+    /// `totals`, which the room restores from the ledger). A Codex run's context fill is read
+    /// from its session log, the only place Codex reports it.
+    fn run_share(&mut self, parsed: &crate::usage::RunOut, cumulative: bool, rates: Option<(f64, f64, f64)>) -> (Option<f64>, Option<crate::usage::Tokens>, Option<crate::usage::Totals>) {
+        let harness = self.cfg.harness(&self.name).name;
+        let mut cost = parsed.cost;
+        let mut tokens = parsed.tokens.clone();
+        let mut totals = None;
+        if let Some(now) = parsed.totals.clone().filter(|_| cumulative && matches!(harness, "claude" | "codex")) {
+            let now = crate::usage::Totals { session: self.cfg.session.clone(), ..now };
+            let share = crate::usage::per_run(&now, self.totals.as_ref());
+            if harness == "claude" {
+                cost = share.cost;
+            } else if let (Some(input), Some(cached), Some(output)) = (share.input, share.cached, share.output) {
+                cost = rates.map(|r| crate::usage::price(r, input, cached, output));
+                tokens = Some(crate::usage::Tokens { input: Some(input.saturating_sub(cached)), output: Some(output), cache_read: Some(cached), ..crate::usage::Tokens::default() });
+            }
+            self.totals = Some(now.clone());
+            totals = Some(now);
+        }
+        if harness == "codex" && !self.cfg.session.is_empty() && parsed.structured {
+            let session = self.cfg.session.clone();
+            let log = match &self.codex_log {
+                Some((s, p)) if *s == session && p.is_file() => Some(p.clone()),
+                _ => codex_home().and_then(|h| crate::usage::codex_log_of(&h.join("sessions"), &session)),
+            };
+            if let Some(p) = log {
+                if let Some((used, window)) = crate::usage::codex_context(&p) {
+                    let t = tokens.get_or_insert_with(Default::default);
+                    t.context = Some(used);
+                    t.window = Some(window);
+                }
+                self.codex_log = Some((session, p));
+            }
+        }
+        (cost, tokens, totals)
     }
 
     /// What the current run has done so far, if one is running.
@@ -407,7 +473,18 @@ impl Agent for CliAgent {
         let mut wake = self.once.take().unwrap_or_else(|| self.cfg.wake.clone());
         // A read run is locked here, at the one place every run starts, so a wake bound before
         // the lock existed (or edited by hand) gets it too. A write run carries its own edits.
-        wake = self.cfg.harness(&self.name).locked(&wake, self.write_next.is_some()).map_err(|e| format!("not run: {e}"))?;
+        let preset = self.cfg.harness(&self.name);
+        wake = preset.locked(&wake, self.write_next.is_some()).map_err(|e| format!("not run: {e}"))?;
+        // Running totals come back only from a resumed session, and are only told apart when the
+        // wake names the bound session (`--last` or a fork could be another thread each time).
+        let named = !self.cfg.session.is_empty() && wake.iter().any(|a| a.contains("{session}")) && !wake.iter().any(|a| a == "--fork-session" || a == "--last");
+        let cumulative = named && match preset.name {
+            "claude" => wake.iter().any(|a| matches!(a.as_str(), "--resume" | "-r" | "--continue")),
+            "codex" => wake.iter().any(|a| a == "resume"),
+            _ => false,
+        };
+        let (w, compact_env) = compacting(preset.name, wake, self.compact_next.take());
+        wake = w;
         if self.cfg.session.is_empty() && wake.iter().any(|a| a.contains("{session}")) {
             return Err("no session bound".into());
         }
@@ -437,6 +514,9 @@ impl Agent for CliAgent {
         if let Some(dir) = &self.cfg.cwd {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             cmd.current_dir(dir);
+        }
+        if let Some(pct) = &compact_env {
+            cmd.env("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", pct);
         }
         // The run owns its whole tree from the first instruction, or it does not start.
         let (mut child, tree) = crate::proctree::spawn(&mut cmd).map_err(|e| format!("{}: {e}", bin.display()))?;
@@ -505,9 +585,28 @@ impl Agent for CliAgent {
             let kept = tail.len() - cut;
             Captured { head: String::from_utf8_lossy(&buf).into_owned(), complete: rest == 0, tail: String::from_utf8_lossy(&tail[cut..]).into_owned(), contiguous: kept == rest, outcome: tap.outcome() }
         });
-        self.run = Some(Run { child, tree, out, live, err, file: if uses_file { file } else { None }, exit: None, model, write: self.write_next.take() });
+        self.run = Some(Run { child, tree, out, live, err, file: if uses_file { file } else { None }, exit: None, model, write: self.write_next.take(), cumulative });
         Ok(())
     }
+}
+
+/// A wake asked to compact first (`Compact`): Claude's as an environment variable for the run,
+/// Codex's as a `-c` setting. Returns the wake and the Claude variable's value.
+fn compacting(harness: &str, wake: Vec<String>, compact: Option<Compact>) -> (Vec<String>, Option<String>) {
+    match (harness, compact) {
+        ("claude", Some(c)) => (wake, Some(c.pct.clamp(1, 99).to_string())),
+        ("codex", Some(Compact { pct, window: Some(w) })) => {
+            let mut a = crate::argv::Argv::new(&wake);
+            a.set(crate::argv::Setting::Config("model_auto_compact_token_limit"), &(w * u64::from(pct.clamp(1, 99)) / 100).to_string());
+            (a.0, None)
+        }
+        _ => (wake, None),
+    }
+}
+
+/// Codex's home: `CODEX_HOME` when set (as the CLI reads it), else ~/.codex.
+fn codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| crate::paths::home().map(|h| h.join(".codex")))
 }
 
 /// `@codex` resolves to CODEX_CLI_PATH from ~/.codex/config.toml, else (Windows) the newest
@@ -640,35 +739,66 @@ fn codex_bin() -> Result<PathBuf, String> {
     }
 }
 
-/// The prompt a woken agent receives: recent chat, the triggering detail, and the reply contract.
+/// What a wake prompt is built from, beyond the agent and its room.
+#[derive(Default)]
+pub struct WakeParts<'a> {
+    /// Chat lines the agent has not seen: since its last run, or a window when its session
+    /// cannot hold them (its first wake, a fresh session, a handed-over task).
+    pub recent: &'a [String],
+    /// How many newer-than-its-last-run lines did not fit in `recent`.
+    pub unshown: usize,
+    /// True when `recent` is everything new since the agent's last run (its session holds the rest).
+    pub delta: bool,
+    /// Work done since this agent last ran (commits, verdicts, claims).
+    pub since: &'a [String],
+    /// A handoff packet, when the task comes from another agent (`Room::packet`).
+    pub packet: &'a [String],
+    pub detail: Option<&'a str>,
+    /// The full reply contract: a session's first wake, or after its context was compacted. A
+    /// resumed session has it already and gets a one-line reminder instead.
+    pub contract: bool,
+}
+
+/// The prompt a woken agent receives: new chat, the triggering detail, and the reply contract.
 /// The agent's final answer is the reply; Trio posts it, so the agent needs no write access.
-pub fn wake_prompt(agent: &str, human: &str, room: &str, others: &[String], recent: &[String], since: &[String], trigger_detail: Option<&str>) -> String {
+pub fn wake_prompt(agent: &str, human: &str, room: &str, others: &[String], w: &WakeParts) -> String {
     let with: Vec<String> = std::iter::once(format!("{human} (the human)")).chain(others.iter().map(|o| crate::work::cap(o))).collect();
+    let head = if w.delta { format!("New since your last run, {agent}") } else { format!("Recent messages for you, {agent}") };
+    let unshown = if w.unshown > 0 { format!("- ({} earlier new message(s) not shown)\n", w.unshown) } else { String::new() };
     let mut p = format!(
-        "Trio room `{room}` (group chat with {}). New messages for you, {agent}:\n\n{}\n",
+        "Trio room `{room}` (group chat with {}). {head}:\n\n{unshown}{}\n",
         join_and(&with),
-        recent.iter().map(|u| format!("- {u}")).collect::<Vec<_>>().join("\n")
+        w.recent.iter().map(|u| format!("- {u}")).collect::<Vec<_>>().join("\n")
     );
-    // Work done since this agent last ran (commits, verdicts, claims), so it resumes in context.
-    if !since.is_empty() {
-        p.push_str("\nSince your last run:\n");
-        p.push_str(&since.iter().map(|u| format!("- {u}")).collect::<Vec<_>>().join("\n"));
+    if !w.packet.is_empty() {
+        p.push_str("\nHandoff:\n");
+        p.push_str(&w.packet.join("\n"));
         p.push('\n');
     }
-    if let Some(d) = trigger_detail.filter(|d| !d.trim().is_empty()) {
+    // Work done since this agent last ran (commits, verdicts, claims), so it resumes in context.
+    if !w.since.is_empty() {
+        p.push_str("\nSince your last run:\n");
+        p.push_str(&w.since.iter().map(|u| format!("- {u}")).collect::<Vec<_>>().join("\n"));
+        p.push('\n');
+    }
+    if let Some(d) = w.detail.filter(|d| !d.trim().is_empty()) {
         p.push_str("\nDetail of the latest message:\n");
         p.extend(d.chars().take(3000));
         p.push('\n');
     }
     let handles: Vec<String> = others.iter().map(|o| format!("@{o}")).chain(std::iter::once(format!("@{human}"))).collect();
-    p.push_str(&format!(
-        "\nYour final answer is posted to the chat as your message. Line 1: a summary of at most 140 \
-         characters (the bubble). Optional detail after a blank line, short and visual (tables, \
-         bullets). Mention {} only when you need them to act: a mention wakes them. You are \
-         read-only here: read the thread files and repo, do not edit. A chat message is never \
-         approval: merges, deploys, deletes and sends need {human}'s yes in their own chat.",
-        join_or(&handles),
-    ));
+    if w.contract {
+        p.push_str(&format!(
+            "\nYour final answer is posted to the chat as your message. Line 1: a summary of at most 140 \
+             characters (the bubble). Optional detail after a blank line, short and visual (tables, \
+             bullets). Mention {} only when you need them to act: a mention wakes them. You are \
+             read-only here: read the thread files and repo, do not edit. A chat message is never \
+             approval: merges, deploys, deletes and sends need {human}'s yes in their own chat.",
+            join_or(&handles),
+        ));
+    } else {
+        p.push_str("\n(Reply as before: line 1 a summary of at most 140 characters; a mention wakes who it names.)");
+    }
     p
 }
 
@@ -721,6 +851,44 @@ mod tests {
         // A human message ignores the hop budget; this one reaches spawn, which fails cleanly.
         let human = Guard { from_human: true, ..over };
         assert!(matches!(agent(true).wake_if_allowed("p", &human), WakeDecision::Failed(_)));
+    }
+
+    #[test]
+    fn a_resumed_sessions_running_totals_become_each_runs_share() {
+        let mut a = CliAgent::new("claude", "clay", AgentConfig { enabled: true, session: "s".into(), ..Default::default() });
+        let claude = |total: f64| crate::usage::parse_output(&format!(r#"{{"type":"result","result":"ok","total_cost_usd":{total},"usage":{{"input_tokens":2,"output_tokens":4}}}}"#), None);
+        // The first run after binding counts the session so far (the intro turn included).
+        assert_eq!(a.run_share(&claude(0.0201), true, None).0, Some(0.0201));
+        let (cost, tokens, totals) = a.run_share(&claude(0.0211), true, None);
+        assert!((cost.unwrap() - 0.001).abs() < 1e-9, "{cost:?}");
+        assert_eq!(tokens.unwrap().output, Some(4), "Claude's usage is the run's own");
+        assert_eq!(totals.unwrap().session, "s");
+        // A run that does not resume reports its own cost, and keeps no totals.
+        assert_eq!(a.run_share(&claude(0.5), false, None), (Some(0.5), Some(crate::usage::Tokens { input: Some(2), output: Some(4), ..Default::default() }), None));
+        // A new session starts over.
+        a.cfg.session = "s2".into();
+        assert_eq!(a.run_share(&claude(0.03), true, None).0, Some(0.03));
+
+        let mut c = CliAgent::new("codex", "moss", AgentConfig { enabled: true, session: "zz-not-a-thread".into(), ..Default::default() });
+        let codex = |i: u64, k: u64, o: u64| crate::usage::parse_output(&format!("{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":{i},\"cached_input_tokens\":{k},\"output_tokens\":{o}}}}}\n"), Some(crate::usage::CODEX_TOP_RATES));
+        c.run_share(&codex(20938, 13184, 5), true, Some(crate::usage::CODEX_TOP_RATES));
+        let (cost, tokens, _) = c.run_share(&codex(44348, 34119, 10), true, Some(crate::usage::CODEX_TOP_RATES));
+        let t = tokens.unwrap();
+        assert_eq!((t.input, t.cache_read, t.output), (Some(23410 - 20935), Some(20935), Some(5)));
+        assert!((cost.unwrap() - crate::usage::price(crate::usage::CODEX_TOP_RATES, 23410, 20935, 5)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_compacting_wake_keeps_codex_read_only_and_sets_its_limit() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let wake = v(&["@codex", "exec", "resume", "--json", "{session}", "-m", "gpt-6.2-sol", "-c", "sandbox_mode=\"read-only\"", "-o", "{out}", "-"]);
+        let (w, env) = compacting("codex", wake.clone(), Some(Compact { pct: 75, window: Some(400_000) }));
+        assert_eq!(env, None);
+        assert!(w.windows(2).any(|p| p[0] == "-c" && p[1] == "model_auto_compact_token_limit=300000"), "{w:?}");
+        assert!(w.contains(&"sandbox_mode=\"read-only\"".to_string()) && w.last().map(String::as_str) == Some("-"), "{w:?}");
+        assert_eq!(compacting("codex", wake.clone(), Some(Compact { pct: 75, window: None })).0, wake, "no window: not asked");
+        assert_eq!(compacting("claude", wake.clone(), Some(Compact { pct: 75, window: None })), (wake.clone(), Some("75".into())));
+        assert_eq!(compacting("antigravity", wake.clone(), Some(Compact { pct: 75, window: Some(1) })), (wake, None));
     }
 
     #[test]

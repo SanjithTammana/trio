@@ -729,11 +729,20 @@ impl TrioApp {
                     if fw > 0.0 {
                         p.rect_filled(Rect::from_min_size(track.min, vec2(fw, 3.0)), 1.5, fade(fill, content_alpha));
                     }
+                    // Under it, a thinner bar: how full the agent's context is after its last run.
+                    if let Some(pct) = u.context_pct() {
+                        let ctx = Rect::from_min_size(pos2(track.left(), track.bottom() + 2.0), vec2(METER, 1.5));
+                        p.rect_filled(ctx, 0.75, fade(ink_on(0.22), content_alpha));
+                        let cw = METER * (pct as f32 / 100.0).clamp(0.0, 1.0);
+                        if cw > 0.0 {
+                            p.rect_filled(Rect::from_min_size(ctx.min, vec2(cw, 1.5)), 0.75, fade(if pct >= 75.0 { t.accent } else { ink_on(0.55) }, content_alpha));
+                        }
+                    }
                     x += 4.0 + METER;
                 }
                 let tip_rect = Rect::from_x_y_ranges(gr.left()..=x, capsule.y_range());
                 if iu.rect_contains_pointer(tip_rect) {
-                    let extra = usage.map(|u| format!(" \u{b7} {}", u.why())).unwrap_or_default();
+                    let extra = usage.map(|u| format!(" \u{b7} {} \u{b7} {}", u.why(), u.context_line())).unwrap_or_default();
                     hit.resp.clone().on_hover_text(format!("{}: {text}{extra}", name_of(wn, me)));
                 }
                 x += if i + 1 < lane.len() { 12.0 } else { 0.0 };

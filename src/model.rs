@@ -61,7 +61,15 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         items: Vec<String>,
     },
-    RunStarted { agent: String, hop: u32, trigger: String },
+    RunStarted {
+        agent: String,
+        hop: u32,
+        trigger: String,
+        /// The session the run resumed, so a later wake can tell whether that session already
+        /// holds what came before it (`Room::last_run`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
     RunFinished {
         agent: String,
         exit: i32,
@@ -69,6 +77,13 @@ pub enum Body {
         /// Dollars the run cost (Claude reports it; Codex is priced from its tokens).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost: Option<f64>,
+        /// This run's tokens and the context fill after it, where the harness reports them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<crate::usage::Tokens>,
+        /// The session's running totals after the run, so the next run's share is known after a
+        /// restart too.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        totals: Option<crate::usage::Totals>,
     },
     Verdict { item: String, outcome: String },
     /// A steer from the human (`POST /api/control`): `hold` or `resume` an item, `constrain` it

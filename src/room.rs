@@ -68,6 +68,17 @@ pub struct RoomCfg {
     /// every repository.
     #[serde(default)]
     pub worktrees: Option<PathBuf>,
+    /// Context fill, in percent of the window, past which an agent's session is compacted at the
+    /// start of its next wake (the CLI's own compaction, between tasks rather than mid-task).
+    /// Default 75; 0 turns it off.
+    #[serde(default)]
+    pub compact_at: Option<f64>,
+}
+
+impl RoomCfg {
+    pub fn compact_at(&self) -> Option<f64> {
+        Some(self.compact_at.unwrap_or(75.0)).filter(|p| *p > 0.0 && *p < 100.0)
+    }
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]
@@ -126,6 +137,8 @@ fn held_path(root: &Path) -> PathBuf {
 
 /// Held wakes kept at most (the oldest go first).
 const HELD_MAX: usize = 20;
+/// Items a handoff packet describes, at most.
+const PACKET_ITEMS: usize = 3;
 /// How often usage readings are re-read from disk.
 const READ_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -453,6 +466,27 @@ pub struct Room {
     delivered_order: VecDeque<String>,
     /// Cost of every finished run, by event id, so a day's spend survives the chat window.
     spend: HashMap<String, (String, String, f64)>,
+    /// Each agent's tokens and context fill after its latest run that reported them, with the
+    /// session that run used (a reading from another session is not this session's).
+    context: HashMap<String, (String, crate::usage::Tokens)>,
+    /// The session each agent's latest run started in, as the ledger says.
+    run_session: HashMap<String, String>,
+    /// What each agent's session has read, as (session, arrival): set when a run starts in this
+    /// process, kept only once it finishes cleanly. Arrival numbers are this process's own, so
+    /// after a restart or replay there is none and the next wake sends the full window.
+    upto: HashMap<String, (String, u64)>,
+    upto_pending: HashMap<String, (String, u64)>,
+    /// Agents whose context shrank sharply on their last run (the CLI compacted it): their next
+    /// wake carries the full reply contract again.
+    compacted: std::collections::HashSet<String>,
+    /// The reply contract each agent's session was last given, as (session, contract text).
+    contract_sent: HashMap<String, (String, String)>,
+    /// Handoff packets already given, as (agent, session, item), so a moved task's history goes
+    /// to its new agent once.
+    packets: std::collections::HashSet<(String, String, String)>,
+    /// Every prompt a wake built, for the tests.
+    #[cfg(test)]
+    prompts: Vec<(String, String)>,
 }
 
 #[derive(Serialize)]
@@ -594,6 +628,15 @@ impl Room {
             stops: HashMap::new(),
             held,
             spend: HashMap::new(),
+            context: HashMap::new(),
+            run_session: HashMap::new(),
+            upto: HashMap::new(),
+            upto_pending: HashMap::new(),
+            compacted: Default::default(),
+            contract_sent: HashMap::new(),
+            packets: Default::default(),
+            #[cfg(test)]
+            prompts: Vec::new(),
             triggers: HashMap::new(),
             delivered,
             delivered_order,
@@ -1001,6 +1044,12 @@ impl Room {
                 self.spend.retain(|_, (day, _, _)| today.starts_with(day.as_str()));
             }
         }
+        if let Body::RunStarted { agent, session, .. } = &e.body {
+            self.run_session.insert(agent.clone(), session.clone().unwrap_or_default());
+        }
+        if let Body::RunFinished { agent, tokens, totals, .. } = &e.body {
+            self.ran(agent, tokens.as_ref(), totals.as_ref());
+        }
         if let Body::Commit { branch, sha, touches, .. } = &e.body
             && crate::gitwatch::is_refresh(&e)
         {
@@ -1370,20 +1419,38 @@ impl Room {
     }
 
     /// Wake `t` for `e`. Only a run that started counts as delivered.
+    ///
+    /// A session that resumes holds everything it was sent before: a wake sends only the chat
+    /// that arrived after its last clean run in this process was woken, and the reply contract once
+    /// per session. The full window goes to a first wake, a fresh session, a stateless command,
+    /// and a task handed over from another agent (with its packet).
     fn wake(&mut self, t: &str, e: &Event, recent: &[String], detail: Option<&str>, handoff: &[String]) -> WakeDecision {
         let me = self.me();
         let room = self.root.display().to_string();
         let guard = Guard { paused: self.cfg.paused, hop: self.hop, budget: self.cfg.hop_budget, from_human: e.from == me };
-        let mut since = handoff.to_vec();
-        since.extend(crate::seen::digest(self.activity(), t));
+        let since = crate::seen::digest(self.activity(), t);
         let others: Vec<String> = self.order.iter().filter(|o| *o != t).cloned().collect();
+        let session = self.agents.get(t).map(|a| a.cfg.session.clone()).unwrap_or_default();
+        let resumes = self.resumes(t);
+        let mut packet = handoff.to_vec();
+        if packet.is_empty() && e.from == me {
+            packet = self.moved_packet(t, &session, e);
+        }
+        let last = if resumes && packet.is_empty() { self.last_run(t, &session) } else { None };
+        let (mut lines, unshown) = match last {
+            Some(pos) => self.new_since(pos, t),
+            None => (recent.to_vec(), 0),
+        };
         // A wake held while more than eight lines followed would lose the message it is for.
         let line = format!("{}: {}", e.from, e.summary());
-        let mut recent = recent.to_vec();
-        if !recent.contains(&line) {
-            recent.insert(0, line);
+        if !lines.contains(&line) {
+            lines.insert(0, line);
         }
-        let mut prompt = wake_prompt(t, &me, &room, &others, &recent, &since, detail);
+        let compact = self.compact_for(t, resumes);
+        let signature = format!("{me}|{}", others.join(","));
+        let contract = last.is_none() || compact.is_some() || self.compacted.contains(t) || self.contract_sent.get(t) != Some(&(session.clone(), signature.clone()));
+        let parts = crate::agent::WakeParts { recent: &lines, unshown, delta: last.is_some(), since: &since, packet: &packet, detail, contract };
+        let mut prompt = wake_prompt(t, &me, &room, &others, &parts);
         let notes = self.constraint_lines(e);
         if !notes.is_empty() {
             prompt = format!("[{me}'s constraints on this work. They hold until {me} clears them:\n{}]\n\n{prompt}", notes.join("\n"));
@@ -1403,11 +1470,15 @@ impl Room {
             Ok(None) => {}
             Err(why) => self.record("trio", Body::Status { text: clip(&format!("{} reads only this run: {why}", cap(t)), 160) }),
         }
+        #[cfg(test)]
+        self.prompts.push((t.to_string(), prompt.clone()));
         let decision = match self.agents.get_mut(t) {
             Some(a) => {
+                a.compact_next = compact;
                 let d = a.wake_if_allowed(&prompt, &guard);
                 a.once = None; // used by this run, or dropped with the attempt
                 a.write_next = None;
+                a.compact_next = None;
                 d
             }
             None => WakeDecision::Disabled,
@@ -1417,7 +1488,23 @@ impl Room {
                 self.started.insert(t.to_string(), Instant::now());
                 self.triggers.insert(t.to_string(), e.clone());
                 self.deliver(&e.id, t);
-                self.record(&e.from, Body::RunStarted { agent: t.to_string(), hop: self.hop, trigger: e.id.clone() });
+                if let Some(c) = compact {
+                    let fill = self.context_of(t).and_then(crate::usage::Tokens::fill).unwrap_or(0.0);
+                    self.record("trio", Body::Status { text: clip(&format!("{}'s context is {fill:.0}% full: it compacts before this task (at {}%)", cap(t), c.pct), 120) });
+                }
+                self.compacted.remove(t);
+                self.upto_pending.insert(t.to_string(), (session.clone(), self.arrival));
+                self.contract_sent.insert(t.to_string(), (session.clone(), signature));
+                if let Body::Message { items, .. } = &e.body
+                    && !packet.is_empty()
+                {
+                    // The packet covers the first PACKET_ITEMS items only.
+                    for i in items.iter().take(PACKET_ITEMS) {
+                        self.packets.insert((t.to_string(), session.clone(), i.to_lowercase()));
+                    }
+                }
+                let session = Some(session).filter(|s| !s.is_empty() && resumes);
+                self.record(&e.from, Body::RunStarted { agent: t.to_string(), hop: self.hop, trigger: e.id.clone(), session });
             }
             other => {
                 self.record("trio", Body::Status { text: clip(&format!("{t} not woken: {other:?}"), 120) });
@@ -1586,7 +1673,13 @@ impl Room {
         let p = crate::switch::pick_override(preset, cat.as_ref(), current.as_deref(), o.model.as_deref(), o.effort.as_deref()).map_err(|err| format!("{asked}: {err}"))?;
         let wake = crate::switch::with_model(preset, &a.cfg.wake, &p).map_err(|err| format!("{asked}: {err}"))?;
         let effort = p.effort.as_deref().map(|x| format!(" ({x})")).unwrap_or_default();
-        self.record("trio", Body::Status { text: clip(&format!("{} takes this one on {}{effort}", cap(t), p.model), 120) });
+        // Each model has its own prompt cache: the session's context is read uncached on the
+        // other model (measured 2026-12-17; the way back stays cached within its lifetime).
+        let cold = match self.context_of(t).and_then(|c| c.context) {
+            Some(n) if n >= 20_000 && current.as_deref() != Some(p.model.as_str()) => format!("; its {}k-token context is read uncached on it", n / 1000),
+            _ => String::new(),
+        };
+        self.record("trio", Body::Status { text: clip(&format!("{} takes this one on {}{effort}{cold}", cap(t), p.model), 160) });
         if let Some(a) = self.agents.get_mut(t) {
             a.once = Some(wake);
         }
@@ -1743,6 +1836,69 @@ impl Room {
         changed
     }
 
+    /// True when `t`'s wake resumes a session of its own (`{session}` in its wake, a session
+    /// bound): that session holds what earlier wakes sent it.
+    /// A wake that forks (`--fork-session`) leaves the session it resumes unchanged, so it never
+    /// counts as resuming.
+    fn resumes(&self, t: &str) -> bool {
+        self.agents.get(t).is_some_and(|a| !a.cfg.session.is_empty() && a.cfg.wake.iter().any(|w| w.contains("{session}")) && !a.cfg.wake.iter().any(|w| w == "--fork-session"))
+    }
+
+    /// Where `t`'s session stopped reading: the arrival number the room was at when its latest
+    /// clean run in `session` was woken (its prompt held the newest lines up to then). None
+    /// when this process has not seen such a run: send the full window.
+    fn last_run(&self, t: &str, session: &str) -> Option<u64> {
+        self.upto.get(t).filter(|(s, _)| s == session).map(|(_, a)| *a)
+    }
+
+    /// Chat messages after `pos` that `t` did not write, oldest first: the newest eight, and how
+    /// many newer than `pos` did not fit.
+    fn new_since(&self, pos: u64, t: &str) -> (Vec<String>, usize) {
+        let mut rows: Vec<&(u64, Event)> = self.chat.rows.iter().filter(|(p, x)| *p > pos && x.from != t && matches!(x.body, Body::Message { .. })).collect();
+        rows.sort_by_key(|(p, _)| *p);
+        let skip = rows.len().saturating_sub(8);
+        (rows[skip..].iter().map(|(_, x)| format!("{}: {}", x.from, x.summary())).collect(), skip)
+    }
+
+    /// Compact `t`'s session at the start of this wake when its context is past the room's
+    /// `compact_at`. Only Claude and Codex can be asked to; their own compaction runs, between
+    /// tasks, instead of mid-task at the CLI's own threshold.
+    fn compact_for(&self, t: &str, resumes: bool) -> Option<crate::agent::Compact> {
+        let at = self.cfg.compact_at()?;
+        let a = self.agents.get(t)?;
+        let tokens = self.context_of(t)?;
+        let fill = tokens.fill()?;
+        (resumes && fill >= at && matches!(a.cfg.harness(t).name, "claude" | "codex")).then_some(crate::agent::Compact { pct: at as u8, window: tokens.window })
+    }
+
+    /// `t`'s tokens and context fill after its latest run, when that run used the session `t`
+    /// has now (an unresumable agent's runs all count).
+    pub fn context_of(&self, t: &str) -> Option<&crate::usage::Tokens> {
+        let (s, tokens) = self.context.get(t)?;
+        let now = self.agents.get(t).map(|a| if self.resumes(t) { a.cfg.session.as_str() } else { "" }).unwrap_or("");
+        (s == now).then_some(tokens)
+    }
+
+    /// A finished run's tokens and session totals: the context meter, a compaction seen as a
+    /// sharp drop in context, and the totals the next run's share is taken from.
+    fn ran(&mut self, agent: &str, tokens: Option<&crate::usage::Tokens>, totals: Option<&crate::usage::Totals>) {
+        if let Some(tk) = tokens {
+            let session = self.run_session.get(agent).cloned().unwrap_or_default();
+            let before = self.context.get(agent).filter(|(s, _)| *s == session).and_then(|(_, o)| o.context);
+            if let (Some(now), Some(before)) = (tk.context, before)
+                && now * 2 < before
+            {
+                self.compacted.insert(agent.to_string());
+            }
+            self.context.insert(agent.to_string(), (session, tk.clone()));
+        }
+        if let (Some(tot), Some(a)) = (totals, self.agents.get_mut(agent))
+            && tot.session == a.cfg.session
+        {
+            a.totals = Some(tot.clone());
+        }
+    }
+
     /// The newest eight chat lines, oldest first, for a wake prompt.
     fn recent(&self) -> Vec<String> {
         let mut v: Vec<String> = self.chat.events().rev().filter(|x| matches!(x.body, Body::Message { .. })).take(8).map(|x| format!("{}: {}", x.from, x.summary())).collect();
@@ -1759,18 +1915,105 @@ impl Room {
         })
     }
 
-    /// For a rerouted wake: who it was for, why they are out, and each item's story so far.
+    /// For a rerouted wake: who it was for, why they are out, then the task's packet.
     fn handoff(&self, t: &str, u: &crate::usage::Usage, e: &Event) -> Vec<String> {
-        let mut out = vec![format!("This message was for {}, who is {}. You are taking it instead.", cap(t), u.why())];
-        if let Body::Message { items, .. } = &e.body {
-            let work = crate::work::all(&self.graph, &self.me());
-            for id in items.iter().take(3) {
-                if let (Some(it), Some(w)) = (self.graph.items.get(id), work.get(id)) {
-                    out.push(clip(&format!("{id} ({}): {}", it.title, w.story), 400));
+        let head = format!("This message was for {}, who is {}. You are taking it instead.", cap(t), u.why());
+        self.packet(head, t, e)
+    }
+
+    /// The packet for a task the human moves to `t` from the agent that has worked it so far:
+    /// a message from the human naming an item another agent wrote or claimed, given once per
+    /// item to each session. Empty otherwise.
+    fn moved_packet(&self, t: &str, session: &str, e: &Event) -> Vec<String> {
+        let Body::Message { items, .. } = &e.body else { return Vec::new() };
+        let from = items.iter().take(PACKET_ITEMS).filter(|i| !self.packets.contains(&(t.to_string(), session.to_string(), i.to_lowercase()))).find_map(|i| {
+            crate::work::author_of(&self.graph, i).or_else(|| self.graph.items.get(i).and_then(|it| it.claimed_by.clone())).filter(|a| a != t && self.agents.contains_key(a))
+        });
+        match from {
+            Some(a) => self.packet(format!("{} has worked on this so far; it is yours now. What it left:", cap(&a)), &a, e),
+            None => Vec::new(),
+        }
+    }
+
+    /// A bounded handoff packet (at most PACKET_MAX characters, about 1.5k tokens) for the items
+    /// `e` names, from what the room recorded: each item's goal and state, the decisions on it
+    /// (the human's constraints and recent steps), what is done (branches), the files its
+    /// branches touch, how it was verified (verdicts), what is open, and the last reply of
+    /// `prev`, the agent it comes from. Ids and paths point at the rest.
+    fn packet(&self, head: String, prev: &str, e: &Event) -> Vec<String> {
+        const PACKET_MAX: usize = 6000;
+        let mut out = vec![head];
+        let items: Vec<String> = match &e.body {
+            Body::Message { items, .. } => items.iter().take(PACKET_ITEMS).cloned().collect(),
+            _ => Vec::new(),
+        };
+        let work = crate::work::all(&self.graph, &self.me());
+        let branches = crate::work::implementers(&self.graph);
+        let mut open: Vec<String> = Vec::new();
+        for id in &items {
+            let Some(it) = self.graph.items.get(id) else { continue };
+            let w = work.get(id);
+            let lane = w.map_or("asked", |w| w.lane);
+            let waiting = w.and_then(|w| w.waiting_on.clone()).map(|n| format!(", waiting on {}", cap(&n))).unwrap_or_default();
+            out.push(format!("- {id}: {} [{lane}{waiting}]", clip(&it.title, 160)));
+            if let Some(w) = w {
+                out.push(format!("  State: {}", clip(&w.story, 400)));
+            }
+            let mut decisions: Vec<String> = self.constraints.get(&id.to_lowercase()).map(|c| c.notes.iter().map(|n| format!("{}: {}", self.me(), clip(n, 200))).collect()).unwrap_or_default();
+            let skip = it.steps.len().saturating_sub(4);
+            decisions.extend(it.steps[skip..].iter().map(|s| format!("{}: {}", s.who, clip(&s.what, 160))));
+            if !decisions.is_empty() {
+                out.push(format!("  Decisions and steps: {}", decisions.join("; ")));
+            }
+            let bs: Vec<&str> = branches.get(id.as_str()).map(|b| b.iter().take(3).copied().collect()).unwrap_or_default();
+            if !bs.is_empty() {
+                let done: Vec<String> = bs.iter().map(|b| format!("{b}{}", if self.graph.merged.contains(*b) { " (merged)" } else { "" })).collect();
+                out.push(format!("  Done: on {}", done.join(", ")));
+                let files: Vec<String> = bs.iter().flat_map(|b| self.graph.touches.get(*b).into_iter().flatten()).take(8).map(|x| format!("{} ({} files, {} lines)", x.part, x.files, x.lines)).collect();
+                if !files.is_empty() {
+                    out.push(format!("  Files touched: {}", files.join(", ")));
                 }
             }
+            match crate::work::latest_verdict(it) {
+                Some(v) => out.push(format!("  Verified: {} gave {}: {}", v.by, v.outcome, clip(&v.line, 200))),
+                None => out.push("  Verified: no verdict yet".into()),
+            }
+            if lane != "done" {
+                open.push(id.clone());
+            }
         }
-        out
+        if !open.is_empty() {
+            out.push(format!("Open: {}", open.join(", ")));
+        }
+        // The human's latest words on these items, then the last reply of the agent it comes from.
+        let me = self.me();
+        let said: Vec<String> = self
+            .chat
+            .events()
+            .rev()
+            .filter(|x| x.from == me && x.id != e.id && matches!(&x.body, Body::Message { items: its, .. } if its.iter().any(|i| items.contains(i))))
+            .take(3)
+            .map(|x| clip(&x.summary(), 200))
+            .collect();
+        if !said.is_empty() {
+            out.push(format!("{me} said earlier: {}", said.into_iter().rev().collect::<Vec<_>>().join(" / ")));
+        }
+        if let Some(last) = self.chat.events().rev().find(|x| x.from == prev && matches!(x.body, Body::Message { .. })) {
+            let detail = last.detail().map(|d| format!("\n{}", d.chars().take(1500).collect::<String>())).unwrap_or_default();
+            out.push(format!("{}'s last reply: {}{detail}", cap(prev), last.summary()));
+        }
+        const CUT: &str = "(packet cut at its size limit; ask in the chat for more)";
+        let mut used = 0;
+        let mut kept = Vec::new();
+        for l in out {
+            if used + l.len() + 1 + CUT.len() > PACKET_MAX {
+                kept.push(CUT.to_string());
+                break;
+            }
+            used += l.len() + 1;
+            kept.push(l);
+        }
+        kept
     }
 
     /// Re-read usage sources at most every READ_EVERY (two small reads, off the hot path).
@@ -1830,12 +2073,18 @@ impl Room {
             }
             if let Some(r) = a.reap() {
                 self.started.remove(&n);
+                // Only a run that answered took its prompt into the session (a hook can block a
+                // prompt and still exit 0).
+                if let Some(u) = self.upto_pending.remove(&n).filter(|_| r.exit == 0 && r.reply.is_some()) {
+                    self.upto.insert(n.clone(), u);
+                }
                 let trigger = self.triggers.remove(&n);
                 let stopped = r.stop.is_some();
                 if let (true, Some(e)) = (stopped, &trigger) {
                     self.undeliver(&e.id, &n); // it never answered: the message is not delivered
                 }
-                self.record(&n, Body::RunFinished { agent: n.clone(), exit: r.exit, secs, cost: r.cost });
+                self.ran(&n, r.tokens.as_ref(), r.totals.as_ref());
+                self.record(&n, Body::RunFinished { agent: n.clone(), exit: r.exit, secs, cost: r.cost, tokens: r.tokens.clone(), totals: r.totals.clone() });
                 if let Some(s) = r.live.summary() {
                     self.record("trio", Body::Status { text: clip(&format!("{}: {s}", cap(&n)), 160) });
                 }
@@ -1923,7 +2172,7 @@ impl Room {
                 kind: crate::model::Entity::kind(*e),
                 summary: match &e.body {
                     Body::RunStarted { agent, hop, .. } => format!("woke {agent} (hop {hop})"),
-                    Body::RunFinished { agent, exit, secs, cost } => match cost {
+                    Body::RunFinished { agent, exit, secs, cost, .. } => match cost {
                         Some(c) => format!("{agent} finished in {secs}s (exit {exit}, ${c:.2})"),
                         None => format!("{agent} finished in {secs}s (exit {exit})"),
                     },
@@ -2126,7 +2375,7 @@ mod tests {
         let at = "2026-11-23T09:00";
         room.apply(message("chat", at, "claude", "still here"), 1);
         room.apply(Event { id: "run".into(), at: at.into(), from: "claude".into(),
-            body: Body::RunStarted { agent: "codex".into(), hop: 1, trigger: "chat".into() },
+            body: Body::RunStarted { agent: "codex".into(), hop: 1, trigger: "chat".into(), session: None },
         }, 2);
         room.mark_seen().unwrap();
         for i in 1..=WINDOW + WINDOW / 4 + 1 {
@@ -3173,6 +3422,114 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// The last prompt a wake built for `agent`.
+    fn prompt_for(room: &Room, agent: &str) -> String {
+        room.prompts.iter().rev().find(|(a, _)| a == agent).map(|(_, p)| p.clone()).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_resumed_session_gets_only_what_is_new_and_the_contract_once() {
+        // `{session}` in the wake: the agent resumes a session of its own.
+        let (root, mut room) = room_with("delta", &[("claude", "ok {session}", 0), ("codex", "fine {session}", 0)]);
+        room.tick();
+        let me = room.me();
+        say_and_settle(&root, &mut room, &me, "@claude first look at the parser").await;
+        let first = prompt_for(&room, "claude");
+        assert!(first.contains("Recent messages for you") && first.contains("first look at the parser"), "{first}");
+        assert!(first.contains("Your final answer is posted"), "a first wake carries the contract: {first}");
+        say_and_settle(&root, &mut room, &me, "unrelated note for later").await;
+        say_and_settle(&root, &mut room, &me, "@claude now the lexer").await;
+        let second = prompt_for(&room, "claude");
+        assert!(second.contains("New since your last run"), "{second}");
+        assert!(second.contains("unrelated note for later") && second.contains("now the lexer"), "{second}");
+        assert!(!second.contains("first look at the parser"), "already in its session: {second}");
+        assert!(!second.contains("claude: ok"), "its own reply is in its session: {second}");
+        assert!(!second.contains("Your final answer is posted") && second.contains("Reply as before"), "{second}");
+        // A wake whose session is not the one its last run used gets the full window again.
+        room.agents.get_mut("claude").unwrap().cfg.session = "fresh".into();
+        say_and_settle(&root, &mut room, &me, "@claude and the printer").await;
+        let third = prompt_for(&room, "claude");
+        assert!(third.contains("Recent messages for you") && third.contains("first look at the parser") && third.contains("Your final answer is posted"), "{third}");
+        drop(room);
+        // A reopened room cannot place what the session read (arrival numbers are per process,
+        // and replay can order a backdated post before the last trigger): the full window again.
+        let mut reopened = Room::open(&root).unwrap();
+        reopened.tick();
+        say_and_settle(&root, &mut reopened, &me, "@claude after a restart").await;
+        let after = prompt_for(&reopened, "claude");
+        assert!(after.contains("Recent messages for you") && after.contains("first look at the parser"), "{after}");
+        // A stateless command (no `{session}`) always gets the window and the contract.
+        let (root2, mut plain) = room_with("delta-plain", &[("claude", "ok", 0), ("codex", "fine", 0)]);
+        plain.tick();
+        say_and_settle(&root2, &mut plain, &me, "@claude one").await;
+        say_and_settle(&root2, &mut plain, &me, "@claude two").await;
+        let p = prompt_for(&plain, "claude");
+        assert!(p.contains("one") && p.contains("Your final answer is posted"), "{p}");
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(root2);
+    }
+
+    #[tokio::test]
+    async fn a_task_moved_to_another_agent_carries_a_packet_once() {
+        let (root, mut room) = room_with("packet", &[("claude", "ok {session}", 0), ("codex", "fine {session}", 0)]);
+        room.tick();
+        let me = room.me();
+        room.say("claude", "claim XF1: parser rewrite", Some("Split the tokenizer out; tests in parser_test.rs still fail on unicode.".into())).unwrap();
+        room.tick();
+        room.control("constrain", "XF1", Some("keep the public API")).unwrap();
+        room.tick();
+        say_and_settle(&root, &mut room, &me, "@codex take over XF1 please").await;
+        let p = prompt_for(&room, "codex");
+        assert!(p.contains("Handoff:") && p.contains("Claude has worked on this so far"), "{p}");
+        assert!(p.contains("XF1") && p.contains("keep the public API"), "decisions ride along: {p}");
+        assert!(p.contains("Claude's last reply") && p.contains("still fail on unicode"), "the last reply's detail: {p}");
+        assert!(p.contains("Recent messages for you"), "a handed-over task gets the full window: {p}");
+        assert!(p.len() < 12_000, "bounded: {} chars", p.len());
+        say_and_settle(&root, &mut room, &me, "@codex any progress on XF1?").await;
+        let again = prompt_for(&room, "codex");
+        assert!(!again.contains("Handoff:"), "once per session: {again}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_reroute_carries_the_packet_and_the_full_window() {
+        let (root, mut room) = room_with("reroute-packet", &[("claude", "You've hit your session limit - resets 3:45pm", 1), ("codex", "Taking it. {session}", 0)]);
+        room.tick();
+        room.say(&room.me(), "@claude look at XF1", None).unwrap();
+        room.tick();
+        settle(&mut room).await;
+        let p = prompt_for(&room, "codex");
+        assert!(p.contains("Handoff:") && p.contains("This message was for Claude"), "{p}");
+        assert!(p.contains("Recent messages for you") && p.contains("Your final answer is posted"), "{p}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_full_context_compacts_at_the_start_of_the_next_wake() {
+        // The Windows fixture's `echo` expands the variable the run got; the Unix one quotes it.
+        #[cfg(windows)]
+        let reply = "ok %CLAUDE_AUTOCOMPACT_PCT_OVERRIDE% {session}";
+        #[cfg(unix)]
+        let reply = "ok {session}";
+        let (root, mut room) = room_with("compact", &[("claude", reply, 0), ("codex", "fine", 0)]);
+        room.tick();
+        let me = room.me();
+        say_and_settle(&root, &mut room, &me, "@claude one").await;
+        assert!(!room.messages(50).iter().any(|m| m.summary.contains("ok 75")) && room.messages(50).iter().any(|m| m.summary.starts_with("ok")), "no compaction below the threshold");
+        let session = room.agents["claude"].cfg.session.clone();
+        room.context.insert("claude".into(), (session, crate::usage::Tokens { context: Some(160_000), window: Some(200_000), ..Default::default() }));
+        let ledger = say_and_settle(&root, &mut room, &me, "@claude two").await;
+        assert!(ledger.contains("context is 80% full: it compacts before this task"), "{ledger}");
+        #[cfg(windows)]
+        assert!(room.messages(50).iter().any(|m| m.summary.contains("ok 75")), "the CLI was asked to compact at 75%");
+        assert!(prompt_for(&room, "claude").contains("Your final answer is posted"), "the contract goes with a compaction");
+        // Turned off in room.toml: never.
+        room.cfg.compact_at = Some(0.0);
+        let ledger = say_and_settle(&root, &mut room, &me, "@claude three").await;
+        assert_eq!(ledger.matches("it compacts before this task").count(), 1, "{ledger}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[tokio::test]
     async fn a_review_of_the_other_agents_work_waits_for_the_reviewer() {
         let (root, mut room) = room_with("hold", &[("claude", "Reviewed.", 0), ("codex", "Not me.", 0)]);
@@ -3480,7 +3837,7 @@ mod tests {
         let (root, mut room) = room_with("budget", &[("claude", "x", 0)]);
         room.cfg.budget.claude_usd_day = Some(1.0);
         room.tick();
-        append(&room.ledger, &Event { id: String::new(), at: now(), from: "claude".into(), body: Body::RunFinished { agent: "claude".into(), exit: 0, secs: 9, cost: Some(1.25) } }).unwrap();
+        append(&room.ledger, &Event { id: String::new(), at: now(), from: "claude".into(), body: Body::RunFinished { agent: "claude".into(), exit: 0, secs: 9, cost: Some(1.25), tokens: None, totals: None } }).unwrap();
         room.tick();
         let u = room.usage("claude");
         assert_eq!((u.state, u.spent_today), ("out", 1.25));

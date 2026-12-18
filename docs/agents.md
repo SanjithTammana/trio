@@ -203,6 +203,20 @@ usd_day = 4.0             # this agent's daily spend cap, where its runs report 
 
 When an agent's run reports a usage-limit error, every agent on that account is out until the reset time. `[budget] claude_usd_day` and `codex_usd_day` still apply to agents on those harnesses that set no `usd_day`.
 
+A resumed Claude Code session reports its cost so far (`total_cost_usd`), and `codex exec resume` reports the thread's token totals: each run counts the growth since the agent's previous run in that session, kept in the ledger so it holds across a restart.
+
+## Tokens and context
+
+Each finished run records its input, output, cache-read and cache-write tokens and how full the session's context is after it, where the harness reports them: Claude Code's result (`usage` and `modelUsage`), Codex's session log (`last_token_usage` of `model_context_window`), and an ACP agent's `usage_update` (`used` of `size`). The status island shows context fill under each agent's usage bar and in its row ("context unknown" when the harness reports none, as Antigravity does).
+
+A woken agent that resumes its own session gets only the chat that arrived after its last clean run was woken (in this room process; after a restart its first wake gets the full window), and the reply contract once per session (a one-line reminder after that). The full recent window and the contract go to a first wake, a fresh session, a `command` agent with no `{session}`, and a task handed over from another agent, which also carries a handoff packet of at most about 1.5k tokens: each item's state, the decisions and constraints on it, its branches and the files they touch, its verdicts, what is open, and the previous agent's last reply.
+
+```toml
+compact_at = 75   # context fill (percent) past which a session compacts at the start of its next wake; 0 turns it off
+```
+
+Claude Code (through `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`) and Codex (through `model_auto_compact_token_limit`) run their own compaction then, between tasks rather than mid-task. Other harnesses are not asked.
+
 ## Adding a harness preset
 
 A preset is one entry in `PRESETS` in `src/harness.rs`:

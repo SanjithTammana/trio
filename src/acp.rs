@@ -88,14 +88,14 @@ pub fn cmd_run(args: &[String]) -> Result<(), String> {
     let mut prompt = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut prompt).map_err(|e| e.to_string())?;
     let mut session = opts.session.clone().unwrap_or_default();
-    let (out, cost, guarded) = match Conn::start(&opts.argv, &opts.env) {
+    let (out, cost, guarded, context) = match Conn::start(&opts.argv, &opts.env) {
         Ok(mut c) => {
             let out = c.turn(&opts, prompt.trim_end(), &mut session);
-            let (cost, guarded) = (c.cost, c.guarded);
+            let (cost, guarded, context) = (c.cost, c.guarded, c.context);
             c.stop();
-            (out, cost, guarded)
+            (out, cost, guarded, context)
         }
-        Err(e) => (Err(e), None, false),
+        Err(e) => (Err(e), None, false, None),
     };
     // Spend counts even when the turn failed after it.
     // Keyed by the agent's command too: two agents may hand out the same session id.
@@ -108,6 +108,11 @@ pub fn cmd_run(args: &[String]) -> Result<(), String> {
     let mut v = json!({ "type": "result", "result": reply, "is_error": is_error, "session_id": session, "read_only_mode": guarded });
     if let Some(c) = cost {
         v["total_cost_usd"] = json!(c);
+    }
+    // The context fill the agent last reported (`usage_update` `used` of `size` tokens).
+    if let Some((used, size)) = context {
+        v["context_used"] = json!(used);
+        v["context_window"] = json!(size);
     }
     println!("{v}");
     Ok(())
@@ -128,6 +133,8 @@ struct Conn {
     reply: String,
     /// Cumulative session cost the agent reported, in USD.
     cost: Option<f64>,
+    /// Tokens in the session's context and its window size, as the agent last reported them.
+    context: Option<(u64, u64)>,
     /// The mode Trio picked; `guarded` stays true only while the agent remains in it.
     picked_mode: Option<String>,
     guarded: bool,
@@ -173,7 +180,7 @@ impl Conn {
                 }
             }
         });
-        Ok(Conn { child, tx: Some(wtx), rx, end: Instant::now() + RUN_WAIT, next: 0, session: String::new(), collect: false, reply: String::new(), cost: None, picked_mode: None, guarded: false })
+        Ok(Conn { child, tx: Some(wtx), rx, end: Instant::now() + RUN_WAIT, next: 0, session: String::new(), collect: false, reply: String::new(), cost: None, context: None, picked_mode: None, guarded: false })
     }
 
     fn stop(mut self) {
@@ -262,8 +269,13 @@ impl Conn {
                         self.reply.push_str(t);
                     }
                 }
-                Some("usage_update") if u.pointer("/cost/currency").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("USD")) => {
-                    self.cost = u.pointer("/cost/amount").and_then(Value::as_f64).filter(|c| c.is_finite() && *c >= 0.0).or(self.cost);
+                Some("usage_update") => {
+                    if let (Some(used), Some(size)) = (u.get("used").and_then(Value::as_u64), u.get("size").and_then(Value::as_u64)) {
+                        self.context = Some((used, size));
+                    }
+                    if u.pointer("/cost/currency").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("USD")) {
+                        self.cost = u.pointer("/cost/amount").and_then(Value::as_f64).filter(|c| c.is_finite() && *c >= 0.0).or(self.cost);
+                    }
                 }
                 // The agent left the mode Trio picked (or changed it itself): no longer guarded.
                 Some("current_mode_update") => {
@@ -1033,17 +1045,22 @@ mod tests {
     type Ran = (String, Result<(String, bool), String>, Option<f64>, bool);
 
     fn run(o: &Opts, prompt: &str, env: &[(String, String)]) -> Ran {
+        run_with_context(o, prompt, env).0
+    }
+
+    fn run_with_context(o: &Opts, prompt: &str, env: &[(String, String)]) -> (Ran, Option<(u64, u64)>) {
         let mut c = Conn::start(&o.argv, env).unwrap();
         let mut session = o.session.clone().unwrap_or_default();
         let r = c.turn(o, prompt, &mut session);
-        let (cost, guarded) = (c.cost, c.guarded);
+        let (cost, guarded, context) = (c.cost, c.guarded, c.context);
         c.stop();
-        (session, r, cost, guarded)
+        ((session, r, cost, guarded), context)
     }
 
     #[test]
     fn a_turn_is_read_only_on_the_asked_model_and_resumes_without_history() {
-        let (session, r, cost, guarded) = run(&opts(None, Some("Two")), "hello", &[]);
+        let ((session, r, cost, guarded), context) = run_with_context(&opts(None, Some("Two")), "hello", &[]);
+        assert_eq!(context, Some((10, 100)), "usage_update used/size is the context fill");
         assert_eq!(session, "s1");
         assert_eq!(r.unwrap(), ("s1 mode=plan model=m2 perm=no prompt=hello".to_string(), false));
         assert!(guarded);
@@ -1066,8 +1083,9 @@ mod tests {
 
     #[test]
     fn the_room_reads_acp_run_output_like_any_harness() {
-        let ok = crate::usage::parse_output(r#"{"type":"result","result":"done","is_error":false,"session_id":"s1","total_cost_usd":0.25}"#, None);
+        let ok = crate::usage::parse_output(r#"{"type":"result","result":"done","is_error":false,"session_id":"s1","total_cost_usd":0.25,"context_used":10,"context_window":100}"#, None);
         assert_eq!((ok.reply.as_deref(), ok.error, ok.cost), (Some("done"), false, Some(0.25)));
+        assert_eq!(ok.tokens.as_ref().and_then(crate::usage::Tokens::fill), Some(10.0), "acp-run's context fill reaches the room");
         let bad = crate::usage::parse_output(r#"{"type":"result","result":"session/prompt: rate limit reached, resets at 5pm","is_error":true,"session_id":"s1"}"#, None);
         assert!(bad.error && bad.reply.is_none() && bad.error_text.contains("rate limit"));
     }

@@ -118,10 +118,12 @@ fn every_workflow_job_has_a_time_limit() {
                     missing.push(format!("{}: job {name}", p.file_name().unwrap().to_string_lossy()));
                 }
                 current = Some((line.trim().trim_end_matches(':').to_string(), false));
-            } else if line.trim_start().starts_with("timeout-minutes:") && line.starts_with("    ") && !line.starts_with("     ") {
-                if let Some((_, has)) = current.as_mut() {
-                    *has = true;
-                }
+            } else if line.trim_start().starts_with("timeout-minutes:")
+                && line.starts_with("    ")
+                && !line.starts_with("     ")
+                && let Some((_, has)) = current.as_mut()
+            {
+                *has = true;
             }
         }
     }

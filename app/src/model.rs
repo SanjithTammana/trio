@@ -198,6 +198,32 @@ pub struct Usage {
     pub budget: Option<f64>,
     #[serde(default)]
     pub held: usize,
+    /// Context fill after the agent's latest run; absent when its harness never reported one.
+    #[serde(default)]
+    pub context: Option<ContextFill>,
+}
+
+/// Tokens in an agent's context and its window (server `usage::Tokens`); either may be unknown.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ContextFill {
+    #[serde(default)]
+    pub used: Option<u64>,
+    #[serde(default)]
+    pub window: Option<u64>,
+    #[serde(default)]
+    pub cache_read: Option<u64>,
+    #[serde(default)]
+    pub cache_write: Option<u64>,
+}
+
+/// 1234 -> "1.2k", 200000 -> "200k".
+fn kilo(n: u64) -> String {
+    match n {
+        n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1e6).replace(".0M", "M"),
+        n if n >= 10_000 => format!("{}k", n / 1000),
+        n if n >= 1000 => format!("{:.1}k", n as f64 / 1e3),
+        n => n.to_string(),
+    }
 }
 
 /// `2026-11-24T15:00` -> `15:00`.
@@ -222,7 +248,25 @@ impl Usage {
         }
         self.windows.iter().map(|w| w.used as f32).fold(0.0, f32::max)
     }
-    /// One line for the open island: state, windows with resets, spend, held wakes.
+    /// Context used, percent of the window, when both are known.
+    pub fn context_pct(&self) -> Option<f64> {
+        let c = self.context.as_ref()?;
+        Some(c.used? as f64 * 100.0 / c.window.filter(|w| *w > 0)? as f64)
+    }
+    /// "context 42% (84k of 200k)", or unknown when the harness does not report it.
+    pub fn context_line(&self) -> String {
+        let Some(c) = &self.context else { return "context unknown".into() };
+        let cache = match (c.cache_read, c.cache_write) {
+            (Some(r), Some(w)) if r + w > 0 => format!(", last run {:.0}% cached", r as f64 * 100.0 / (r + w) as f64),
+            _ => String::new(),
+        };
+        match (c.used, c.window, self.context_pct()) {
+            (Some(u), Some(w), Some(p)) => format!("context {p:.0}% ({} of {}){cache}", kilo(u), kilo(w)),
+            (Some(u), _, _) => format!("context {} (window unknown){cache}", kilo(u)),
+            _ => format!("context unknown{cache}"),
+        }
+    }
+    /// One line for the open island: state, windows with resets, spend, held wakes, context.
     pub fn line(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if self.state != "ok" {
@@ -240,6 +284,7 @@ impl Usage {
         if self.held > 0 {
             parts.push(format!("{} wake{} held", self.held, if self.held == 1 { "" } else { "s" }));
         }
+        parts.push(self.context_line());
         parts.join(" \u{b7} ")
     }
     /// Where the reading came from and how old it is, for hover text.
