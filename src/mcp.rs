@@ -185,6 +185,8 @@ fn dispatch_tool(room_root: &Path, name: &str, args: &Value) -> Result<Value, To
         "spend_summary" => tool_spend_summary(room_root),
         "list_skills" => tool_list_skills(room_root),
         "verify_room" => tool_verify_room(room_root, args),
+        "list_tools" => tool_list_tools(room_root),
+        "suggest_automations" => tool_suggest_automations(room_root, args),
         "say" => tool_say(room_root, args),
         "hold" => tool_control(room_root, "hold", args, false),
         "resume" => tool_control(room_root, "resume", args, false),
@@ -292,6 +294,21 @@ fn tool_verify_room(room_root: &Path, args: &Value) -> Result<Value, ToolError> 
     }
     let report = crate::verify::run_stages(room_root, Some("complexity"))
         .map_err(ToolError::Execution)?;
+    serde_json::to_value(report).map_err(|e| ToolError::Execution(e.to_string()))
+}
+
+fn tool_list_tools(room_root: &Path) -> Result<Value, ToolError> {
+    let inv = crate::tools::inventory(room_root).map_err(ToolError::Execution)?;
+    serde_json::to_value(inv).map_err(|e| ToolError::Execution(e.to_string()))
+}
+
+fn tool_suggest_automations(room_root: &Path, args: &Value) -> Result<Value, ToolError> {
+    let min_count = args
+        .get("min_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(2)
+        .clamp(2, 50) as usize;
+    let report = crate::automate::analyze(room_root, min_count).map_err(ToolError::Execution)?;
     serde_json::to_value(report).map_err(|e| ToolError::Execution(e.to_string()))
 }
 
@@ -501,6 +518,21 @@ fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "list_tools",
+            "description": "List developer tools available for this room, honoring disabled_tools in .trio/room.toml.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "suggest_automations",
+            "description": "Identify repeated prompts/controls in .trio/room.jsonl and suggest deterministic scripts, check_cmd, or skills.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "min_count": { "type": "integer", "minimum": 2, "maximum": 50 }
+                }
+            }
+        }),
+        json!({
             "name": "say",
             "description": "Post a message to the Trio room ledger as the room's configured operator identity.",
             "inputSchema": {
@@ -630,7 +662,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 12);
         for forbidden in ["merge", "push", "rewind", "approve_gate"] {
             assert!(!names.contains(&forbidden), "unexpected tool {forbidden}");
             let req = json!({
@@ -780,6 +812,26 @@ mod tests {
         .to_string();
         let exec_resp = handle_request(dir.path(), &exec_req).expect("exec blocked resp");
         assert_eq!(exec_resp["result"]["isError"], true);
+
+        let tools_req = json!({
+            "jsonrpc": "2.0",
+            "id": 17,
+            "method": "tools/call",
+            "params": { "name": "list_tools", "arguments": {} }
+        })
+        .to_string();
+        let tools_resp = handle_request(dir.path(), &tools_req).expect("list_tools resp");
+        assert_eq!(tools_resp["result"]["isError"], false);
+
+        let auto_req = json!({
+            "jsonrpc": "2.0",
+            "id": 18,
+            "method": "tools/call",
+            "params": { "name": "suggest_automations", "arguments": { "min_count": 2 } }
+        })
+        .to_string();
+        let auto_resp = handle_request(dir.path(), &auto_req).expect("suggest_automations resp");
+        assert_eq!(auto_resp["result"]["isError"], false);
     }
 
     #[test]

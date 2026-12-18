@@ -94,6 +94,9 @@ pub struct RoomCfg {
     /// default; set `false` to isolate caches per worktree).
     #[serde(default)]
     pub shared_cache: Option<bool>,
+    /// Tool names (e.g. `"gitleaks"`, `"cargo-mutants"`) disabled for this room.
+    #[serde(default)]
+    pub disabled_tools: Vec<String>,
 }
 
 fn de_string_or_int<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {

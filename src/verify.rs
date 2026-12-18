@@ -414,27 +414,6 @@ pub fn fit_csv_report(
     })
 }
 
-fn find_in_path(bin: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        // On Windows, prefer `.exe`/`.cmd`/`.bat` over extensionless Bash shims (e.g. `npm`).
-        #[cfg(windows)]
-        {
-            for ext in ["exe", "cmd", "bat"] {
-                let with_ext = dir.join(format!("{bin}.{ext}"));
-                if with_ext.is_file() {
-                    return Some(with_ext);
-                }
-            }
-        }
-        let candidate = dir.join(bin);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
 fn read_bounded<R: Read + Send + 'static>(pipe: Option<R>, cap: usize) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
         let Some(r) = pipe else {
@@ -446,8 +425,24 @@ fn read_bounded<R: Read + Send + 'static>(pipe: Option<R>, cap: usize) -> std::t
     })
 }
 
-fn run_tool(root: &Path, stage: &str, bin: &str, args: &[&str], hint: &str) -> StageResult {
-    let Some(resolved) = find_in_path(bin) else {
+fn run_tool(
+    root: &Path,
+    disabled: &[String],
+    stage: &str,
+    bin: &str,
+    args: &[&str],
+    hint: &str,
+) -> StageResult {
+    if crate::tools::is_disabled(disabled, bin) {
+        return StageResult {
+            stage: stage.into(),
+            tool: bin.into(),
+            status: "disabled".into(),
+            summary: format!("{bin} disabled in .trio/room.toml"),
+            install_hint: None,
+        };
+    }
+    let Some(resolved) = crate::tools::find_in_path(bin) else {
         return StageResult {
             stage: stage.into(),
             tool: bin.into(),
@@ -485,7 +480,14 @@ fn run_tool(root: &Path, stage: &str, bin: &str, args: &[&str], hint: &str) -> S
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break Err(format!("timed out after {}s", TOOL_TIMEOUT.as_secs()));
+                // Do not block on pipe reader threads if a grandchild keeps stdout/stderr open.
+                return StageResult {
+                    stage: stage.into(),
+                    tool: bin.into(),
+                    status: "failed".into(),
+                    summary: format!("timed out after {}s", TOOL_TIMEOUT.as_secs()),
+                    install_hint: None,
+                };
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => break Err(e.to_string()),
@@ -553,6 +555,8 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
         Some(s) => Some(validate_stage(s)?),
         None => None,
     };
+    let cfg = crate::spend::read_room_cfg(root)?;
+    let disabled = &cfg.disabled_tools;
     let ecosystem = detect_ecosystem(root);
     let mut stages = Vec::new();
 
@@ -560,6 +564,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
         match ecosystem {
             "rust" => stages.push(run_tool(
                 root,
+                disabled,
                 "lint",
                 "cargo",
                 &["clippy", "--all-targets", "--", "-D", "warnings"],
@@ -567,6 +572,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
             )),
             "node" => stages.push(run_tool(
                 root,
+                disabled,
                 "lint",
                 "biome",
                 &["check", "."],
@@ -574,6 +580,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
             )),
             "python" => stages.push(run_tool(
                 root,
+                disabled,
                 "lint",
                 "ruff",
                 &["check", "."],
@@ -581,6 +588,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
             )),
             _ => stages.push(run_tool(
                 root,
+                disabled,
                 "lint",
                 "ast-grep",
                 &["scan"],
@@ -593,6 +601,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
         match ecosystem {
             "rust" => stages.push(run_tool(
                 root,
+                disabled,
                 "test",
                 "cargo",
                 &["test"],
@@ -600,6 +609,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
             )),
             "node" => stages.push(run_tool(
                 root,
+                disabled,
                 "test",
                 "npm",
                 &["test", "--if-present"],
@@ -607,6 +617,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
             )),
             "python" => stages.push(run_tool(
                 root,
+                disabled,
                 "test",
                 "pytest",
                 &["-q"],
@@ -625,6 +636,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
     if include_stage(validated, "security") {
         stages.push(run_tool(
             root,
+            disabled,
             "security",
             "gitleaks",
             &["detect", "--no-git", "--source", "."],
@@ -632,6 +644,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
         ));
         stages.push(run_tool(
             root,
+            disabled,
             "security",
             "osv-scanner",
             &["scan", "--offline", "--recursive", "."],
@@ -643,6 +656,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
         if let Some(cfg) = local_rules {
             stages.push(run_tool(
                 root,
+                disabled,
                 "security",
                 "opengrep",
                 &["scan", "--error", "--quiet", "--config", cfg, "."],
@@ -663,6 +677,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
         if ecosystem == "rust" {
             stages.push(run_tool(
                 root,
+                disabled,
                 "prove",
                 "cargo-kani",
                 &["kani"],
@@ -670,6 +685,7 @@ pub fn run_stages(root: &Path, stage_filter: Option<&str>) -> Result<VerifyRepor
             ));
             stages.push(run_tool(
                 root,
+                disabled,
                 "prove",
                 "cargo-mutants",
                 &["mutants", "--no-shuffle"],
@@ -797,14 +813,29 @@ mod tests {
     }
 
     #[test]
-    fn run_stages_handles_empty_dir_cleanly() {
+    fn run_stages_handles_empty_dir_and_fails_closed_on_invalid_toml() {
         let dir = std::env::temp_dir().join(format!("trio-verify-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::create_dir_all(dir.join(".trio")).expect("mkdir");
         let report = run_stages(&dir, Some("complexity")).expect("run_stages");
         assert!(report.passed);
         assert_eq!(report.stages.len(), 1);
         assert_eq!(report.stages[0].status, "skipped");
+
+        // Disabled tool must report disabled without launching.
+        std::fs::write(
+            dir.join(".trio").join("room.toml"),
+            "disabled_tools = [\"gitleaks\"]\n",
+        )
+        .expect("write room.toml");
+        let sec = run_stages(&dir, Some("security")).expect("security stages");
+        assert_eq!(sec.stages[0].status, "disabled");
+
+        // Invalid room.toml must fail closed rather than clearing disabled_tools.
+        std::fs::write(dir.join(".trio").join("room.toml"), "disabled_tools = [broken\n")
+            .expect("write bad toml");
+        assert!(run_stages(&dir, Some("security")).is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

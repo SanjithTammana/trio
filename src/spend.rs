@@ -101,14 +101,22 @@ fn print_human(r: &SpendReport) {
     }
 }
 
+fn ensure_regular_file(path: &Path) -> Result<bool, String> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(format!("{} is not a regular file", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Read `.trio/room.toml` (capped at 1 MiB) without replaying the room ledger.
 pub fn read_room_cfg(room_root: &Path) -> Result<RoomCfg, String> {
     let toml_path = room_root.join(".trio").join("room.toml");
-    let file = match File::open(&toml_path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RoomCfg::default()),
-        Err(e) => return Err(e.to_string()),
-    };
+    if !ensure_regular_file(&toml_path)? {
+        return Ok(RoomCfg::default());
+    }
+    let file = File::open(&toml_path).map_err(|e| e.to_string())?;
     let mut raw = String::new();
     file.take(MAX_CFG_BYTES + 1)
         .read_to_string(&mut raw)
@@ -119,8 +127,8 @@ pub fn read_room_cfg(room_root: &Path) -> Result<RoomCfg, String> {
     toml::from_str::<RoomCfg>(&raw).map_err(|e| e.to_string())
 }
 
-fn read_ledger_bounded(ledger_path: &Path) -> Result<Option<Vec<Event>>, String> {
-    if !ledger_path.exists() {
+pub(crate) fn read_ledger_events(ledger_path: &Path) -> Result<Option<Vec<Event>>, String> {
+    if !ensure_regular_file(ledger_path)? {
         return Ok(None);
     }
     let mut last_err = None;
@@ -190,7 +198,15 @@ fn ratio(cache_read: u64, input: u64, cache_write: u64) -> f64 {
 pub fn summarize(room_root: &Path) -> Result<SpendReport, String> {
     let cfg = read_room_cfg(room_root)?;
     let ledger_path = room_root.join(".trio").join("room.jsonl");
-    let events = read_ledger_bounded(&ledger_path)?;
+    let events = read_ledger_events(&ledger_path)?.unwrap_or_default();
+    Ok(summarize_from_events(room_root, &cfg, &events))
+}
+
+pub(crate) fn summarize_from_events(
+    room_root: &Path,
+    cfg: &RoomCfg,
+    events: &[Event],
+) -> SpendReport {
 
     let mut agents: BTreeMap<String, AgentSpend> = BTreeMap::new();
     let mut total_cost = 0.0_f64;
@@ -202,36 +218,34 @@ pub fn summarize(room_root: &Path) -> Result<SpendReport, String> {
     let mut total_cache_read = 0_u64;
     let mut total_cache_write = 0_u64;
 
-    if let Some(evs) = events {
-        for ev in evs {
-            if let Body::RunFinished { agent, exit, secs, cost, tokens, .. } = ev.body {
-                let entry = agents.entry(agent).or_default();
-                entry.runs += 1;
-                total_runs += 1;
-                if exit != 0 {
-                    entry.failed_runs += 1;
-                    total_failed += 1;
-                }
-                entry.secs += secs;
-                total_secs += secs;
-                if let Some(c) = cost {
-                    entry.cost_usd += c;
-                    total_cost += c;
-                }
-                if let Some(t) = tokens {
-                    let inp = t.input.unwrap_or(0);
-                    let out = t.output.unwrap_or(0);
-                    let cr = t.cache_read.unwrap_or(0);
-                    let cw = t.cache_write.unwrap_or(0);
-                    entry.input_tokens += inp;
-                    entry.output_tokens += out;
-                    entry.cache_read_tokens += cr;
-                    entry.cache_write_tokens += cw;
-                    total_in += inp;
-                    total_out += out;
-                    total_cache_read += cr;
-                    total_cache_write += cw;
-                }
+    for ev in events {
+        if let Body::RunFinished { agent, exit, secs, cost, tokens, .. } = &ev.body {
+            let entry = agents.entry(agent.clone()).or_default();
+            entry.runs += 1;
+            total_runs += 1;
+            if *exit != 0 {
+                entry.failed_runs += 1;
+                total_failed += 1;
+            }
+            entry.secs += *secs;
+            total_secs += *secs;
+            if let Some(c) = cost {
+                entry.cost_usd += *c;
+                total_cost += *c;
+            }
+            if let Some(t) = tokens {
+                let inp = t.input.unwrap_or(0);
+                let out = t.output.unwrap_or(0);
+                let cr = t.cache_read.unwrap_or(0);
+                let cw = t.cache_write.unwrap_or(0);
+                entry.input_tokens += inp;
+                entry.output_tokens += out;
+                entry.cache_read_tokens += cr;
+                entry.cache_write_tokens += cw;
+                total_in += inp;
+                total_out += out;
+                total_cache_read += cr;
+                total_cache_write += cw;
             }
         }
     }
@@ -273,10 +287,10 @@ pub fn summarize(room_root: &Path) -> Result<SpendReport, String> {
             .unwrap_or("room")
             .to_string()
     } else {
-        cfg.name
+        cfg.name.clone()
     };
 
-    Ok(SpendReport {
+    SpendReport {
         room,
         total_runs,
         total_failed_runs: total_failed,
@@ -289,7 +303,7 @@ pub fn summarize(room_root: &Path) -> Result<SpendReport, String> {
         cache_hit_ratio: overall_hit,
         agents,
         hints,
-    })
+    }
 }
 
 #[cfg(test)]

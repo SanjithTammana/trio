@@ -98,6 +98,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/state", get(state))
         .route("/api/spend", get(spend_api))
         .route("/api/cache", get(cache_api))
+        .route("/api/tools", get(tools_api))
+        .route("/api/automate", get(automate_api))
         .route("/api/detail", get(detail))
         .route("/api/events", get(events))
         .route("/api/say", post(say))
@@ -132,7 +134,12 @@ async fn guard(State(app): State<Arc<App>>, req: Request<Body>, next: Next) -> R
     res
 }
 
+static REPORT_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 async fn spend_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(_permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
     let root = app.room.lock().expect("room lock").root.clone();
     match tokio::task::spawn_blocking(move || crate::spend::summarize(&root)).await {
         Ok(Ok(report)) => Json(report).into_response(),
@@ -148,6 +155,9 @@ async fn spend_api(State(app): State<Arc<App>>) -> Response {
 }
 
 async fn cache_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(_permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
     let (root, active_enabled) = {
         let room = app.room.lock().expect("room lock");
         (room.root.clone(), room.cfg.shared_cache.unwrap_or(true))
@@ -169,6 +179,42 @@ async fn cache_api(State(app): State<Arc<App>>) -> Response {
         Err(e) => {
             eprintln!("trio: /api/cache task panicked: {e}");
             (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect cache").into_response()
+        }
+    }
+}
+
+async fn tools_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(_permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    match tokio::task::spawn_blocking(move || crate::tools::inventory(&root)).await {
+        Ok(Ok(inv)) => Json(inv).into_response(),
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/tools failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect tools").into_response()
+        }
+        Err(e) => {
+            eprintln!("trio: /api/tools task panicked: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect tools").into_response()
+        }
+    }
+}
+
+async fn automate_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(_permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    match tokio::task::spawn_blocking(move || crate::automate::analyze(&root, 2)).await {
+        Ok(Ok(report)) => Json(report).into_response(),
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/automate failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not analyze automations").into_response()
+        }
+        Err(e) => {
+            eprintln!("trio: /api/automate task panicked: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not analyze automations").into_response()
         }
     }
 }
