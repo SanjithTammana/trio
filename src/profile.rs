@@ -197,8 +197,12 @@ pub fn refresh(root: &Path) -> Result<UserProfile, String> {
         controls_recorded,
         preflight_proposals,
     };
+    let trio_dir = root.join(".trio");
+    if crate::sys::is_reparse_or_symlink(&trio_dir) {
+        return Err("refusing to write profile through linked .trio directory".into());
+    }
     let bytes = serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?;
-    crate::sys::write_atomic(&root.join(PROFILE_REL), &bytes).map_err(|e| e.to_string())?;
+    crate::sys::write_atomic_nofollow(&root.join(PROFILE_REL), &bytes).map_err(|e| e.to_string())?;
     Ok(profile)
 }
 
@@ -206,6 +210,7 @@ pub fn refresh(root: &Path) -> Result<UserProfile, String> {
 pub fn handoff(root: &Path) -> Result<HandoffSnapshot, String> {
     let branch = git_stdout(root, &["branch", "--show-current"])
         .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "detached".to_string());
     let head_sha = git_stdout(root, &["rev-parse", "--short", "HEAD"])
         .map(|s| s.trim().to_string())

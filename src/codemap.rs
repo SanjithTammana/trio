@@ -316,9 +316,16 @@ pub fn load(root: &Path) -> CodeMap {
 }
 
 pub fn save(root: &Path, map: &CodeMap) -> Result<(), String> {
+    let trio_dir = root.join(".trio");
+    if crate::sys::is_reparse_or_symlink(&trio_dir) {
+        return Err("refusing to write codemap through linked .trio directory".into());
+    }
     let path = root.join(INDEX_REL);
     let bytes = serde_json::to_vec(map).map_err(|e| e.to_string())?;
-    crate::sys::write_atomic(&path, &bytes).map_err(|e| e.to_string())
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err("codemap index exceeds 8 MiB bound".into());
+    }
+    crate::sys::write_atomic_nofollow(&path, &bytes).map_err(|e| e.to_string())
 }
 
 /// Incrementally refresh `.trio/codemap.json`, re-parsing only new or content-changed files.
@@ -350,6 +357,9 @@ pub fn refresh(root: &Path) -> Result<(CodeMap, RefreshSummary), String> {
         };
         let full = root.join(&rel);
         let Ok(content) = crate::sys::read_file_bounded(&full, MAX_FILE_BYTES) else {
+            if map.files.remove(&rel).is_some() {
+                removed += 1;
+            }
             continue;
         };
         let hash = fnv1a_hex(content.as_bytes());

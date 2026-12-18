@@ -125,24 +125,31 @@ pub fn is_reparse_or_symlink(path: &Path) -> bool {
 }
 
 /// Bounded recursive scan returning any symlinks or Windows reparse points inside `root`.
-/// Never follows links into target directories.
+/// Fails closed (`Err`) if `root` itself is linked, any directory/metadata read fails,
+/// or `max_entries` is reached before completing the walk. Never follows links.
 pub fn has_reparse_points(root: &Path, max_entries: usize) -> std::io::Result<Vec<PathBuf>> {
+    let root_meta = std::fs::symlink_metadata(root)?;
+    if is_reparse_meta(&root_meta) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "worktree root itself is a symlink or reparse point",
+        ));
+    }
     let mut found = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     let mut scanned = 0usize;
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in rd.flatten() {
+        let rd = std::fs::read_dir(&dir)?;
+        for entry_res in rd {
+            let entry = entry_res?;
             if scanned >= max_entries {
-                return Ok(found);
+                return Err(std::io::Error::other(
+                    "reparse scan cap reached before completing walk",
+                ));
             }
             scanned += 1;
             let p = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&p) else {
-                continue;
-            };
+            let meta = std::fs::symlink_metadata(&p)?;
             if is_reparse_meta(&meta) {
                 found.push(p);
             } else if meta.file_type().is_dir() {
@@ -187,6 +194,7 @@ pub fn safe_git_command(git_program: impl AsRef<OsStr>, repo: &Path) -> Command 
 }
 
 /// Read a regular, non-symlink/non-reparse UTF-8 file up to `max_bytes`.
+/// Reads up to `max_bytes + 1` bytes so concurrent growth past the cap fails loudly.
 pub fn read_file_bounded(path: &Path, max_bytes: u64) -> std::io::Result<String> {
     let meta = std::fs::symlink_metadata(path)?;
     if is_reparse_meta(&meta) {
@@ -208,9 +216,39 @@ pub fn read_file_bounded(path: &Path, max_bytes: u64) -> std::io::Result<String>
         ));
     }
     let f = std::fs::File::open(path)?;
-    let mut out = String::new();
-    f.take(max_bytes).read_to_string(&mut out)?;
-    Ok(out)
+    let mut buf = Vec::new();
+    f.take(max_bytes.saturating_add(1)).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file grew past size bound while reading",
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// Atomically write `bytes` to `path`, refusing to follow any symlink/reparse point at `path`.
+pub fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if is_reparse_or_symlink(path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to write through symlink or reparse point",
+        ));
+    }
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let tmp = temp_beside(path);
+    let result = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Remove a directory link (junction on Windows, symlink on Unix) WITHOUT traversing its target.
@@ -235,23 +273,30 @@ pub fn unlink_dir_link(path: &Path) -> Result<(), String> {
 }
 
 /// Create a zero-copy directory link from `link` -> `target`.
-/// Uses NTFS junction (`mklink /J`) on Windows so no admin/Developer Mode privileges are required.
+/// Uses NTFS junctions on Windows via PowerShell env vars so paths never pass through
+/// shell metacharacter expansion (`&`, `%`, quotes, or `cmd.exe` AutoRun).
 pub fn create_dir_link(target: &Path, link: &Path) -> Result<(), String> {
     if let Some(parent) = link.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     #[cfg(windows)]
     {
-        let mut cmd = hidden("cmd");
-        cmd.args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        let out = cmd.output().map_err(|e| format!("mklink /J failed: {e}"))?;
+        let mut cmd = hidden("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "New-Item -ItemType Junction -Path $env:TRIO_LINK_DST -Target $env:TRIO_LINK_SRC -ErrorAction Stop | Out-Null",
+        ])
+        .env("TRIO_LINK_DST", link)
+        .env("TRIO_LINK_SRC", target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+        let out = cmd.output().map_err(|e| format!("junction create failed: {e}"))?;
         if !out.status.success() {
             return Err(format!(
-                "mklink /J failed: {}",
+                "junction create failed: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }

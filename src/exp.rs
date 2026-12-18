@@ -108,7 +108,8 @@ fn links_record_path(root: &Path, name: &str, variant: &str) -> PathBuf {
 }
 
 fn worktree_root(root: &Path, name: &str, variant: &str) -> PathBuf {
-    root.join(".trio").join("worktrees").join(format!("exp-{name}-{variant}"))
+    // Nested segments prevent collisions such as ("latency-test","baseline") vs ("latency","test-baseline").
+    root.join(".trio").join("worktrees").join("exp").join(name).join(variant)
 }
 
 fn git_ok(repo: &Path, args: &[&str]) -> Result<String, String> {
@@ -130,10 +131,8 @@ fn git_ok(repo: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn git_is_dirty(repo: &Path) -> bool {
-    git_ok(repo, &["status", "--porcelain"])
-        .map(|s| !s.is_empty())
-        .unwrap_or(false)
+fn git_is_dirty(repo: &Path) -> Result<bool, String> {
+    git_ok(repo, &["status", "--porcelain"]).map(|s| !s.is_empty())
 }
 
 /// Remove a directory link (junction on Windows, symlink on Unix) WITHOUT traversing its target.
@@ -141,17 +140,44 @@ pub fn unlink_dir_link(path: &Path) -> Result<(), String> {
     crate::sys::unlink_dir_link(path)
 }
 
-/// Mandatory pre-removal guard: unlink recorded links, then refuse worktree removal if ANY
-/// symlink or Windows reparse point remains inside `wt_path`.
-pub fn safe_remove_worktree(repo: &Path, wt_path: &Path, recorded_links: &[PathBuf]) -> Result<(), String> {
-    for link in recorded_links {
-        if link.starts_with(wt_path) && crate::sys::is_reparse_or_symlink(link) {
-            unlink_dir_link(link)?;
+/// Verify every ancestor between `wt_path` and `rel` is a normal directory (not a symlink/reparse point).
+fn resolve_safe_wt_link(wt_path: &Path, rel: &str) -> Result<PathBuf, String> {
+    if !is_safe_rel_dir(rel) {
+        return Err(format!("refusing unsafe recorded link path: {rel:?}"));
+    }
+    let mut cur = wt_path.to_path_buf();
+    let comps: Vec<_> = Path::new(rel).components().collect();
+    for (idx, c) in comps.iter().enumerate() {
+        cur.push(c.as_os_str());
+        let is_last = idx + 1 == comps.len();
+        if !is_last && crate::sys::is_reparse_or_symlink(&cur) {
+            return Err(format!(
+                "refusing to traverse linked ancestor {} while unlinking {rel}",
+                cur.display()
+            ));
+        }
+    }
+    Ok(cur)
+}
+
+/// Mandatory pre-removal guard: unlink validated relative recorded links (no ancestor traversal),
+/// then fail closed if ANY symlink/reparse point remains or the scan cannot complete.
+pub fn safe_remove_worktree(repo: &Path, wt_path: &Path, recorded_links: &[String]) -> Result<(), String> {
+    if crate::sys::is_reparse_or_symlink(wt_path) {
+        return Err(format!(
+            "REFUSING to remove worktree {}: root itself is a symlink or reparse point",
+            wt_path.display()
+        ));
+    }
+    for rel in recorded_links {
+        let link = resolve_safe_wt_link(wt_path, rel)?;
+        if crate::sys::is_reparse_or_symlink(&link) {
+            unlink_dir_link(&link)?;
         }
     }
     if wt_path.exists() {
         let remaining = crate::sys::has_reparse_points(wt_path, MAX_REPARSE_SCAN)
-            .map_err(|e| format!("reparse scan failed on {}: {e}", wt_path.display()))?;
+            .map_err(|e| format!("REFUSING to remove worktree {}: reparse scan failed: {e}", wt_path.display()))?;
         if !remaining.is_empty() {
             return Err(format!(
                 "REFUSING to remove worktree {}: {} reparse point(s) still present (first: {})",
@@ -206,23 +232,18 @@ pub fn load_spec(root: &Path, name: &str) -> Result<ExpSpec, String> {
     Ok(spec)
 }
 
-fn load_recorded_links(root: &Path, name: &str, variant: &str) -> Vec<PathBuf> {
+fn load_recorded_links(root: &Path, name: &str, variant: &str) -> Vec<String> {
     let p = links_record_path(root, name, variant);
     let Ok(raw) = crate::sys::read_file_bounded(&p, 64 * 1024) else {
         return Vec::new();
     };
-    serde_json::from_str::<Vec<String>>(&raw)
-        .unwrap_or_default()
-        .into_iter()
-        .map(PathBuf::from)
-        .collect()
+    serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default()
 }
 
-fn save_recorded_links(root: &Path, name: &str, variant: &str, links: &[PathBuf]) -> Result<(), String> {
+fn save_recorded_links(root: &Path, name: &str, variant: &str, links: &[String]) -> Result<(), String> {
     let p = links_record_path(root, name, variant);
-    let list: Vec<String> = links.iter().map(|l| l.to_string_lossy().to_string()).collect();
-    let bytes = serde_json::to_vec(&list).map_err(|e| e.to_string())?;
-    crate::sys::write_atomic(&p, &bytes).map_err(|e| e.to_string())
+    let bytes = serde_json::to_vec(links).map_err(|e| e.to_string())?;
+    crate::sys::write_atomic_nofollow(&p, &bytes).map_err(|e| e.to_string())
 }
 
 fn is_safe_rel_dir(rel: &str) -> bool {
@@ -259,30 +280,32 @@ pub fn run_experiment(root: &Path, name: &str, keep: bool, force_sealed: bool) -
         git_ok(root, &["worktree", "add", "--detach", &wt_str, start_ref])?;
 
         if !spec.sparse_paths.is_empty() {
-            let _ = git_ok(&wt, &["sparse-checkout", "init", "--cone"]);
+            git_ok(&wt, &["sparse-checkout", "init", "--cone"])?;
             let mut sc_args = vec!["sparse-checkout", "set"];
             let refs: Vec<&str> = spec.sparse_paths.iter().map(String::as_str).collect();
             sc_args.extend_from_slice(&refs);
-            let _ = git_ok(&wt, &sc_args);
+            git_ok(&wt, &sc_args)?;
         }
 
-        // Link requested read-only heavy untracked directories.
-        let mut linked_paths = Vec::new();
+        // Link requested read-only heavy untracked directories using relative records.
         let mut linked_labels = Vec::new();
         for rel in &spec.link_dirs {
             if !is_safe_rel_dir(rel) {
-                continue;
+                return Err(format!("unsafe link_dir path: {rel:?}"));
             }
             let src = root.join(rel);
             let dst = wt.join(rel);
-            if src.is_dir() && !dst.exists() && crate::sys::create_dir_link(&src, &dst).is_ok() {
-                linked_paths.push(dst);
+            if src.is_dir() && !dst.exists() {
+                crate::sys::create_dir_link(&src, &dst)?;
                 linked_labels.push(rel.clone());
             }
         }
-        save_recorded_links(root, &spec.name, &v.name, &linked_paths)?;
+        save_recorded_links(root, &spec.name, &v.name, &linked_labels)?;
 
-        let dirty_before = git_is_dirty(&wt);
+        let dirty_before = git_is_dirty(&wt)?;
+        if sealed && dirty_before {
+            return Err(format!("sealed experiment `{}` variant `{}` is dirty before run", spec.name, v.name));
+        }
         let mut exit_code = 0i32;
         let mut error = None;
         let t0 = Instant::now();
@@ -304,25 +327,32 @@ pub fn run_experiment(root: &Path, name: &str, keep: bool, force_sealed: bool) -
             }
         }
         let duration_ms = t0.elapsed().as_millis() as u64;
-        let dirty_after = git_is_dirty(&wt);
+        let dirty_after = git_is_dirty(&wt)?;
         let sealed_violation = sealed && (dirty_before || dirty_after);
 
-        // Archive variant HEAD to a tiny git ref.
+        // Archive variant HEAD to a tiny git ref; never substitute base_sha or drop unarchived/dirty work.
         let archived_ref = format!("refs/trio/exp/{}/{}", spec.name, v.name);
-        let var_sha = git_ok(&wt, &["rev-parse", "HEAD"]).unwrap_or_else(|_| base_sha.clone());
-        let archived_ok = git_ok(root, &["update-ref", &archived_ref, &var_sha]).is_ok();
+        let archive_res = git_ok(&wt, &["rev-parse", "HEAD"])
+            .and_then(|var_sha| git_ok(root, &["update-ref", &archived_ref, &var_sha]));
+        let archived_ok = archive_res.is_ok();
+        if let Err(e) = archive_res {
+            error = Some(format!("archive failed (keeping worktree): {e}"));
+        }
 
-        let mut worktree_kept = keep;
-        if !keep {
-            match safe_remove_worktree(root, &wt, &linked_paths) {
+        let can_prune = !keep && archived_ok && !dirty_after;
+        let mut worktree_kept = !can_prune;
+        if can_prune {
+            match safe_remove_worktree(root, &wt, &linked_labels) {
                 Ok(()) => {
                     let _ = std::fs::remove_file(links_record_path(root, &spec.name, &v.name));
                 }
                 Err(e) => {
-                    worktree_kept = true;
+                    worktree_kept = wt.exists();
                     error = Some(e);
                 }
             }
+        } else if !keep && dirty_after && error.is_none() {
+            error = Some("uncommitted changes present (keeping worktree)".into());
         }
 
         results.push(VariantResult {
@@ -346,7 +376,10 @@ pub fn run_experiment(root: &Path, name: &str, keep: bool, force_sealed: bool) -
         results,
     };
     let bytes = serde_json::to_vec_pretty(&summary).map_err(|e| e.to_string())?;
-    crate::sys::write_atomic(&results_path(root, &spec.name), &bytes).map_err(|e| e.to_string())?;
+    crate::sys::write_atomic_nofollow(&results_path(root, &spec.name), &bytes).map_err(|e| e.to_string())?;
+    if summary.results.iter().any(|r| r.sealed_violation) {
+        return Err(format!("sealed experiment `{}` violated clean-tree invariant", spec.name));
+    }
     Ok(summary)
 }
 
@@ -482,6 +515,16 @@ mod tests {
         let err = safe_remove_worktree(&root, &wt, &[]).unwrap_err();
         assert!(err.contains("REFUSING"), "expected refusal, got: {err}");
         assert!(target.join("precious.txt").exists(), "target data must remain untouched");
+
+        // Unsafe relative recorded link must be refused before unlinking.
+        let esc = resolve_safe_wt_link(&wt, "../escape");
+        assert!(esc.is_err());
+
+        // Non-colliding worktree paths.
+        assert_ne!(
+            worktree_root(&root, "latency-test", "baseline"),
+            worktree_root(&root, "latency", "test-baseline")
+        );
 
         // Now unlink safely and confirm target data is still intact.
         unlink_dir_link(&link).unwrap();
