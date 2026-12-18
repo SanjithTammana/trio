@@ -49,6 +49,10 @@ pub fn trio_home() -> Option<PathBuf> {
     if let Some(h) = std::env::var_os("TRIO_HOME") {
         return Some(PathBuf::from(h));
     }
+    // Under test, never the user's own room list (see src/paths.rs default_trio_home).
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("trio-test-home-{}", std::process::id())));
+    }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     Some(PathBuf::from(home).join(".trio"))
 }

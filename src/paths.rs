@@ -10,7 +10,32 @@ pub fn home() -> Option<PathBuf> {
 
 /// Trio's own folder: `TRIO_HOME` when set (tests and hooks use it), else `~/.trio`.
 pub fn trio_home() -> Option<PathBuf> {
-    std::env::var_os("TRIO_HOME").map(PathBuf::from).or_else(|| Some(home()?.join(".trio")))
+    std::env::var_os("TRIO_HOME").map(PathBuf::from).or_else(default_trio_home)
+}
+
+#[cfg(not(test))]
+fn default_trio_home() -> Option<PathBuf> {
+    Some(home()?.join(".trio"))
+}
+
+/// Under test, never the user's own `~/.trio`: a test that opened a room registered its temporary
+/// folder in the real `rooms.txt`, and the app listed about 150 of them (2026-12-18).
+#[cfg(test)]
+fn default_trio_home() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!("trio-test-home-{}", std::process::id())))
+}
+
+#[cfg(test)]
+mod home_tests {
+    #[test]
+    fn tests_never_write_to_the_users_trio_home() {
+        if std::env::var_os("TRIO_HOME").is_some() {
+            return;
+        }
+        let real = super::home().map(|h| h.join(".trio"));
+        assert_ne!(super::trio_home(), real, "a test run would write to the user's own room list");
+        assert!(super::trio_home().unwrap().starts_with(std::env::temp_dir()));
+    }
 }
 
 /// As `trio_home`, as an error message where one is wanted.
