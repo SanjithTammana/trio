@@ -456,6 +456,9 @@ pub struct Room {
     read_at: Option<Instant>,
     /// Agents stopped by a usage limit, until the reset their run named.
     stops: HashMap<String, crate::usage::Stop>,
+    /// Agents whose own model is out (its server answers without it), by agent: the account's
+    /// other agents stay in.
+    model_stops: HashMap<String, crate::usage::Stop>,
     /// Wakes waiting for their agent to come back.
     held: Vec<Held>,
     /// The message each running agent was woken for, so a limit hit can hand it on.
@@ -626,6 +629,7 @@ impl Room {
             readings: HashMap::new(),
             read_at: None,
             stops: HashMap::new(),
+            model_stops: HashMap::new(),
             held,
             spend: HashMap::new(),
             context: HashMap::new(),
@@ -802,6 +806,7 @@ impl Room {
         // Arrival numbers keep rising, so a strip drawn before the replay is older than the room.
         fresh.arrival = self.arrival;
         std::mem::swap(&mut fresh.stops, &mut self.stops);
+        std::mem::swap(&mut fresh.model_stops, &mut self.model_stops);
         std::mem::swap(&mut fresh.readings, &mut self.readings);
         fresh.read_at = self.read_at;
         fresh.hop = self.hop;
@@ -2050,7 +2055,10 @@ impl Room {
         let account = self.account_of(agent);
         let cfg = self.agents.get(agent).map(|a| &a.cfg);
         let budget = cfg.and_then(|c| c.usd_day).or_else(|| self.cfg.budget.of(cfg.map(|c| c.harness(agent).name).unwrap_or(agent)));
-        crate::usage::assess(self.readings.get(&account), self.stops.get(&account), self.spent_today(agent), budget, crate::usage::epoch_now())
+        let now = crate::usage::epoch_now();
+        // The later of the account's stop and this agent's own model stop.
+        let stop = [self.stops.get(&account), self.model_stops.get(agent)].into_iter().flatten().filter(|s| s.until > now).max_by_key(|s| s.until);
+        crate::usage::assess(self.readings.get(&account), stop, self.spent_today(agent), budget, now)
     }
 
     /// The room's agents in room.toml order.
@@ -2094,8 +2102,14 @@ impl Room {
                 // A usage limit: the agent is out until its reset, and the message it was woken
                 // for goes on by the same rules as a fresh one (rerouted or held).
                 if let Some(stop) = r.stop.clone() {
-                    let account = self.account_of(&n);
-                    self.stops.insert(account, stop);
+                    // A model the server no longer serves takes only this agent out; a server
+                    // that does not answer (or a quota) takes out everything on its account.
+                    if stop.model_only {
+                        self.model_stops.insert(n.clone(), stop);
+                    } else {
+                        let account = self.account_of(&n);
+                        self.stops.insert(account, stop);
+                    }
                     let u = self.usage(&n);
                     self.record("trio", Body::Status { text: clip(&format!("{n} hit a usage limit: {}", u.why()), 120) });
                     if let Some(e) = trigger {
@@ -3538,7 +3552,7 @@ mod tests {
         // Codex wrote XF1 on its branch; Claude is out.
         let branch = Event { id: "git:codex/x".into(), at: now(), from: "codex".into(), body: Body::Commit { branch: "codex/x".into(), sha: "abc12345".into(), subject: "XF1 work".into(), touches: vec![], merged: false, gone: false } };
         append(&room.ledger, &branch).unwrap();
-        room.stops.insert("claude".into(), crate::usage::Stop { until: crate::usage::epoch_now() + 3600, reason: "session limit".into() });
+        room.stops.insert("claude".into(), crate::usage::Stop { until: crate::usage::epoch_now() + 3600, reason: "session limit".into(), model_only: false });
         room.say(&room.me(), "@claude please review XF1", None).unwrap();
         room.tick();
         let ledger = std::fs::read_to_string(root.join(".trio").join("room.jsonl")).unwrap();
@@ -3620,7 +3634,7 @@ mod tests {
     async fn held_wakes_go_out_one_at_a_time_and_survive_a_restart() {
         let (root, mut room) = room_with("held-two", &[("claude", "Done.", 0)]);
         room.tick();
-        room.stops.insert("claude".into(), crate::usage::Stop { until: crate::usage::epoch_now() + 3600, reason: "session limit".into() });
+        room.stops.insert("claude".into(), crate::usage::Stop { until: crate::usage::epoch_now() + 3600, reason: "session limit".into(), model_only: false });
         room.say(&room.me(), "@claude look at XF1", None).unwrap();
         room.say(&room.me(), "@claude and XF2", None).unwrap();
         room.tick();
@@ -3641,7 +3655,7 @@ mod tests {
     }
 
     fn stop() -> crate::usage::Stop {
-        crate::usage::Stop { until: crate::usage::epoch_now() + 3600, reason: "session limit".into() }
+        crate::usage::Stop { until: crate::usage::epoch_now() + 3600, reason: "session limit".into(), model_only: false }
     }
 
     #[tokio::test]
@@ -3805,6 +3819,28 @@ mod tests {
         room.tick();
         settle(&mut room).await;
         assert_eq!(woken(&root), ["codex"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_removed_model_takes_out_its_agent_and_a_silent_server_takes_out_all() {
+        let acct = "account = 'local:trio-ollama'";
+        let gone = "Cannot connect to API: the local server on 127.0.0.1:11434 does not serve model qa:1 now";
+        let (root, mut room) = room_with_cfg("model-scope", &[("qa", gone, 1, acct), ("qb", "fine", 0, acct)]);
+        room.tick();
+        let me = room.me();
+        say_and_settle(&root, &mut room, &me, "@qa hello").await;
+        assert!(room.usage("qa").out(), "its model is gone");
+        assert!(!room.usage("qb").out(), "the sibling on the same server still runs");
+        say_and_settle(&root, &mut room, &me, "@qb hello").await;
+        assert!(woken(&root).contains(&"qb".to_string()), "the sibling takes its own messages: {:?}", woken(&root));
+        let _ = std::fs::remove_dir_all(root);
+        // A server that does not answer takes every agent on it out.
+        let down = "Cannot connect to API: ECONNREFUSED 127.0.0.1:11434";
+        let (root, mut room) = room_with_cfg("server-scope", &[("qa", down, 1, acct), ("qb", "fine", 0, acct)]);
+        room.tick();
+        say_and_settle(&root, &mut room, &me, "@qa hello").await;
+        assert!(room.usage("qa").out() && room.usage("qb").out());
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -53,10 +53,13 @@ pub struct Reading {
 }
 
 /// A run that hit a usage limit: out until `until` (epoch seconds).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stop {
     pub until: i64,
     pub reason: String,
+    /// Only this agent's model is out (its server answers, but does not serve it): agents on
+    /// other models of the same server stay in. Otherwise the whole account is out.
+    pub model_only: bool,
 }
 
 /// What the island shows and routing reads.
@@ -445,7 +448,7 @@ pub fn stop_from_limit((until, kind): (i64, Option<String>)) -> Stop {
         Some(k) => format!("{} limit", k.replace('_', "-")),
         None => "usage limit".to_string(),
     };
-    Stop { until, reason: format!("hit its {window}; resets {}", clock(until)) }
+    Stop { until, reason: format!("hit its {window}; resets {}", clock(until)), model_only: false }
 }
 
 /// Dollars per million tokens: (input, cached input, output), from the published price list.
@@ -624,8 +627,11 @@ pub fn limit_stop(text: &str, now: DateTime<Local>) -> Option<Stop> {
     let reason: String = line.chars().take(100).collect();
     let reset = ["resets at ", "resets ", "try again at "].iter().find_map(|k| lower.find(k).and_then(|i| reset_time(&lower[i + k.len()..], now)));
     let until = reset.map(|t| t.timestamp()).unwrap_or(now.timestamp() + COOLDOWN_MIN * 60);
-    Some(Stop { until, reason: if reset.is_some() { reason } else { format!("{reason} (no reset time given; retry in {COOLDOWN_MIN} min)") } })
+    Some(Stop { until, reason: if reset.is_some() { reason } else { format!("{reason} (no reset time given; retry in {COOLDOWN_MIN} min)") }, model_only: false })
 }
+
+/// What `local::preflight` says when the server answers without the agent's model.
+pub const MODEL_NOT_SERVED: &str = "does not serve model ";
 
 /// A run that failed because its model server took no connection (a local server that is not
 /// running, a network that is down): out for UNREACHABLE_MIN, then tried again.
@@ -634,9 +640,16 @@ fn unreachable(text: &str, lower: &str, now: DateTime<Local>) -> Option<Stop> {
     if !hit {
         return None;
     }
+    // The server answered but does not serve this model (`local::preflight`): only the model
+    // is out, not every agent on the server.
+    if lower.contains(MODEL_NOT_SERVED) {
+        let name = text.lines().find_map(|l| l.split_once(MODEL_NOT_SERVED).map(|(_, n)| n.split_whitespace().next().unwrap_or("").to_string())).unwrap_or_default();
+        let name: String = name.chars().take(80).collect();
+        return Some(Stop { until: now.timestamp() + UNREACHABLE_MIN * 60, reason: format!("its server does not serve {name} now (retry in {UNREACHABLE_MIN} min)"), model_only: true });
+    }
     let line = text.lines().find(|l| ["refused", "connect"].iter().any(|k| l.to_ascii_lowercase().contains(k))).unwrap_or(text).trim();
     let line: String = line.chars().take(80).collect();
-    Some(Stop { until: now.timestamp() + UNREACHABLE_MIN * 60, reason: format!("its model server did not answer: {line} (retry in {UNREACHABLE_MIN} min)") })
+    Some(Stop { until: now.timestamp() + UNREACHABLE_MIN * 60, reason: format!("its model server did not answer: {line} (retry in {UNREACHABLE_MIN} min)"), model_only: false })
 }
 
 /// "3:45pm", "3pm", "15:00", "3:45 pm", "mon 9am" -> the next such local time after `now`.
@@ -762,7 +775,7 @@ mod tests {
         let out = assess(Some(&r(100.0, now + 3600)), None, 0.0, None, now);
         assert_eq!((out.state, out.until.as_deref()), ("out", Some("2026-11-24T14:00")));
         assert_eq!(assess(Some(&r(100.0, now - 60)), None, 0.0, None, now).state, "ok", "the window has reset since the reading");
-        let stop = Stop { until: now + 600, reason: "session limit".into() };
+        let stop = Stop { until: now + 600, reason: "session limit".into(), model_only: false };
         assert_eq!(assess(None, Some(&stop), 0.0, None, now).why(), "out until 13:10 (session limit)");
         let no_reset = Reading { windows: vec![Window { label: "5h".into(), used: 100.0, resets: None, resets_epoch: None }], observed: now - 60, source: "Claude status line" };
         assert_eq!(assess(Some(&no_reset), None, 0.0, None, now).state, "out");

@@ -377,7 +377,8 @@ pub fn preflight(model: Option<&str>, env: &[(String, String)]) -> Result<(), St
     // Worded so `usage::limit_stop` reads it as out for now and the message goes to a stand-in.
     match serving(port) {
         Some(models) if models.iter().any(|m| m == name) => Ok(()),
-        Some(_) => Err(format!("Cannot connect to API: the local server on 127.0.0.1:{port} ({provider}) does not serve {name} now (not loaded, or removed)")),
+        // Only this model is out (`usage::MODEL_NOT_SERVED`): other models on the server stay in.
+        Some(_) => Err(format!("Cannot connect to API: the local server on 127.0.0.1:{port} ({provider}) {}{name} now (not loaded, or removed)", crate::usage::MODEL_NOT_SERVED)),
         None => Err(format!("Cannot connect to API: ECONNREFUSED 127.0.0.1:{port}: the local model server ({provider}) is not running or not answering")),
     }
 }
@@ -524,7 +525,7 @@ mod tests {
         let up_again = serve("200 OK", r#"{"data":[{"id":"m"}]}"#, false);
         std::fs::write(&f, merged_config(None, &[s("up", up_again), s("down", down_port), s("html", html_port)]).to_string()).unwrap();
         let gone = preflight(Some("trio-up/other"), &env).unwrap_err();
-        assert!(gone.contains("does not serve other") && crate::usage::limit_stop(&gone, chrono::Local::now()).is_some(), "{gone}");
+        assert!(gone.contains("does not serve model other") && crate::usage::limit_stop(&gone, chrono::Local::now()).is_some(), "{gone}");
         let html = preflight(Some("trio-html/m"), &env).unwrap_err();
         assert!(crate::usage::limit_stop(&html, chrono::Local::now()).is_some(), "a page that is not a model list is not a model server");
         let t = Instant::now();
