@@ -308,10 +308,15 @@ fn request(host: &str, port: u16, method: &str, path: &str, body: Option<&str>) 
 /// One HTTP/1.1 request to a local port, with a bearer key when given: (status, body) of a
 /// complete response.
 fn fetch(host: &str, port: u16, method: &str, path: &str, body: Option<&str>, bearer: Option<&str>) -> Option<(u16, String)> {
+    fetch_within(host, port, method, path, body, bearer, REQUEST)
+}
+
+/// `fetch`, bounded by `limit` instead of REQUEST.
+fn fetch_within(host: &str, port: u16, method: &str, path: &str, body: Option<&str>, bearer: Option<&str>, limit: Duration) -> Option<(u16, String)> {
     let start = Instant::now();
     let addr: SocketAddr = format!("{host}:{port}").parse().ok()?;
     let mut s = TcpStream::connect_timeout(&addr, CONNECT).ok()?;
-    let left = || REQUEST.saturating_sub(start.elapsed()).max(Duration::from_millis(1));
+    let left = || limit.saturating_sub(start.elapsed()).max(Duration::from_millis(1));
     s.set_write_timeout(Some(left())).ok()?;
     let auth = bearer.map(|k| format!("Authorization: Bearer {k}\r\n")).unwrap_or_default();
     let send = body.map(|b| format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len())).unwrap_or_else(|| "\r\n".into());
@@ -319,7 +324,7 @@ fn fetch(host: &str, port: u16, method: &str, path: &str, body: Option<&str>, be
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        if start.elapsed() >= REQUEST || buf.len() > BODY_CAP {
+        if start.elapsed() >= limit || buf.len() > BODY_CAP {
             return None;
         }
         s.set_read_timeout(Some(left())).ok()?;
@@ -670,6 +675,44 @@ pub fn preflight(model: Option<&str>, env: &[(String, String)]) -> Result<(), St
         Served::NeedsKey => Err(format!("the local server on 127.0.0.1:{port} ({provider}) needs an API key: {UNSLOTH_KEY_FIX}")),
         Served::Down => Err(format!("Cannot connect to API: ECONNREFUSED 127.0.0.1:{port}: the local model server ({provider}) is not running or not answering")),
     }
+}
+
+// ---- Keeping a local model loaded -----------------------------------------------------------
+
+/// The provider whose server is Ollama (`KINDS`), the one that unloads idle models on a timer.
+const OLLAMA: &str = "trio-ollama";
+/// How long a keep-alive request may take. The turn just used the model, so it is loaded and
+/// Ollama answers at once; a model that must load again is not waited for.
+const KEEP_WARM: Duration = Duration::from_secs(5);
+
+/// A `keep_alive` Ollama takes (https://docs.ollama.com/faq): a duration such as `30m`, `1h` or
+/// `90s`, a number of seconds, a negative number (stay loaded) or `0` (unload at once).
+pub fn keep_alive_ok(v: &str) -> bool {
+    let d = v.strip_prefix('-').unwrap_or(v);
+    let digits = d.strip_suffix(['s', 'm', 'h']).unwrap_or(d);
+    (1..=6).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The body of the request that sets how long Ollama keeps `name` loaded: no prompt, so Ollama
+/// only loads the model (if it must) and restarts its unload timer with `keep_alive`.
+fn keep_warm_body(name: &str, keep_alive: &str) -> String {
+    let ka = keep_alive.parse::<i64>().map_or_else(|_| json!(keep_alive), |n| json!(n));
+    json!({ "model": name, "keep_alive": ka }).to_string()
+}
+
+/// After a turn on an Ollama model: keep it loaded for `keep_alive` rather than Ollama's 5
+/// minutes, so the next wake does not load it again. OpenCode talks to Ollama's OpenAI-compatible
+/// endpoint, which has no `keep_alive` (the FAQ lists `/api/generate` and `/api/chat`), so Trio
+/// sends one empty `/api/generate` to the server saved in the agent's `OPENCODE_CONFIG`, which
+/// is always on 127.0.0.1 (`saved_servers`). Bounded by KEEP_WARM; true when Ollama took it.
+pub fn keep_warm(model: Option<&str>, env: &[(String, String)], keep_alive: &str) -> bool {
+    let Some((provider, name)) = model.and_then(|m| m.split_once('/')) else { return false };
+    if provider != OLLAMA || name.is_empty() || !keep_alive_ok(keep_alive) {
+        return false;
+    }
+    let Some((_, path)) = env.iter().find(|(k, _)| k == "OPENCODE_CONFIG") else { return false };
+    let Some(port) = saved_servers(Path::new(path)).into_iter().find(|(id, _, _)| id == provider).map(|(_, p, _)| p) else { return false };
+    fetch_within("127.0.0.1", port, "POST", "/api/generate", Some(&keep_warm_body(name, keep_alive)), None, KEEP_WARM).is_some_and(|(status, _)| status == 200)
 }
 
 static UP: Bg<Vec<(String, Reading)>> = Bg::new(Duration::from_secs(15), check);
@@ -1052,5 +1095,15 @@ mod tests {
         let up = crate::usage::assess(Some(&reading(true, now + 30)), None, 0.0, None, now + 30);
         assert_eq!(up.state, "ok");
         assert!(up.windows.is_empty(), "no quota to show");
+    }
+
+    #[test]
+    fn keep_alive_ok_accepts_only_valid_ollama_durations() {
+        for ok in ["30m", "5m", "120s", "2h", "-1", "0"] {
+            assert!(keep_alive_ok(ok), "{ok}");
+        }
+        for bad in ["", "30d", "abc", "1234567", "-1m-", "30m;rm"] {
+            assert!(!keep_alive_ok(bad), "{bad}");
+        }
     }
 }

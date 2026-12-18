@@ -439,6 +439,13 @@ fn dictation(cu: &egui::Ui, app: &mut TrioApp, snap: &Snapshot, x: &mut f32, act
         let words = crate::dictate::vocabulary(snap.graph.items.iter().map(|i| i.id.as_str()).chain(snap.agents.keys().map(String::as_str)));
         app.chat.dictation.toggle(words);
     }
+    if phase == Phase::Idle {
+        let m = crate::dictate::model();
+        let name = format!("Dictation model: {}", m.label);
+        if action(cu, x, m.label, &name, false) {
+            crate::dictate::set_model(crate::dictate::next_model(m));
+        }
+    }
     if let Some(e) = app.chat.dictation.error.take() {
         app.chat.error = Some(e);
     }

@@ -364,6 +364,10 @@ pub struct Tokens {
     pub cache_read: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_5m: Option<u64>,
     /// Tokens in the context after the run (its last request plus its answer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
@@ -550,6 +554,10 @@ fn claude_tokens(v: &serde_json::Value) -> Option<Tokens> {
         t.output = n(u, "output_tokens");
         t.cache_read = n(u, "cache_read_input_tokens");
         t.cache_write = n(u, "cache_creation_input_tokens");
+        if let Some(cc) = u.get("cache_creation").and_then(|c| c.as_object()) {
+            t.cache_write_1h = cc.get("ephemeral_1h_input_tokens").and_then(serde_json::Value::as_u64);
+            t.cache_write_5m = cc.get("ephemeral_5m_input_tokens").and_then(serde_json::Value::as_u64);
+        }
         let last = u.get("iterations").and_then(|i| i.as_array()).and_then(|a| a.last());
         // Without per-request numbers a one-request run's totals are its context; a longer run's
         // are not, so they are left unknown.
@@ -926,4 +934,13 @@ mod tests {
         assert_eq!(stop_from_limit((5, Some("five_hour".into()))).reason.split(';').next(), Some("hit its 5-hour limit"));
     }
 
+    #[test]
+    fn claude_tokens_parses_1h_and_5m_cache_creation() {
+        let row = r#"{"type":"result","is_error":false,"result":"ok","session_id":"s","usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":500,"cache_creation_input_tokens":300,"cache_creation":{"ephemeral_1h_input_tokens":250,"ephemeral_5m_input_tokens":50}}}"#;
+        let out = parse_output(row, None);
+        let tk = out.tokens.unwrap();
+        assert_eq!(tk.cache_write, Some(300));
+        assert_eq!(tk.cache_write_1h, Some(250));
+        assert_eq!(tk.cache_write_5m, Some(50));
+    }
 }

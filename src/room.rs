@@ -73,9 +73,39 @@ pub struct RoomCfg {
     /// Default 75; 0 turns it off.
     #[serde(default)]
     pub compact_at: Option<f64>,
+    /// How long a Claude agent's prompt cache lives between wakes: `1h` (default) or `5m`. Your
+    /// own `CLAUDE_CODE_PROMPT_CACHE_TTL` or `FORCE_PROMPT_CACHING_5M` wins; `off` leaves it to
+    /// Claude Code.
+    #[serde(default)]
+    pub cache_ttl: Option<String>,
+    /// How long Ollama keeps a local agent's model loaded after its turn (`30m` default, `-1`
+    /// forever, `0` unload at once, `off` leaves Ollama's own default).
+    #[serde(default, deserialize_with = "de_string_or_int")]
+    pub local_keep_alive: Option<String>,
+}
+
+fn de_string_or_int<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Val {
+        Str(String),
+        Int(i64),
+    }
+    Ok(Option::<Val>::deserialize(d)?.map(|v| match v {
+        Val::Str(s) => s,
+        Val::Int(n) => n.to_string(),
+    }))
 }
 
 impl RoomCfg {
+    pub fn warm(&self) -> crate::agent::Warm {
+        let pick = |v: &Option<String>, default: &str| match v.as_deref().map(str::trim) {
+            None => Some(default.to_string()),
+            Some("" | "off") => None,
+            Some(x) => Some(x.to_string()),
+        };
+        crate::agent::Warm { cache_ttl: pick(&self.cache_ttl, "1h"), local_keep_alive: pick(&self.local_keep_alive, "30m") }
+    }
     pub fn compact_at(&self) -> Option<f64> {
         Some(self.compact_at.unwrap_or(75.0)).filter(|p| *p > 0.0 && *p < 100.0)
     }
@@ -1464,7 +1494,7 @@ impl Room {
         let mut prompt = wake_prompt(t, &me, &room, &others, &parts);
         let notes = self.constraint_lines(e);
         if !notes.is_empty() {
-            prompt = format!("[{me}'s constraints on this work. They hold until {me} clears them:\n{}]\n\n{prompt}", notes.join("\n"));
+            prompt = format!("{prompt}\n[{me}'s constraints on this work. They hold until {me} clears them:\n{}]\n", notes.join("\n"));
         }
         self.refresh_agent(t);
         // `@<handle>:<model>` in a message you typed: this run only. An agent's message, and a
@@ -1477,7 +1507,8 @@ impl Room {
             return WakeDecision::Failed(err);
         }
         match self.prepare_write(t, e) {
-            Ok(Some(note)) => prompt = format!("{note}\n\n{prompt}"),
+            // Per-run, so after the stable text (`wake_prompt`); last, it also reads as the newest word.
+            Ok(Some(note)) => prompt = format!("{prompt}\n{note}\n"),
             Ok(None) => {}
             Err(why) => self.record("trio", Body::Status { text: clip(&format!("{} reads only this run: {why}", cap(t)), 160) }),
         }
@@ -1486,6 +1517,7 @@ impl Room {
         let decision = match self.agents.get_mut(t) {
             Some(a) => {
                 a.compact_next = compact;
+                a.warm = self.cfg.warm();
                 let d = a.wake_if_allowed(&prompt, &guard);
                 a.once = None; // used by this run, or dropped with the attempt
                 a.write_next = None;
