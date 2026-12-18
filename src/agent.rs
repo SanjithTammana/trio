@@ -484,7 +484,8 @@ pub fn resumes_bound_session(wake: &[String]) -> bool {
         while j > 0 && BARE.contains(&wake[j - 1].as_str()) {
             j -= 1;
         }
-        j > 0 && wake[j - 1] == "resume"
+        // Codex's subcommand (`exec resume`), not an option's value (`-o resume`).
+        j > 1 && wake[j - 1] == "resume" && wake[j - 2] == "exec"
     })
 }
 
@@ -912,6 +913,7 @@ mod tests {
             v(&["x", "--note", "{session}"]),
             v(&["@codex", "exec", "resume", "--last", "{session}"]),
             v(&["@codex", "exec", "resume", "-m", "{session}"]),
+            v(&["@codex", "exec", "-o", "resume", "{session}"]),
             v(&["@trio", "acp-run", "--session", "{session}", "--session", "other", "--", "x"]),
             v(&["@trio", "acp-run", "--", "agent", "--resume", "{session}"]),
             v(&["{session}"]),

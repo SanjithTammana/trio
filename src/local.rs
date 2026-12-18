@@ -177,6 +177,23 @@ pub fn saved_base(provider: &str, env: &[(String, String)]) -> Option<(String, b
     Some((base, keyed))
 }
 
+/// For a turn on one of Trio's local providers: loopback added to `NO_PROXY` / `no_proxy`, so an
+/// `HTTP_PROXY` in the environment never carries the prompt (or Unsloth's key) through a proxy;
+/// OpenCode's fetch (Bun) honours both (https://bun.com/docs/runtime/networking/fetch).
+pub fn no_proxy(model: Option<&str>) -> Vec<(String, String)> {
+    if model.and_then(account_of).is_none() {
+        return Vec::new();
+    }
+    ["NO_PROXY", "no_proxy"]
+        .iter()
+        .map(|k| {
+            let had = std::env::var(k).unwrap_or_default();
+            let v = [had.as_str(), "127.0.0.1,localhost,::1"].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(",");
+            (k.to_string(), v)
+        })
+        .collect()
+}
+
 /// For a turn on a model of a keyed provider in `OPENCODE_CONFIG`: the `UNSLOTH_API_KEY=<key>`
 /// OpenCode needs when the key is in Trio's file rather than the environment. Set on the agent
 /// process only, at run time.
@@ -826,6 +843,9 @@ mod tests {
         let locked = discover_on(&[maybe_unsloth(u)], "127.0.0.1", None);
         assert!(locked[0].needs_key && locked[0].models.is_empty() && locked[0].label == "Unsloth (:8000)");
         assert!(agents(&locked).is_empty());
+        let np = no_proxy(Some("trio-unsloth-8000/gemma"));
+        assert!(np.len() == 2 && np.iter().all(|(_, v)| v.contains("127.0.0.1") && v.contains("localhost")), "{np:?}");
+        assert!(no_proxy(Some("openrouter/x")).is_empty());
         // A wrong key reads the same.
         assert!(discover_on(&[maybe_unsloth(u)], "127.0.0.1", Some("sk-unsloth-wrong"))[0].needs_key);
     }

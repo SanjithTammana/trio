@@ -269,6 +269,7 @@ pub fn report_local(local: &[LocalAgent], locked: &[String]) -> String {
     out.push_str("\nLocal models (no quota; each runs through OpenCode):\n");
     for l in local {
         let how = match local_bind_args(".", l) {
+            Some(a) if cfg!(windows) && a.iter().any(|x| x.contains('%')) => format!("add (Windows PowerShell 5.1): {}", powershell_line(&a)),
             Some(a) if cfg!(windows) => format!("add (PowerShell): {}", powershell_line(&a)),
             Some(a) => format!("add (bash, zsh): {}", posix_line(&a)),
             None if l.acp.is_none() => format!("needs OpenCode: {OPENCODE_INSTALL}"),
@@ -290,7 +291,19 @@ pub fn powershell_line(args: &[String]) -> String {
     // for Windows PowerShell 5.1 instead (single quotes, `''` for an apostrophe, `\"` for a quote,
     // which 5.1 passes on unescaped).
     if args.iter().any(|a| a.contains('%')) {
-        let q = |a: &String| format!("'{}'", a.replace('\'', "''").replace('"', "\\\""));
+        // PowerShell reads the typographic single quotes as quotes too: each is doubled.
+        let q = |a: &String| {
+            let mut out = String::from("'");
+            for c in a.chars() {
+                match c {
+                    '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => out.extend([c, c]),
+                    '"' => out.push_str("\\\""),
+                    c => out.push(c),
+                }
+            }
+            out.push('\'');
+            out
+        };
         return format!("trio {}", args.iter().map(q).collect::<Vec<_>>().join(" "));
     }
     let quote = |a: &String| -> String {
@@ -501,6 +514,8 @@ mod tests {
         assert_eq!(posix_split(sh.strip_prefix("trio ").unwrap()), args, "{sh}");
         let percent = powershell_line(&["bind".into(), r"C:\%OS%\x".into()]);
         assert!(!percent.contains("--%"), "a %NAME% would be expanded after --%: {percent}");
+        let curly = powershell_line(&["bind".into(), "C:\\%Lab% O\u{2019}Neil\\x".into()]);
+        assert!(curly.contains("O\u{2019}\u{2019}Neil"), "{curly}");
         let report = report_local(&[l], &[]);
         assert!(report.contains(if cfg!(windows) { "add (PowerShell): trio --% bind" } else { "add (bash, zsh): trio bind" }), "{report}");
     }

@@ -147,6 +147,7 @@ fn attempt(opts: &Opts, prompt: &str, session: &mut String) -> Attempt {
     // Unsloth's key, when it is in Trio's file: given to this agent process only, at run time.
     let mut env = opts.env.clone();
     env.extend(crate::local::key_env(opts.model.as_deref(), &opts.env));
+    env.extend(crate::local::no_proxy(opts.model.as_deref()));
     let ready = crate::local::preflight(opts.model.as_deref(), &env).and_then(|()| local_endpoint(&opts.argv, opts.model.as_deref(), &env));
     match ready.and_then(|()| Conn::start(&opts.argv, &env)) {
         Ok(mut c) => {
