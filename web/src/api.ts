@@ -494,3 +494,50 @@ export const fetchMarkdownFile = (relPath: string, signal?: AbortSignal) =>
   fetchJson<FileView>(`/api/file?path=${encodeURIComponent(relPath)}`, signal);
 
 export const fetchGitDiff = (signal?: AbortSignal) => fetchJson<DiffView>('/api/diff', signal);
+
+export interface GroupCfg {
+  folders: string[];
+  context?: string | null;
+  skills: string[];
+}
+
+export const fetchGroups = (signal?: AbortSignal) =>
+  fetchJson<{ groups: Record<string, GroupCfg> }>('/api/groups', signal);
+
+export async function saveGroup(
+  token: string,
+  name: string,
+  folders: string[],
+  context: string,
+  signal?: AbortSignal,
+): Promise<{ groups: Record<string, GroupCfg> }> {
+  const r = await fetch('/api/groups', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, action: 'set', name, folders, context }),
+    signal,
+  });
+  if (!r.ok) {
+    const msg = await r.text().catch(() => '');
+    throw new Error(msg.trim() || `groups: ${r.status}`);
+  }
+  return r.json();
+}
+
+export async function removeGroup(
+  token: string,
+  name: string,
+  signal?: AbortSignal,
+): Promise<{ groups: Record<string, GroupCfg> }> {
+  const r = await fetch('/api/groups', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, action: 'remove', name }),
+    signal,
+  });
+  if (!r.ok) {
+    const msg = await r.text().catch(() => '');
+    throw new Error(msg.trim() || `groups: ${r.status}`);
+  }
+  return r.json();
+}

@@ -105,6 +105,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/files", get(files_list_api))
         .route("/api/file", get(file_read_api))
         .route("/api/diff", get(diff_api))
+        .route("/api/groups", get(groups_get).post(groups_post))
         .route("/api/detail", get(detail))
         .route("/api/events", get(events))
         .route("/api/say", post(say))
@@ -403,6 +404,72 @@ async fn diff_api(State(app): State<Arc<App>>) -> Response {
             (StatusCode::INTERNAL_SERVER_ERROR, "could not compute diff").into_response()
         }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not compute diff").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct GroupsPostReq {
+    token: String,
+    action: String,
+    name: String,
+    #[serde(default)]
+    folders: Vec<String>,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    skills: Option<Vec<String>>,
+}
+
+async fn groups_get(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::groups::list(&root)
+    })
+    .await;
+    match res {
+        Ok(Ok(groups)) => Json(serde_json::json!({ "groups": groups })).into_response(),
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/groups GET failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not read groups").into_response()
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not read groups").into_response(),
+    }
+}
+
+async fn groups_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<GroupsPostReq>) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        match r.action.as_str() {
+            "set" => crate::groups::upsert_patch(&root, &r.name, r.folders, r.context, r.skills),
+            "remove" => crate::groups::remove(&root, &r.name),
+            _ => Err("action must be `set` or `remove`".into()),
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(groups)) => {
+            let rev = {
+                let mut room = app.room.lock().expect("room lock");
+                room.cfg.groups = groups.clone();
+                room.rev = room.rev.wrapping_add(1);
+                room.rev
+            };
+            let _ = app.tx.send(rev);
+            Json(serde_json::json!({ "groups": groups })).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not update groups").into_response(),
     }
 }
 

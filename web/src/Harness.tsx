@@ -5,16 +5,20 @@ import {
   fetchConfig,
   fetchContext,
   fetchGitDiff,
+  fetchGroups,
   fetchMarkdownFile,
   fetchMarkdownList,
   fetchSpend,
   fetchTools,
+  removeGroup,
   saveConfig,
+  saveGroup,
   type AutomateReport,
   type CacheReport,
   type ContextSlice,
   type DiffView,
   type FileView,
+  type GroupCfg,
   type SafeConfig,
   type SafeConfigPatch,
   type SpendReport,
@@ -31,6 +35,11 @@ export function Harness({ room, token }: { room: string; token: string }) {
   const [tools, setTools] = useState<CardState<ToolInventory>>(initCard);
   const [automate, setAutomate] = useState<CardState<AutomateReport>>(initCard);
   const [config, setConfig] = useState<CardState<SafeConfig>>(initCard);
+  const [groups, setGroups] = useState<CardState<Record<string, GroupCfg>>>(initCard);
+  const [grpName, setGrpName] = useState('');
+  const [grpFolders, setGrpFolders] = useState('');
+  const [grpCtx, setGrpCtx] = useState('');
+  const [grpMsg, setGrpMsg] = useState<string | null>(null);
   const [files, setFiles] = useState<CardState<string[]>>(initCard);
   const [selectedFile, setSelectedFile] = useState<string>('');
   const [fileView, setFileView] = useState<FileView | null>(null);
@@ -80,6 +89,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
     setTools((p) => ({ ...p, loading: true, error: null }));
     setAutomate((p) => ({ ...p, loading: true, error: null }));
     setConfig((p) => ({ ...p, loading: true, error: null }));
+    setGroups((p) => ({ ...p, loading: true, error: null }));
     setFiles((p) => ({ ...p, loading: true, error: null }));
 
     // Server REPORT_SEM allows 2 concurrent report jobs; stagger into pairs so we never 503 ourselves.
@@ -97,7 +107,40 @@ export function Harness({ room, token }: { room: string; token: string }) {
       runCard(fetchConfig, setConfig, signal),
       runCard((sig) => fetchMarkdownList(sig).then((r) => r.files), setFiles, signal),
     ]);
+    if (signal.aborted) return;
+    await runCard((sig) => fetchGroups(sig).then((r) => r.groups), setGroups, signal);
   }, []);
+
+  const onSaveGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = grpName.trim();
+    if (!name) {
+      setGrpMsg('Enter a group name.');
+      return;
+    }
+    const folders = grpFolders.split(',').map((s) => s.trim()).filter(Boolean);
+    setGrpMsg(null);
+    try {
+      const res = await saveGroup(token, name, folders, grpCtx.trim());
+      setGroups({ data: res.groups, error: null, loading: false });
+      setGrpName('');
+      setGrpFolders('');
+      setGrpCtx('');
+      setGrpMsg('Saved group.');
+    } catch (err) {
+      setGrpMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const onRemoveGroup = async (name: string) => {
+    setGrpMsg(null);
+    try {
+      const res = await removeGroup(token, name);
+      setGroups({ data: res.groups, error: null, loading: false });
+    } catch (err) {
+      setGrpMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const applyPatch = async (patch: SafeConfigPatch) => {
     setSaving(true);
@@ -202,7 +245,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
   };
 
   const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
-  const anyLoading = spend.loading || cache.loading || tools.loading || automate.loading;
+  const anyLoading = spend.loading || cache.loading || tools.loading || automate.loading || config.loading || groups.loading || files.loading;
 
   return (
     <section className="harness" aria-label="Harness analytics and configuration">
@@ -435,6 +478,33 @@ export function Harness({ room, token }: { room: string; token: string }) {
             </ul>
           ) : (
             !tools.error && <p className="harness-muted">Probing tool catalog…</p>
+          )}
+        </article>
+
+        <article className="harness-card harness-wide">
+          <h3>Workspace Groups</h3>
+          <form className="harness-form" onSubmit={(e) => void onSaveGroup(e)}>
+            <input type="text" value={grpName} onChange={(e) => setGrpName(e.target.value)} placeholder="Group name (e.g. backend)" aria-label="Group name" />
+            <input type="text" value={grpFolders} onChange={(e) => setGrpFolders(e.target.value)} placeholder="Folders comma-separated (e.g. src, tests)" aria-label="Group folders" />
+            <input type="text" value={grpCtx} onChange={(e) => setGrpCtx(e.target.value)} placeholder="Optional context note" aria-label="Group context" />
+            <button type="submit" className="harness-btn" disabled={anyLoading}>Save group</button>
+          </form>
+          {grpMsg && <p className="harness-muted" role="status">{grpMsg}</p>}
+          {groups.error && <p className="harness-err" role="alert">{groups.error}</p>}
+          {groups.data && Object.keys(groups.data).length > 0 ? (
+            <ul className="harness-list">
+              {Object.entries(groups.data).map(([name, g]) => (
+                <li key={name}>
+                  <div className="harness-row">
+                    <span><strong>{name}</strong> <code>{g.folders.join(', ') || '(no folders)'}</code></span>
+                    <button type="button" className="harness-badge harness-toggle" onClick={() => void onRemoveGroup(name)}>Remove</button>
+                  </div>
+                  {g.context && <p className="harness-muted">{g.context}</p>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            !groups.error && <p className="harness-muted">No subproject groups configured yet.</p>
           )}
         </article>
 

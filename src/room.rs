@@ -97,6 +97,20 @@ pub struct RoomCfg {
     /// Tool names (e.g. `"gitleaks"`, `"cargo-mutants"`) disabled for this room.
     #[serde(default)]
     pub disabled_tools: Vec<String>,
+    /// Named subproject folder groups with optional context notes and scoped skills.
+    #[serde(default)]
+    pub groups: std::collections::BTreeMap<String, GroupCfg>,
+}
+
+/// A named subproject/folder group inside a Trio room for organizing multi-folder chats.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GroupCfg {
+    #[serde(default)]
+    pub folders: Vec<String>,
+    #[serde(default)]
+    pub context: Option<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 fn de_string_or_int<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
