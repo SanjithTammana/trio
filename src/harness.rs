@@ -270,6 +270,11 @@ fn bind_acp(b: &Bind) -> Result<(String, Vec<String>), String> {
     if let Some(m) = b.model.filter(|m| m.contains('{')) {
         return Err(format!("--model {m}: no {{ }} in a model name"));
     }
+    // Unsloth's key is read at run time (`local::unsloth_key`); a bound --env would store it in
+    // room.toml and put it on the wake's command line.
+    if launch.env.iter().any(|(k, _)| k.eq_ignore_ascii_case(crate::local::UNSLOTH_KEY_ENV)) {
+        return Err(format!("--env {}: not stored with an agent; set it in your environment or save it in ~/.trio/unsloth.key", crate::local::UNSLOTH_KEY_ENV));
+    }
     if b.context.contains('{') {
         return Err(format!("{}: a repository path with {{ in it cannot be put in a wake (it would be filled in)", b.context));
     }

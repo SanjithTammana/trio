@@ -91,6 +91,9 @@ pub struct Tap {
     result: Option<String>,
     message: Option<String>,
     turns: Vec<String>,
+    /// Codex's `thread.started`: the session the run reports it ran in (run accounting checks
+    /// it against the bound one).
+    thread: Option<String>,
     /// A line was too long to read: whatever came before it may not be the outcome.
     lost: bool,
 }
@@ -137,7 +140,13 @@ impl Tap {
             lines.push(m);
         }
         lines.extend(self.turns.iter().map(String::as_str));
-        (!lines.is_empty()).then(|| lines.join("\n"))
+        if lines.is_empty() {
+            return None;
+        }
+        if let Some(t) = &self.thread {
+            lines.insert(0, t);
+        }
+        Some(lines.join("\n"))
     }
 
     fn line(&mut self, line: &str) {
@@ -186,6 +195,7 @@ impl Tap {
                 _ => {}
             },
             Some("turn.completed") | Some("turn.failed") | Some("error") => self.turns.push(line.to_string()),
+            Some("thread.started") => self.thread = Some(line.to_string()),
             _ => {}
         }
     }
@@ -227,6 +237,7 @@ mod tests {
     #[test]
     fn codex_items_count_once_and_the_outcome_is_message_plus_turns() {
         let t = tap(&[
+            r#"{"type":"thread.started","thread_id":"th-1"}"#,
             r#"{"type":"item.started","item":{"type":"command_execution","command":"pytest"}}"#,
             r#"{"type":"item.completed","item":{"type":"command_execution","command":"pytest","exit_code":1}}"#,
             r#"{"type":"item.completed","item":{"type":"file_change","changes":[]}}"#,
@@ -239,6 +250,7 @@ mod tests {
         assert!(o.contains("final") && !o.contains("first") && o.contains("turn.completed"));
         let parsed = crate::usage::parse_output(&o, None);
         assert_eq!(parsed.reply.as_deref(), Some("final"));
+        assert_eq!(parsed.session.as_deref(), Some("th-1"), "the session id survives the capture, for run accounting");
     }
 
     #[test]

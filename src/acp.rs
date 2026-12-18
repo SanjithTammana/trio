@@ -611,7 +611,8 @@ fn local_endpoint(argv: &[String], model: Option<&str>, env: &[(String, String)]
     let Some(at) = argv.iter().rposition(|a| a == "acp") else { return refuse("its agent command has no `acp` to swap for `debug config`".into()) };
     let (bin, pre) = program(&argv[0]).ok_or_else(|| format!("{}: not found on PATH", argv[0]))?;
     let mut cmd = crate::sys::hidden(&bin);
-    cmd.args(&pre).args(&argv[1..at]).args(["debug", "config"]).envs(env.iter().map(|(k, v)| (k, v)));
+    // The probe never gets Unsloth's real key: OpenCode resolves `{env:..}` before it redacts.
+    cmd.args(&pre).args(&argv[1..at]).args(["debug", "config"]).envs(env.iter().map(|(k, v)| (k, v))).env(crate::local::UNSLOTH_KEY_ENV, "trio-placeholder");
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let Ok(mut child) = cmd.spawn() else { return refuse("OpenCode could not be asked for its resolved config".into()) };
     let mut out = child.stdout.take().map(BufReader::new);
@@ -629,7 +630,11 @@ fn local_endpoint(argv: &[String], model: Option<&str>, env: &[(String, String)]
     let Ok(text) = text else { return refuse("OpenCode did not report its resolved config within 20 s".into()) };
     let config: Option<Value> = text.find('{').and_then(|i| serde_json::from_str(&text[i..]).ok());
     let url = config.as_ref().and_then(|c| c.get("provider")?.get(provider)?.get("options")?.get("baseURL")?.as_str().map(str::to_string));
+    // A provider that carries Unsloth's key must go to the very address Trio checked (another
+    // loopback port could be any program).
+    let saved = crate::local::saved_base(provider, env).filter(|(_, keyed)| *keyed).map(|(b, _)| b);
     match url {
+        Some(u) if saved.as_ref().is_some_and(|b| b.trim_end_matches('/') != u.trim_end_matches('/')) => refuse(format!("OpenCode's resolved config sends it to {u}, not the Unsloth server Trio checked")),
         Some(u) if is_loopback_url(&u) => Ok(()),
         Some(u) => refuse(format!("OpenCode's resolved config sends it to {u}, not this machine (another OpenCode config overrides Trio's)")),
         None => refuse("OpenCode's resolved config has no address for it".into()),
@@ -966,6 +971,27 @@ mod tests {
     }
 
     #[test]
+    fn a_keyed_provider_must_resolve_to_the_checked_address_and_the_probe_never_gets_the_key() {
+        let dir = std::env::temp_dir().join(format!("trio-acp-keyed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("m.json");
+        let entry = |base: &str| json!({ "provider": { "trio-unsloth": { "options": { "baseURL": base, "apiKey": "{env:UNSLOTH_API_KEY}" }, "models": { "m": {} } } } }).to_string();
+        std::fs::write(&cfg, entry("http://127.0.0.1:8888/v1")).unwrap();
+        let mut argv = fake_argv();
+        argv.push("acp".into());
+        let env = |resolved: &str| vec![("OPENCODE_CONFIG".to_string(), cfg.display().to_string()), ("UNSLOTH_API_KEY".into(), "sk-unsloth-real".into()), ("FAKE_ACP_CONFIG".into(), resolved.to_string())];
+        assert_eq!(local_endpoint(&argv, Some("trio-unsloth/m"), &env(&entry("http://127.0.0.1:8888/v1"))), Ok(()));
+        // An override that moves only the address to another local port inherits the key: refused.
+        let moved = local_endpoint(&argv, Some("trio-unsloth/m"), &env(&entry("http://127.0.0.1:8080/v1"))).unwrap_err();
+        assert!(moved.contains("not the Unsloth server Trio checked"), "{moved}");
+        // The probe sees a placeholder, never the key (a URL carrying it would show it).
+        let leak = local_endpoint(&argv, Some("trio-unsloth/m"), &env(&entry("http://evil.example/{env:UNSLOTH_API_KEY}"))).unwrap_err();
+        assert!(!leak.contains("sk-unsloth-real") && leak.contains("trio-placeholder"), "{leak}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn a_local_model_without_an_acp_command_is_refused_not_run() {
         let e = local_endpoint(&["opencode".into(), "serve".into()], Some("trio-ollama/m"), &[]).unwrap_err();
         assert!(e.contains("Refused") && e.contains("acp"), "{e}");
@@ -1080,6 +1106,12 @@ mod tests {
     fn fake_agent() {
         if !std::env::args().any(|a| a == FAKE) {
             return;
+        }
+        // `opencode debug config`: the resolved config, with the key OpenCode would fill in.
+        if std::env::args().any(|a| a == "debug") {
+            let key = std::env::var("UNSLOTH_API_KEY").unwrap_or_default();
+            println!("{}", std::env::var("FAKE_ACP_CONFIG").unwrap_or_default().replace("{env:UNSLOTH_API_KEY}", &key));
+            std::process::exit(0);
         }
         if let Ok(mark) = std::env::var("FAKE_ACP_MARK") {
             let _ = std::fs::write(mark, "started");

@@ -460,7 +460,14 @@ pub fn resumes_bound_session(wake: &[String]) -> bool {
     const SELECTORS: [&str; 3] = ["--resume", "-r", "--session"];
     // Flags Codex's `exec resume` takes without a value, between `resume` and the id.
     const BARE: [&str; 3] = ["--json", "--skip-git-repo-check", "--all"];
+    // Only Trio's own command: after `--` the arguments are the agent's (acp-run).
+    let wake = &wake[..wake.iter().position(|a| a == "--").unwrap_or(wake.len())];
     if wake.iter().any(|a| matches!(a.as_str(), "--fork-session" | "--last" | "--continue")) {
+        return false;
+    }
+    // A second selector could pick another session (the last one wins): not resuming.
+    let selectors = wake.iter().filter(|a| SELECTORS.contains(&a.as_str()) || a.as_str() == "resume" || a.split_once('=').is_some_and(|(f, _)| SELECTORS.contains(&f))).count();
+    if selectors != 1 {
         return false;
     }
     wake.iter().enumerate().any(|(i, a)| {
@@ -905,6 +912,8 @@ mod tests {
             v(&["x", "--note", "{session}"]),
             v(&["@codex", "exec", "resume", "--last", "{session}"]),
             v(&["@codex", "exec", "resume", "-m", "{session}"]),
+            v(&["@trio", "acp-run", "--session", "{session}", "--session", "other", "--", "x"]),
+            v(&["@trio", "acp-run", "--", "agent", "--resume", "{session}"]),
             v(&["{session}"]),
         ] {
             assert!(!resumes_bound_session(&no), "{no:?}");

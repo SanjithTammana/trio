@@ -286,6 +286,13 @@ pub fn report_local(local: &[LocalAgent], locked: &[String]) -> String {
 /// command line (the Windows C runtime rules, which Rust's `std::env::args` follows). Only a
 /// `%NAME%` naming a set environment variable would still be expanded; Trio's paths hold none.
 pub fn powershell_line(args: &[String]) -> String {
+    // After `--%` a `%NAME%` naming a set variable is still expanded: such a line is written
+    // for Windows PowerShell 5.1 instead (single quotes, `''` for an apostrophe, `\"` for a quote,
+    // which 5.1 passes on unescaped).
+    if args.iter().any(|a| a.contains('%')) {
+        let q = |a: &String| format!("'{}'", a.replace('\'', "''").replace('"', "\\\""));
+        return format!("trio {}", args.iter().map(q).collect::<Vec<_>>().join(" "));
+    }
     let quote = |a: &String| -> String {
         if !a.is_empty() && !a.contains(|c: char| c.is_whitespace() || c == '"') {
             return a.clone();
@@ -492,6 +499,8 @@ mod tests {
         assert_eq!(crt_split(rest), args, "{ps}");
         let sh = posix_line(&args);
         assert_eq!(posix_split(sh.strip_prefix("trio ").unwrap()), args, "{sh}");
+        let percent = powershell_line(&["bind".into(), r"C:\%OS%\x".into()]);
+        assert!(!percent.contains("--%"), "a %NAME% would be expanded after --%: {percent}");
         let report = report_local(&[l], &[]);
         assert!(report.contains(if cfg!(windows) { "add (PowerShell): trio --% bind" } else { "add (bash, zsh): trio bind" }), "{report}");
     }

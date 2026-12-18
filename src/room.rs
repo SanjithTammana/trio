@@ -2880,6 +2880,14 @@ mod tests {
         room.tick();
         assert_eq!(room.held_for("codex"), 1, "Codex is mid-run: the rerouted message waits for it");
         assert_eq!(room.held[0].for_agent.as_deref(), Some("claude"), "who it was for waits with it");
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(held_path(&root)).unwrap()).unwrap();
+        assert_eq!((saved[0]["for_agent"].as_str(), saved[0]["reason"].as_str().is_some()), (Some("claude"), true), "and outlives a restart: {saved}");
+        // A file from before keeps the note it saved.
+        let mut old = saved[0].clone();
+        old.as_object_mut().unwrap().retain(|k, _| k == "agent" || k == "event");
+        old["handoff"] = serde_json::json!(["This message was for Claude (saved)"]);
+        let old: Held = serde_json::from_value(old).unwrap();
+        assert_eq!(room.held_note(&old), ["This message was for Claude (saved)"]);
         // The room moves on while the wake waits: the packet that goes out says so.
         let branch = Event { id: "git:claude/xf2".into(), at: now(), from: "claude".into(), body: Body::Commit { branch: "claude/xf2".into(), sha: "abc12345".into(), subject: "XF2 parser rewrite".into(), touches: vec![], merged: true, gone: false } };
         append(&room.ledger, &branch).unwrap();

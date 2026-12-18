@@ -76,6 +76,8 @@ const AGENTS_CAP: usize = 80;
 /// file Trio reads back.
 const FILES_KEEP: usize = 40;
 const CONFIG_CAP: usize = 1 << 20;
+/// Entries of `models/` looked at per prune, at most (Trio writes far fewer).
+const PRUNE_SCAN: usize = 4096;
 /// OpenCode's provider ids for Trio's servers start with this.
 pub const PREFIX: &str = "trio-";
 
@@ -165,6 +167,16 @@ pub fn unsloth_key() -> Option<String> {
     valid(read_small(&path)?.trim())
 }
 
+/// The address Trio saved for `provider` in `OPENCODE_CONFIG`, and whether it sends Unsloth's key.
+pub fn saved_base(provider: &str, env: &[(String, String)]) -> Option<(String, bool)> {
+    let (_, path) = env.iter().find(|(k, _)| k == "OPENCODE_CONFIG")?;
+    let v: Value = serde_json::from_str(&read_small(Path::new(path))?).ok()?;
+    let p = v.get("provider")?.get(provider)?;
+    let base = p.pointer("/options/baseURL")?.as_str()?.to_string();
+    let keyed = p.pointer("/options/apiKey").and_then(Value::as_str) == Some(&format!("{{env:{UNSLOTH_KEY_ENV}}}"));
+    Some((base, keyed))
+}
+
 /// For a turn on a model of a keyed provider in `OPENCODE_CONFIG`: the `UNSLOTH_API_KEY=<key>`
 /// OpenCode needs when the key is in Trio's file rather than the environment. Set on the agent
 /// process only, at run time.
@@ -191,11 +203,20 @@ fn listed_limits(body: &str, models: &[String]) -> std::collections::BTreeMap<St
         .collect()
 }
 
-/// Ollama's limit for each model, from `POST /api/show` (https://docs.ollama.com/api): the
-/// `num_ctx` the model is set to run with (`parameters`), else the model's own context length
-/// (`model_info["<architecture>.context_length"]`). Asked in parallel, each bounded by REQUEST.
+/// Ollama's window for each model: the context a loaded model runs with now (`GET /api/ps`,
+/// `context_length`), else the `num_ctx` its Modelfile sets (`POST /api/show`, `parameters`).
+/// Not the model's own maximum: Ollama runs it with a smaller default window unless told
+/// otherwise (https://docs.ollama.com/context-length), so without either it stays unknown.
+/// Asked in parallel, each bounded by REQUEST.
 fn ollama_limits(host: &str, port: u16, models: &[String]) -> std::collections::BTreeMap<String, u64> {
-    std::thread::scope(|s| {
+    let running: std::collections::BTreeMap<String, u64> = request(host, port, "GET", "/api/ps", None)
+        .and_then(|b| serde_json::from_str::<Value>(&b).ok())
+        .and_then(|v| v.get("models").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| Some((m.get("name").or_else(|| m.get("model"))?.as_str()?.to_string(), m.get("context_length")?.as_u64().filter(|n| *n > 0)?)))
+        .collect();
+    let mut out = std::thread::scope(|s| {
         let hs: Vec<_> = models
             .iter()
             .map(|m| {
@@ -205,8 +226,14 @@ fn ollama_limits(host: &str, port: u16, models: &[String]) -> std::collections::
                 })
             })
             .collect();
-        hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
-    })
+        hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect::<std::collections::BTreeMap<String, u64>>()
+    });
+    for (m, n) in running {
+        if models.contains(&m) {
+            out.insert(m, n);
+        }
+    }
+    out
 }
 
 fn ollama_limit(body: &str) -> Option<u64> {
@@ -217,8 +244,7 @@ fn ollama_limit(body: &str) -> Option<u64> {
             (w.next() == Some("num_ctx")).then(|| w.next()?.parse::<u64>().ok()).flatten()
         })
     });
-    let own = || v.get("model_info")?.as_object()?.iter().find(|(k, _)| k.ends_with(".context_length")).and_then(|(_, n)| n.as_u64());
-    set.or_else(own).filter(|n| *n > 0)
+    set.filter(|n| *n > 0)
 }
 
 /// The chat models a list names; None when the body is not a model list at all. Ollama also
@@ -317,6 +343,11 @@ enum Served {
 
 fn serving(port: u16, keyed: bool) -> Served {
     let key = if keyed {
+        // The saved entry is not proof: another server may have the port now. The key goes only
+        // to a server that says it is Unsloth at this moment.
+        if !is_unsloth("127.0.0.1", port) {
+            return Served::Down;
+        }
         match unsloth_key() {
             Some(k) => Some(k),
             None => return Served::NeedsKey,
@@ -384,10 +415,11 @@ pub fn merged_config(existing: Option<&Value>, servers: &[Server]) -> Value {
     providers.retain(|id, _| KINDS.iter().any(|k| id.strip_prefix(PREFIX).is_some_and(|i| i == k.id || k.unsloth.is_some_and(|(u, _)| u == i))));
     for p in providers.values_mut() {
         if let Some(models) = p.get_mut("models").and_then(Value::as_object_mut) {
-            let extra: Vec<String> = models.keys().skip(MODELS_CAP).cloned().collect();
-            for k in extra {
-                models.shift_remove(&k);
-            }
+            let mut n = 0;
+            models.retain(|_, _| {
+                n += 1;
+                n <= MODELS_CAP
+            });
         }
     }
     // A server that wants a key Trio lacks keeps whatever entry it had, like one that is down.
@@ -458,7 +490,10 @@ fn save_at(path: &Path, servers: &[Server], agents: &[Agent]) -> Vec<Option<Path
             write(&p, &agent_config(&all, &a.model)).map(|()| p)
         })
         .collect();
-    prune(&dir, &out);
+    // Every model a server lists now keeps its file, offered as an agent this time or not.
+    let mut keep: Vec<PathBuf> = out.iter().flatten().cloned().collect();
+    keep.extend(servers.iter().flat_map(|s| s.models.iter().map(|m| agent_file(&dir, &format!("{}/{m}", s.provider)))));
+    prune(&dir, &keep);
     out
 }
 
@@ -466,12 +501,13 @@ fn save_at(path: &Path, servers: &[Server], agents: &[Agent]) -> Vec<Option<Path
 /// a while loses its file. Trio does not know here which rooms bind which model, so it keeps by
 /// age; a pruned file comes back at the same path (`agent_file`) once its model is served again,
 /// and until then an agent bound to it could not run anyway.
-fn prune(dir: &Path, kept: &[Option<PathBuf>]) {
+fn prune(dir: &Path, kept: &[PathBuf]) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut old: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .take(PRUNE_SCAN)
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json") && !kept.iter().flatten().any(|k| k == p))
+        .filter(|p| p.extension().is_some_and(|x| x == "json") && !kept.contains(p))
         .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
         .collect();
     old.sort_by_key(|x| std::cmp::Reverse(x.0));
@@ -757,14 +793,16 @@ mod tests {
     #[test]
     fn context_limits_come_from_the_server_when_it_states_them() {
         let o = serve_routes(vec![
-            ("/api/tags", r#"{"models":[{"name":"set:1"},{"name":"own:1"},{"name":"bare:1"}]}"#.into()),
+            ("/api/tags", r#"{"models":[{"name":"set:1"},{"name":"own:1"},{"name":"bare:1"},{"name":"run:1"}]}"#.into()),
+            ("GET /api/ps", r#"{"models":[{"name":"run:1","model":"run:1","context_length":4096},{"name":"elsewhere:1","context_length":8192}]}"#.into()),
+            (r#""model":"run:1""#, r#"{"model_info":{"llama.context_length":131072}}"#.into()),
             (r#""model":"set:1""#, r#"{"parameters":"stop \"x\"\nnum_ctx 32768","model_info":{"qwen3.context_length":40960}}"#.into()),
             (r#""model":"own:1""#, r#"{"model_info":{"general.architecture":"llama","llama.context_length":131072}}"#.into()),
             (r#""model":"bare:1""#, r#"{"model_info":{}}"#.into()),
         ]);
         let v = serve_routes(vec![("/v1/models", r#"{"data":[{"id":"big","max_model_len":8192},{"id":"plain"}]}"#.into())]);
         let found = discover_on(&[kind(o, true), kind(v, false)], "127.0.0.1", None);
-        assert_eq!(found[0].context.iter().map(|(k, n)| (k.as_str(), *n)).collect::<Vec<_>>(), [("own:1", 131072), ("set:1", 32768)], "num_ctx wins; none stated stays unknown");
+        assert_eq!(found[0].context.iter().map(|(k, n)| (k.as_str(), *n)).collect::<Vec<_>>(), [("run:1", 4096), ("set:1", 32768)], "the running window, else num_ctx; a model's own maximum is not its window");
         assert_eq!(found[1].context.get("big"), Some(&8192));
         let c = merged_config(None, &found);
         assert_eq!(c.pointer("/provider/trio-ollama/models/set:1/limit/context").and_then(Value::as_u64), Some(32768));
@@ -825,6 +863,10 @@ mod tests {
         }
         // And the background check counts it as up.
         assert_ne!(serving(u, false), Served::Down);
+        // The saved entry is Unsloth's, but another server has the port now: it never gets the key.
+        let (v, v_seen) = serve_fn(vllm_locked);
+        assert_eq!(serving(v, true), Served::Down);
+        assert!(v_seen.lock().unwrap().iter().all(|r| !r.contains("Authorization")), "no key to a server that is not Unsloth");
         std::fs::remove_dir_all(dir).ok();
     }
 

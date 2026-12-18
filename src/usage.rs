@@ -620,6 +620,10 @@ fn codex_lines(t: &str, rates: Option<(f64, f64, f64)>) -> RunOut {
 /// lasts COOLDOWN_MIN minutes.
 pub fn limit_stop(text: &str, now: DateTime<Local>) -> Option<Stop> {
     let lower = text.to_ascii_lowercase();
+    // The preflight's own verdict comes first: a model id can contain quota words.
+    if lower.contains(MODEL_NOT_SERVED) {
+        return unreachable(text, &lower, now);
+    }
     let hit = lower.contains("usage limit") || (lower.contains("hit your") && lower.contains("limit")) || lower.contains("limit reached") || lower.contains("rate_limit_exceeded") || lower.contains("rate limit exceeded") || lower.contains("quota exceeded") || lower.contains("resource_exhausted") || lower.contains("resource has been exhausted")
         // Out of paid credit (OpenAI-compatible servers: Ollama Cloud's 402, OpenAI's insufficient_quota, OpenRouter).
         || lower.contains("usage credits")
@@ -766,6 +770,8 @@ mod tests {
         assert_eq!(s.until, now.timestamp() + 3600);
         assert!(limit_stop("Error 429: insufficient_quota", now).is_some());
         // A local server that is not running: out for a few minutes, not an hour.
+        let m = limit_stop("Cannot connect to API: the local server on 127.0.0.1:8000 (trio-x) does not serve model rate_limit_exceeded-7b now", now).unwrap();
+        assert!(m.model_only, "a model id with quota words is still only that model: {m:?}");
         let s = limit_stop("session/prompt: Internal error (Cannot connect to API: connect ECONNREFUSED 127.0.0.1:11434)", now).unwrap();
         assert_eq!(s.until, now.timestamp() + 300);
         assert!(s.reason.starts_with("its model server did not answer"), "{}", s.reason);
