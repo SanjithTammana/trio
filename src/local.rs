@@ -35,18 +35,34 @@ pub struct Kind {
     pub label: &'static str,
     /// Ollama's own list (`/api/tags`, names as `ollama run` takes them), else OpenAI's.
     pub ollama: bool,
+    /// The provider id and label this port takes when the server on it is Unsloth
+    /// (`is_unsloth`); only then is Unsloth's API key ever sent to it.
+    pub unsloth: Option<(&'static str, &'static str)>,
 }
 
 /// The usual ports (each tool's documented default). 8000 and 8080 are any OpenAI-compatible
 /// server (vLLM, llama.cpp's `llama-server`, LocalAI, …): only a `/v1/models` answer counts.
+/// Unsloth (Studio and Desktop) serves its OpenAI-compatible API on the port it was started
+/// with, "typically 8000 or 8888" (https://unsloth.ai/docs/basics/api); 8888 is also Jupyter's,
+/// so on either port a server counts as Unsloth only when it says so (`is_unsloth`).
 pub const KINDS: &[Kind] = &[
-    Kind { port: 11434, id: "ollama", label: "Ollama", ollama: true },
-    Kind { port: 1234, id: "lmstudio", label: "LM Studio", ollama: false },
-    Kind { port: 8080, id: "local-8080", label: "OpenAI-compatible server (:8080)", ollama: false },
-    Kind { port: 8000, id: "local-8000", label: "OpenAI-compatible server (:8000)", ollama: false },
-    Kind { port: 1337, id: "jan", label: "Jan", ollama: false },
-    Kind { port: 5001, id: "koboldcpp", label: "KoboldCpp", ollama: false },
+    Kind { port: 11434, id: "ollama", label: "Ollama", ollama: true, unsloth: None },
+    Kind { port: 1234, id: "lmstudio", label: "LM Studio", ollama: false, unsloth: None },
+    Kind { port: 8080, id: "local-8080", label: "OpenAI-compatible server (:8080)", ollama: false, unsloth: None },
+    Kind { port: 8000, id: "local-8000", label: "OpenAI-compatible server (:8000)", ollama: false, unsloth: Some(("unsloth-8000", "Unsloth (:8000)")) },
+    Kind { port: 8888, id: "local-8888", label: "OpenAI-compatible server (:8888)", ollama: false, unsloth: Some(("unsloth", "Unsloth")) },
+    Kind { port: 1337, id: "jan", label: "Jan", ollama: false, unsloth: None },
+    Kind { port: 5001, id: "koboldcpp", label: "KoboldCpp", ollama: false, unsloth: None },
 ];
+
+/// Where Unsloth's API key is read from: this environment variable, else the file
+/// `~/.trio/unsloth.key`. OpenCode gets it as `{env:UNSLOTH_API_KEY}` (OpenCode 1.19.6
+/// substitutes `{env:NAME}` in config text, `config/variable.ts`), so the key itself is never
+/// written to room.toml, Trio's OpenCode configs, a log or `trio doctor`'s output.
+pub const UNSLOTH_KEY_ENV: &str = "UNSLOTH_API_KEY";
+/// How to give Trio the key (Unsloth shows a key once, when it is made:
+/// https://unsloth.ai/docs/basics/api).
+pub const UNSLOTH_KEY_FIX: &str = "create a key in Unsloth (your avatar > Settings > API), then set UNSLOTH_API_KEY to it, or save it alone in ~/.trio/unsloth.key readable only by you";
 
 const CONNECT: Duration = Duration::from_millis(300);
 /// The whole request, connect to last byte.
@@ -74,26 +90,90 @@ pub struct Server {
     pub models: Vec<String>,
     /// Each model's context limit in tokens, where the server reports one (`context_limits`).
     pub context: std::collections::BTreeMap<String, u64>,
+    /// It answered with Unsloth's API key: OpenCode sends it too (`{env:UNSLOTH_API_KEY}`).
+    pub keyed: bool,
+    /// Unsloth answered 401 and Trio has no key it accepts: found, but nothing to run yet.
+    pub needs_key: bool,
 }
 
 /// Every known port that answers with a model list, checked in parallel.
 pub fn discover() -> Vec<Server> {
-    discover_on(KINDS, "127.0.0.1")
+    discover_on(KINDS, "127.0.0.1", unsloth_key().as_deref())
 }
 
-pub fn discover_on(kinds: &[Kind], host: &str) -> Vec<Server> {
+/// `key`: Unsloth's API key, sent only to a server that identifies as Unsloth.
+pub fn discover_on(kinds: &[Kind], host: &str, key: Option<&str>) -> Vec<Server> {
     std::thread::scope(|s| {
-        let hs: Vec<_> = kinds.iter().map(|k| s.spawn(move || probe(k, host))).collect();
+        let hs: Vec<_> = kinds.iter().map(|k| s.spawn(move || probe(k, host, key))).collect();
         hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
     })
 }
 
-fn probe(k: &Kind, host: &str) -> Option<Server> {
+fn probe(k: &Kind, host: &str, key: Option<&str>) -> Option<Server> {
     let path = if k.ollama { "/api/tags" } else { "/v1/models" };
-    let body = get(host, k.port, path)?;
-    let models = models_in(&body, k.ollama)?;
-    let context = if k.ollama { ollama_limits(host, k.port, &models) } else { listed_limits(&body, &models) };
-    Some(Server { provider: format!("{PREFIX}{}", k.id), label: k.label.to_string(), base: format!("http://{host}:{}/v1", k.port), port: k.port, models, context })
+    let (status, mut body) = fetch(host, k.port, "GET", path, None, None)?;
+    // Only a port that may be Unsloth is asked who it is, and only Unsloth ever gets the key.
+    let unsloth = k.unsloth.filter(|_| matches!(status, 200 | 401) && is_unsloth(host, k.port));
+    let (id, label) = unsloth.unwrap_or((k.id, k.label));
+    let mut server = Server { provider: format!("{PREFIX}{id}"), label: label.to_string(), base: format!("http://{host}:{}/v1", k.port), port: k.port, ..Server::default() };
+    match status {
+        200 => {}
+        // Unsloth wants `Authorization: Bearer sk-unsloth-…` on every request, and answers 401
+        // without a key it accepts (https://unsloth.ai/docs/basics/api).
+        401 if unsloth.is_some() => match key.and_then(|key| fetch(host, k.port, "GET", path, None, Some(key))) {
+            Some((200, b)) => {
+                body = b;
+                server.keyed = true;
+            }
+            _ => {
+                server.needs_key = true;
+                return Some(server);
+            }
+        },
+        _ => return None,
+    }
+    server.models = models_in(&body, k.ollama)?;
+    server.context = if k.ollama { ollama_limits(host, k.port, &server.models) } else { listed_limits(&body, &server.models) };
+    Some(server)
+}
+
+/// Whether the server on `port` is Unsloth: its OpenAPI schema (`/openapi.json`, which Unsloth
+/// documents beside `/docs`) is titled Unsloth or lists `/v1/systemone`, an endpoint only
+/// Unsloth's API documents (https://unsloth.ai/docs/basics/api). A vLLM or llama.cpp server on
+/// the same port is not, and never sees the key.
+fn is_unsloth(host: &str, port: u16) -> bool {
+    let Some(v) = request(host, port, "GET", "/openapi.json", None).and_then(|b| serde_json::from_str::<Value>(&b).ok()) else { return false };
+    let title = v.pointer("/info/title").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    title.contains("unsloth") || v.pointer("/paths").and_then(Value::as_object).is_some_and(|p| p.contains_key("/v1/systemone"))
+}
+
+/// Unsloth's API key: `UNSLOTH_API_KEY`, else `~/.trio/unsloth.key` (on Unix only when no one
+/// else can read it). A value that could not be one header line is not a key.
+pub fn unsloth_key() -> Option<String> {
+    let valid = |k: &str| (!k.is_empty() && k.len() <= 512 && k.chars().all(|c| c.is_ascii_graphic())).then(|| k.to_string());
+    if let Some(k) = std::env::var(UNSLOTH_KEY_ENV).ok().as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        return valid(k);
+    }
+    let path = crate::paths::trio_home()?.join("unsloth.key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(&path).ok()?.permissions().mode() & 0o077 != 0 {
+            return None;
+        }
+    }
+    valid(read_small(&path)?.trim())
+}
+
+/// For a turn on a model of a keyed provider in `OPENCODE_CONFIG`: the `UNSLOTH_API_KEY=<key>`
+/// OpenCode needs when the key is in Trio's file rather than the environment. Set on the agent
+/// process only, at run time.
+pub fn key_env(model: Option<&str>, env: &[(String, String)]) -> Option<(String, String)> {
+    let provider = model?.split_once('/')?.0;
+    let (_, path) = env.iter().find(|(k, _)| k == "OPENCODE_CONFIG")?;
+    let keyed = saved_servers(Path::new(path)).into_iter().any(|(id, _, keyed)| id == provider && keyed);
+    let set = env.iter().any(|(k, _)| k == UNSLOTH_KEY_ENV) || std::env::var_os(UNSLOTH_KEY_ENV).is_some();
+    (keyed && !set).then(unsloth_key).flatten().map(|k| (UNSLOTH_KEY_ENV.to_string(), k))
 }
 
 /// Context limits an OpenAI-style model list states per model: vLLM's `max_model_len`
@@ -179,13 +259,20 @@ fn get(host: &str, port: u16, path: &str) -> Option<String> {
 
 /// One HTTP/1.1 request to a local port, with a JSON body when given: the body of a 200.
 fn request(host: &str, port: u16, method: &str, path: &str, body: Option<&str>) -> Option<String> {
+    fetch(host, port, method, path, body, None).filter(|(status, _)| *status == 200).map(|(_, b)| b)
+}
+
+/// One HTTP/1.1 request to a local port, with a bearer key when given: (status, body) of a
+/// complete response.
+fn fetch(host: &str, port: u16, method: &str, path: &str, body: Option<&str>, bearer: Option<&str>) -> Option<(u16, String)> {
     let start = Instant::now();
     let addr: SocketAddr = format!("{host}:{port}").parse().ok()?;
     let mut s = TcpStream::connect_timeout(&addr, CONNECT).ok()?;
     let left = || REQUEST.saturating_sub(start.elapsed()).max(Duration::from_millis(1));
     s.set_write_timeout(Some(left())).ok()?;
+    let auth = bearer.map(|k| format!("Authorization: Bearer {k}\r\n")).unwrap_or_default();
     let send = body.map(|b| format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len())).unwrap_or_else(|| "\r\n".into());
-    s.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n{send}").as_bytes()).ok()?;
+    s.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n{auth}{send}").as_bytes()).ok()?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -217,24 +304,41 @@ fn complete(raw: &[u8]) -> bool {
     head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| body.len() >= n)
 }
 
-/// The server answers HTTP with its model list (a port that accepts and then hangs does not).
-/// The models a server serves now (OpenAI's `/v1/models`, which Ollama serves too); None when
-/// it does not answer with a model list.
-fn serving(port: u16) -> Option<Vec<String>> {
-    listed(&get("127.0.0.1", port, "/v1/models")?, false)
+/// What a server says now when asked for its model list.
+#[derive(Debug, PartialEq)]
+enum Served {
+    /// The models it serves (OpenAI's `/v1/models`, which Ollama serves too).
+    Models(Vec<String>),
+    /// It answered 401: it is up, and wants a key Trio does not have (or has wrong).
+    NeedsKey,
+    /// No model list (a port that accepts and then hangs counts as down).
+    Down,
+}
+
+fn serving(port: u16, keyed: bool) -> Served {
+    let key = if keyed {
+        match unsloth_key() {
+            Some(k) => Some(k),
+            None => return Served::NeedsKey,
+        }
+    } else {
+        None
+    };
+    match fetch("127.0.0.1", port, "GET", "/v1/models", None, key.as_deref()) {
+        Some((200, body)) => listed(&body, false).map_or(Served::Down, Served::Models),
+        Some((401, _)) => Served::NeedsKey,
+        _ => Served::Down,
+    }
 }
 
 /// The body of a complete `200` response (Content-Length or chunked).
-fn body_of(raw: &[u8]) -> Option<String> {
+fn body_of(raw: &[u8]) -> Option<(u16, String)> {
     let text = String::from_utf8_lossy(raw);
     let (head, body) = text.split_once("\r\n\r\n")?;
-    let status = head.lines().next()?;
-    if status.split_whitespace().nth(1) != Some("200") {
-        return None;
-    }
+    let status: u16 = head.lines().next()?.split_whitespace().nth(1)?.parse().ok()?;
     let chunked = head.lines().any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked"));
     if !chunked {
-        return Some(body.to_string());
+        return Some((status, body.to_string()));
     }
     let mut out = String::new();
     let mut rest = body;
@@ -242,7 +346,7 @@ fn body_of(raw: &[u8]) -> Option<String> {
         let (size, after) = rest.split_once("\r\n")?;
         let n = usize::from_str_radix(size.split(';').next()?.trim(), 16).ok()?;
         if n == 0 {
-            return Some(out);
+            return Some((status, out));
         }
         out.push_str(after.get(..n)?);
         rest = after.get(n..)?.strip_prefix("\r\n")?;
@@ -277,7 +381,7 @@ pub fn agent_config(all: &Value, model: &str) -> Value {
 /// MODELS_CAP models, so rescans never grow it (at most KINDS × MODELS_CAP models in all).
 pub fn merged_config(existing: Option<&Value>, servers: &[Server]) -> Value {
     let mut providers = existing.and_then(|e| e.get("provider")).and_then(Value::as_object).cloned().unwrap_or_default();
-    providers.retain(|id, _| KINDS.iter().any(|k| id.strip_prefix(PREFIX) == Some(k.id)));
+    providers.retain(|id, _| KINDS.iter().any(|k| id.strip_prefix(PREFIX).is_some_and(|i| i == k.id || k.unsloth.is_some_and(|(u, _)| u == i))));
     for p in providers.values_mut() {
         if let Some(models) = p.get_mut("models").and_then(Value::as_object_mut) {
             let extra: Vec<String> = models.keys().skip(MODELS_CAP).cloned().collect();
@@ -286,7 +390,8 @@ pub fn merged_config(existing: Option<&Value>, servers: &[Server]) -> Value {
             }
         }
     }
-    for s in servers {
+    // A server that wants a key Trio lacks keeps whatever entry it had, like one that is down.
+    for s in servers.iter().filter(|s| !s.needs_key) {
         let mut models = serde_json::Map::new();
         for m in s.models.iter().take(MODELS_CAP) {
             // A limit the server stated lets OpenCode report the context fill (it sends no
@@ -300,10 +405,19 @@ pub fn merged_config(existing: Option<&Value>, servers: &[Server]) -> Value {
         }
         providers.insert(
             s.provider.clone(),
-            json!({ "npm": "@ai-sdk/openai-compatible", "name": format!("{} (local, found by Trio)", s.label), "options": { "baseURL": s.base }, "models": models }),
+            json!({ "npm": "@ai-sdk/openai-compatible", "name": format!("{} (local, found by Trio)", s.label), "options": options(s), "models": models }),
         );
     }
     json!({ "$schema": "https://opencode.ai/config.json", "provider": providers })
+}
+
+/// A provider's options: its address, and for Unsloth a reference to the key, never the key.
+fn options(s: &Server) -> Value {
+    let mut o = json!({ "baseURL": s.base });
+    if s.keyed {
+        o["apiKey"] = json!(format!("{{env:{UNSLOTH_KEY_ENV}}}"));
+    }
+    o
 }
 
 /// Write the servers found into Trio's OpenCode config, and one config per agent
@@ -373,8 +487,8 @@ fn read_small(p: &Path) -> Option<String> {
     (text.len() <= CONFIG_CAP).then_some(text)
 }
 
-/// (provider id, port) of each server in Trio's config.
-fn saved_servers(path: &Path) -> Vec<(String, u16)> {
+/// (provider id, port, sends Unsloth's key) of each server in Trio's config.
+fn saved_servers(path: &Path) -> Vec<(String, u16, bool)> {
     let Some(v) = read_small(path).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Vec::new() };
     v.get("provider")
         .and_then(Value::as_object)
@@ -383,7 +497,8 @@ fn saved_servers(path: &Path) -> Vec<(String, u16)> {
         .filter_map(|(id, p)| {
             let base = p.pointer("/options/baseURL")?.as_str()?;
             let port = base.strip_prefix("http://127.0.0.1:")?.split('/').next()?.parse().ok()?;
-            id.starts_with(PREFIX).then(|| (id.clone(), port))
+            let keyed = p.pointer("/options/apiKey").and_then(Value::as_str) == Some(&format!("{{env:{UNSLOTH_KEY_ENV}}}"));
+            id.starts_with(PREFIX).then(|| (id.clone(), port, keyed))
         })
         .collect()
 }
@@ -478,7 +593,8 @@ fn check() -> Vec<(String, Reading)> {
     std::thread::scope(|s| {
         let hs: Vec<_> = saved_servers(&path)
             .into_iter()
-            .map(|(id, port)| s.spawn(move || (id, serving(port).is_some())))
+            // A server that wants a key is up; the turn's preflight says what is missing.
+            .map(|(id, port, keyed)| s.spawn(move || (id, serving(port, keyed) != Served::Down)))
             .collect();
         hs.into_iter().filter_map(|h| h.join().ok()).map(|(id, up)| (format!("local:{id}"), reading(up, now))).collect()
     })
@@ -490,14 +606,16 @@ fn check() -> Vec<(String, Reading)> {
 pub fn preflight(model: Option<&str>, env: &[(String, String)]) -> Result<(), String> {
     let Some((provider, _)) = model.and_then(|m| m.split_once('/')).filter(|(p, _)| p.starts_with(PREFIX)) else { return Ok(()) };
     let Some((_, path)) = env.iter().find(|(k, _)| k == "OPENCODE_CONFIG") else { return Ok(()) };
-    let Some(port) = saved_servers(Path::new(path)).into_iter().find(|(id, _)| id == provider).map(|(_, p)| p) else { return Ok(()) };
+    let Some((port, keyed)) = saved_servers(Path::new(path)).into_iter().find(|(id, _, _)| id == provider).map(|(_, p, k)| (p, k)) else { return Ok(()) };
     let name = model.and_then(|m| m.split_once('/')).map_or("", |(_, n)| n);
     // Worded so `usage::limit_stop` reads it as out for now and the message goes to a stand-in.
-    match serving(port) {
-        Some(models) if models.iter().any(|m| m == name) => Ok(()),
+    match serving(port, keyed) {
+        Served::Models(models) if models.iter().any(|m| m == name) => Ok(()),
         // Only this model is out (`usage::MODEL_NOT_SERVED`): other models on the server stay in.
-        Some(_) => Err(format!("Cannot connect to API: the local server on 127.0.0.1:{port} ({provider}) {}{name} now (not loaded, or removed)", crate::usage::MODEL_NOT_SERVED)),
-        None => Err(format!("Cannot connect to API: ECONNREFUSED 127.0.0.1:{port}: the local model server ({provider}) is not running or not answering")),
+        Served::Models(_) => Err(format!("Cannot connect to API: the local server on 127.0.0.1:{port} ({provider}) {}{name} now (not loaded, or removed)", crate::usage::MODEL_NOT_SERVED)),
+        // Up, but locked: not an outage (no stand-in timer), a step for the human.
+        Served::NeedsKey => Err(format!("the local server on 127.0.0.1:{port} ({provider}) needs an API key: {UNSLOTH_KEY_FIX}")),
+        Served::Down => Err(format!("Cannot connect to API: ECONNREFUSED 127.0.0.1:{port}: the local model server ({provider}) is not running or not answering")),
     }
 }
 
@@ -563,8 +681,57 @@ mod tests {
         port
     }
 
+    /// An HTTP server on an ephemeral port answering each request with `answer(request)`, and
+    /// keeping every request it got.
+    fn serve_fn(answer: fn(&str) -> (u16, String)) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    let mut req = [0u8; 4096];
+                    let n = c.read(&mut req).unwrap_or(0);
+                    let text = String::from_utf8_lossy(&req[..n]).to_string();
+                    log.lock().unwrap().push(text.clone());
+                    let (status, b) = answer(&text);
+                    let _ = c.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{b}", b.len()).as_bytes());
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    const KEY: &str = "sk-unsloth-test-0123456789";
+
+    /// Unsloth as its API docs describe it: a model list only with `Authorization: Bearer`.
+    fn unsloth(req: &str) -> (u16, String) {
+        if req.starts_with("GET /openapi.json") {
+            return (200, r#"{"openapi":"3.1.0","info":{"title":"Unsloth Studio API"},"paths":{"/v1/models":{},"/v1/systemone":{}}}"#.into());
+        }
+        if req.starts_with("GET /v1/models") && req.contains(&format!("Authorization: Bearer {KEY}")) {
+            return (200, r#"{"object":"list","data":[{"id":"gemma-4-26B-A4B-it-GGUF","loaded":true}]}"#.into());
+        }
+        (401, r#"{"detail":"Unauthorized"}"#.into())
+    }
+
+    /// A vLLM server started with its own key, on a port Unsloth also uses.
+    fn vllm_locked(req: &str) -> (u16, String) {
+        if req.starts_with("GET /openapi.json") {
+            return (200, r#"{"openapi":"3.1.0","info":{"title":"FastAPI"},"paths":{"/v1/models":{}}}"#.into());
+        }
+        (401, "{}".into())
+    }
+
+    fn maybe_unsloth(port: u16) -> Kind {
+        Kind { port, id: "local-8000", label: "OpenAI-compatible server (:8000)", ollama: false, unsloth: Some(("unsloth-8000", "Unsloth (:8000)")) }
+    }
+
     fn kind(port: u16, ollama: bool) -> Kind {
-        Kind { port, id: if ollama { "ollama" } else { "lmstudio" }, label: if ollama { "Ollama" } else { "LM Studio" }, ollama }
+        Kind { port, id: if ollama { "ollama" } else { "lmstudio" }, label: if ollama { "Ollama" } else { "LM Studio" }, ollama, unsloth: None }
     }
 
     #[test]
@@ -576,7 +743,7 @@ mod tests {
         // A port nobody listens on: refused at once, never waited on.
         let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let t = Instant::now();
-        let found = discover_on(&[kind(o, true), kind(l, false), kind(web, false), kind(err, false), kind(closed, false)], "127.0.0.1");
+        let found = discover_on(&[kind(o, true), kind(l, false), kind(web, false), kind(err, false), kind(closed, false)], "127.0.0.1", None);
         assert!(t.elapsed() < REQUEST + Duration::from_millis(500));
         assert_eq!(found.iter().map(|s| (s.provider.as_str(), s.models.clone())).collect::<Vec<_>>(), [("trio-ollama", vec!["qwen3:8b".to_string()]), ("trio-lmstudio", vec!["qwen/qwen3-30b-a3b".to_string()])]);
         assert_eq!(found[0].base, format!("http://127.0.0.1:{o}/v1"), "OpenCode talks to Ollama's OpenAI-compatible /v1");
@@ -596,7 +763,7 @@ mod tests {
             (r#""model":"bare:1""#, r#"{"model_info":{}}"#.into()),
         ]);
         let v = serve_routes(vec![("/v1/models", r#"{"data":[{"id":"big","max_model_len":8192},{"id":"plain"}]}"#.into())]);
-        let found = discover_on(&[kind(o, true), kind(v, false)], "127.0.0.1");
+        let found = discover_on(&[kind(o, true), kind(v, false)], "127.0.0.1", None);
         assert_eq!(found[0].context.iter().map(|(k, n)| (k.as_str(), *n)).collect::<Vec<_>>(), [("own:1", 131072), ("set:1", 32768)], "num_ctx wins; none stated stays unknown");
         assert_eq!(found[1].context.get("big"), Some(&8192));
         let c = merged_config(None, &found);
@@ -604,6 +771,61 @@ mod tests {
         assert_eq!(c.pointer("/provider/trio-ollama/models/set:1/limit/output").and_then(Value::as_u64), Some(0), "OpenCode's default for no output limit");
         assert!(c.pointer("/provider/trio-ollama/models/bare:1/limit").is_none(), "unknown stays unknown");
         assert!(c.pointer("/provider/trio-lmstudio/models/plain/limit").is_none());
+    }
+
+    #[test]
+    fn unsloth_is_found_by_what_it_says_and_only_it_gets_the_key() {
+        let (u, u_seen) = serve_fn(unsloth);
+        let (v, v_seen) = serve_fn(vllm_locked);
+        let found = discover_on(&[maybe_unsloth(u), maybe_unsloth(v)], "127.0.0.1", Some(KEY));
+        assert_eq!(found.len(), 1, "a locked server that is not Unsloth is not offered: {found:?}");
+        let s = &found[0];
+        assert_eq!((s.provider.as_str(), s.label.as_str(), s.keyed, s.needs_key), ("trio-unsloth-8000", "Unsloth (:8000)", true, false));
+        assert_eq!(s.models, ["gemma-4-26B-A4B-it-GGUF"]);
+        assert!(v_seen.lock().unwrap().iter().all(|r| !r.contains(KEY)), "the key never goes to another server");
+        assert!(u_seen.lock().unwrap().iter().any(|r| r.contains(KEY)));
+        // Without a key: found, and says what it needs.
+        let locked = discover_on(&[maybe_unsloth(u)], "127.0.0.1", None);
+        assert!(locked[0].needs_key && locked[0].models.is_empty() && locked[0].label == "Unsloth (:8000)");
+        assert!(agents(&locked).is_empty());
+        // A wrong key reads the same.
+        assert!(discover_on(&[maybe_unsloth(u)], "127.0.0.1", Some("sk-unsloth-wrong"))[0].needs_key);
+    }
+
+    #[test]
+    fn unsloths_key_is_never_written_and_a_401_reads_as_needs_key() {
+        let (u, _) = serve_fn(unsloth);
+        let found = discover_on(&[maybe_unsloth(u)], "127.0.0.1", Some(KEY));
+        let dir = std::env::temp_dir().join(format!("trio-unsloth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("local.json");
+        let ag = agents(&found);
+        let paths = save_at(&path, &found, &ag);
+        let model_file = paths[0].clone().unwrap();
+        for f in [&path, &model_file] {
+            let text = std::fs::read_to_string(f).unwrap();
+            assert!(!text.contains(KEY), "{}", f.display());
+            assert!(text.contains("{env:UNSLOTH_API_KEY}"), "OpenCode reads the key from the environment: {text}");
+        }
+        assert!(env(&model_file).iter().all(|e| !e.contains(KEY)), "nor in the wake's --env (room.toml)");
+        let report = crate::doctor::report_local(&[], &["Unsloth (:8000)".into()]);
+        assert!(!report.contains(KEY) && report.contains("needs an API key"), "{report}");
+        // Preflight against a server that answers 401: not "down", not an outage timer.
+        let e = vec![("OPENCODE_CONFIG".to_string(), model_file.display().to_string())];
+        let unkeyed = dir.join("plain.json");
+        let plain = Server { keyed: false, ..found[0].clone() };
+        std::fs::write(&unkeyed, merged_config(None, &[plain]).to_string()).unwrap();
+        let err = preflight(Some("trio-unsloth-8000/gemma-4-26B-A4B-it-GGUF"), &[("OPENCODE_CONFIG".into(), unkeyed.display().to_string())]).unwrap_err();
+        assert!(err.contains("needs an API key") && !err.contains(KEY), "{err}");
+        assert!(crate::usage::limit_stop(&err, chrono::Local::now()).is_none(), "a locked server is not out for now: {err}");
+        // The keyed entry: with no key in this process the check says the same, without asking.
+        if unsloth_key().is_none() {
+            assert!(preflight(Some("trio-unsloth-8000/gemma-4-26B-A4B-it-GGUF"), &e).unwrap_err().contains("needs an API key"));
+        }
+        // And the background check counts it as up.
+        assert_ne!(serving(u, false), Served::Down);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -659,7 +881,7 @@ mod tests {
             drop(c);
         });
         let t = Instant::now();
-        assert!(discover_on(&[kind(port, true)], "127.0.0.1").is_empty());
+        assert!(discover_on(&[kind(port, true)], "127.0.0.1", None).is_empty());
         assert!(t.elapsed() < REQUEST + Duration::from_millis(500), "{:?}", t.elapsed());
     }
 
@@ -680,7 +902,7 @@ mod tests {
         std::fs::write(&f, third.to_string()).unwrap();
         let mut saved = saved_servers(&f);
         saved.sort();
-        assert_eq!(saved, [("trio-lmstudio".to_string(), 1234), ("trio-ollama".to_string(), 11434)]);
+        assert_eq!(saved, [("trio-lmstudio".to_string(), 1234, false), ("trio-ollama".to_string(), 11434, false)]);
         std::fs::remove_dir_all(dir).ok();
     }
 

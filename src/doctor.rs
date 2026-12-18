@@ -199,11 +199,26 @@ pub struct LocalAgent {
 /// What `trio doctor` and `trio harnesses` find besides the presets: the local models (their
 /// servers written to Trio's OpenCode config) and the installed ACP agents.
 pub fn local_agents() -> Vec<LocalAgent> {
+    local_scan().0
+}
+
+/// The local models found, and the labels of servers found that want an API key Trio lacks
+/// (Unsloth answering 401).
+pub fn local_scan() -> (Vec<LocalAgent>, Vec<String>) {
     let servers = crate::local::discover();
+    let locked: Vec<String> = servers.iter().filter(|s| s.needs_key).map(|s| s.label.clone()).collect();
     let agents = crate::local::agents(&servers);
     let paths = crate::local::save(&servers, &agents);
     let opencode = crate::acp::which("opencode").map(|p| crate::acp::Found { id: "opencode".into(), name: "OpenCode".into(), argv: vec![p.display().to_string(), "acp".into()], path: p }.agent());
-    agents.into_iter().zip(paths).map(|(agent, path)| LocalAgent { agent, acp: opencode.clone(), env: path.as_deref().map(crate::local::env).unwrap_or_default() }).collect()
+    (agents.into_iter().zip(paths).map(|(agent, path)| LocalAgent { agent, acp: opencode.clone(), env: path.as_deref().map(crate::local::env).unwrap_or_default() }).collect(), locked)
+}
+
+/// A server found that wants an API key, as a `trio doctor --json` row.
+pub fn locked_row(label: &str) -> serde_json::Value {
+    serde_json::json!({
+        "name": "unsloth", "label": label, "agent": true, "state": "needs-key", "path": serde_json::Value::Null,
+        "detail": format!("{label} found, needs an API key"), "fix": crate::local::UNSLOTH_KEY_FIX, "harness": "acp", "usage": "unmetered/local",
+    })
 }
 
 /// The `trio bind` arguments that add a local model.
@@ -239,12 +254,19 @@ pub fn local_row(l: &LocalAgent) -> serde_json::Value {
 const OPENCODE_INSTALL: &str = "npm install -g opencode-ai";
 
 /// The local models found, as rows under the report.
-pub fn report_local(local: &[LocalAgent]) -> String {
+pub fn report_local(local: &[LocalAgent], locked: &[String]) -> String {
+    let mut out = String::new();
+    for label in locked {
+        out.push_str(&format!("\n{label} found, needs an API key: {}\n", crate::local::UNSLOTH_KEY_FIX));
+    }
     if local.is_empty() {
+        if !locked.is_empty() {
+            return out;
+        }
         let ports: Vec<String> = crate::local::KINDS.iter().map(|k| k.port.to_string()).collect();
         return format!("\nNo local model server is running (looked on 127.0.0.1 ports {}).\n", ports.join(", "));
     }
-    let mut out = String::from("\nLocal models (no quota; each runs through OpenCode):\n");
+    out.push_str("\nLocal models (no quota; each runs through OpenCode):\n");
     for l in local {
         let how = match local_bind_args(".", l) {
             Some(a) if cfg!(windows) => format!("add (PowerShell): {}", powershell_line(&a)),
@@ -321,7 +343,7 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
     // The tools are checked while the registry is read and the local ports are looked at.
     let (checks, others, local, agy) = std::thread::scope(|s| {
         let o = s.spawn(others);
-        let l = s.spawn(local_agents);
+        let l = s.spawn(local_scan);
         let g = s.spawn(|| if crate::agent::resolve_bin("@agy").is_ok_and(|p| p.is_file()) { crate::agy::groups_now() } else { Vec::new() });
         (check_all(), o.join().expect("others"), l.join().unwrap_or_default(), g.join().unwrap_or_default())
     });
@@ -342,10 +364,11 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         rows.extend(others.iter().flatten().map(|f| {
             serde_json::json!({ "name": f.id, "label": f.name, "agent": true, "state": "found", "path": f.path, "detail": "installed; adding it checks that it speaks ACP and can keep a session", "fix": serde_json::Value::Null, "harness": "acp", "acp": f.agent() })
         }));
-        rows.extend(local.iter().map(local_row));
+        rows.extend(local.0.iter().map(local_row));
+        rows.extend(local.1.iter().map(|l| locked_row(l)));
         println!("{}", serde_json::Value::Array(rows));
     } else {
-        print!("{}{}{}{}", report(&checks), report_agy(&agy), report_others(&others), report_local(&local));
+        print!("{}{}{}{}", report(&checks), report_agy(&agy), report_others(&others), report_local(&local.0, &local.1));
     }
     Ok(())
 }
@@ -378,8 +401,11 @@ mod tests {
         // Without OpenCode the model is shown with the one command that makes it addable.
         let missing = LocalAgent { agent, acp: None, env: ready.env.clone() };
         assert_eq!((local_row(&missing)["state"].as_str(), local_row(&missing)["fix"].as_str()), (Some("needs-opencode"), Some(OPENCODE_INSTALL)));
-        assert!(report_local(&[missing]).contains(OPENCODE_INSTALL));
-        assert!(report_local(&[]).contains("11434"));
+        assert!(report_local(&[missing], &[]).contains(OPENCODE_INSTALL));
+        assert!(report_local(&[], &[]).contains("11434"));
+        let locked = report_local(&[], &["Unsloth".into()]);
+        assert!(locked.contains("Unsloth found, needs an API key") && locked.contains("UNSLOTH_API_KEY"), "{locked}");
+        assert_eq!(locked_row("Unsloth")["state"].as_str(), Some("needs-key"));
     }
 
     /// The Windows C runtime's command-line split (what `trio.exe` sees after `--%`).
@@ -466,7 +492,7 @@ mod tests {
         assert_eq!(crt_split(rest), args, "{ps}");
         let sh = posix_line(&args);
         assert_eq!(posix_split(sh.strip_prefix("trio ").unwrap()), args, "{sh}");
-        let report = report_local(&[l]);
+        let report = report_local(&[l], &[]);
         assert!(report.contains(if cfg!(windows) { "add (PowerShell): trio --% bind" } else { "add (bash, zsh): trio bind" }), "{report}");
     }
 
