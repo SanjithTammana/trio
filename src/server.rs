@@ -106,6 +106,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/file", get(file_read_api))
         .route("/api/diff", get(diff_api))
         .route("/api/groups", get(groups_get).post(groups_post))
+        .route("/api/pr", get(pr_api))
         .route("/api/detail", get(detail))
         .route("/api/events", get(events))
         .route("/api/say", post(say))
@@ -470,6 +471,32 @@ async fn groups_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): J
         }
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not update groups").into_response(),
+    }
+}
+
+async fn pr_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::pr::status(&root)
+    })
+    .await;
+    match res {
+        Ok(Ok(mut st)) => {
+            // Keep review bodies out of unauthenticated loopback status JSON; use `trio pr sync-reviews`.
+            for r in &mut st.reviews {
+                r.body.clear();
+            }
+            Json(st).into_response()
+        }
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/pr failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect pull request").into_response()
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect pull request").into_response(),
     }
 }
 

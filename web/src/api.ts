@@ -541,3 +541,17 @@ export async function removeGroup(
   }
   return r.json();
 }
+
+export interface PrStatus {
+  open: boolean;
+  branch: string;
+  number: number | null;
+  title: string | null;
+  state: string | null;
+  url: string | null;
+  review_decision: string | null;
+  ci: { passed: number; failed: number; pending: number };
+  reviews: { id: string; author: string; state: string; body: string }[];
+}
+
+export const fetchPrStatus = (signal?: AbortSignal) => fetchJson<PrStatus>('/api/pr', signal);

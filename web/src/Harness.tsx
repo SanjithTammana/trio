@@ -8,6 +8,7 @@ import {
   fetchGroups,
   fetchMarkdownFile,
   fetchMarkdownList,
+  fetchPrStatus,
   fetchSpend,
   fetchTools,
   removeGroup,
@@ -19,6 +20,7 @@ import {
   type DiffView,
   type FileView,
   type GroupCfg,
+  type PrStatus,
   type SafeConfig,
   type SafeConfigPatch,
   type SpendReport,
@@ -41,6 +43,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
   const [grpCtx, setGrpCtx] = useState('');
   const [grpMsg, setGrpMsg] = useState<string | null>(null);
   const [files, setFiles] = useState<CardState<string[]>>(initCard);
+  const [pr, setPr] = useState<CardState<PrStatus>>(initCard);
   const [selectedFile, setSelectedFile] = useState<string>('');
   const [fileView, setFileView] = useState<FileView | null>(null);
   const [diffView, setDiffView] = useState<DiffView | null>(null);
@@ -91,6 +94,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
     setConfig((p) => ({ ...p, loading: true, error: null }));
     setGroups((p) => ({ ...p, loading: true, error: null }));
     setFiles((p) => ({ ...p, loading: true, error: null }));
+    setPr((p) => ({ ...p, loading: true, error: null }));
 
     // Server REPORT_SEM allows 2 concurrent report jobs; stagger into pairs so we never 503 ourselves.
     await Promise.all([
@@ -108,7 +112,10 @@ export function Harness({ room, token }: { room: string; token: string }) {
       runCard((sig) => fetchMarkdownList(sig).then((r) => r.files), setFiles, signal),
     ]);
     if (signal.aborted) return;
-    await runCard((sig) => fetchGroups(sig).then((r) => r.groups), setGroups, signal);
+    await Promise.all([
+      runCard((sig) => fetchGroups(sig).then((r) => r.groups), setGroups, signal),
+      runCard(fetchPrStatus, setPr, signal),
+    ]);
   }, []);
 
   const onSaveGroup = async (e: React.FormEvent) => {
@@ -245,7 +252,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
   };
 
   const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
-  const anyLoading = spend.loading || cache.loading || tools.loading || automate.loading || config.loading || groups.loading || files.loading;
+  const anyLoading = spend.loading || cache.loading || tools.loading || automate.loading || config.loading || groups.loading || files.loading || pr.loading;
 
   return (
     <section className="harness" aria-label="Harness analytics and configuration">
@@ -260,6 +267,34 @@ export function Harness({ room, token }: { room: string; token: string }) {
       </div>
 
       <div className="harness-grid">
+        <article className="harness-card">
+          <h3>GitHub PR &amp; CI</h3>
+          {pr.error && <p className="harness-err" role="alert">{pr.error}</p>}
+          {pr.data ? (
+            pr.data.open ? (
+              <>
+                <div className="harness-row">
+                  <span><strong>#{pr.data.number}</strong> {pr.data.title}</span>
+                  <span className="harness-badge">{pr.data.state}</span>
+                </div>
+                <div className="harness-stats" style={{ marginTop: 8 }}>
+                  <div><span>CI Pass</span><strong>{pr.data.ci.passed}</strong></div>
+                  <div><span>CI Fail</span><strong>{pr.data.ci.failed}</strong></div>
+                  <div><span>Pending</span><strong>{pr.data.ci.pending}</strong></div>
+                  <div><span>Reviews</span><strong>{pr.data.reviews.length}</strong></div>
+                </div>
+                {pr.data.review_decision && (
+                  <p className="harness-muted">Decision: <strong>{pr.data.review_decision}</strong></p>
+                )}
+              </>
+            ) : (
+              <p className="harness-muted">No open PR for branch <code>{pr.data.branch}</code>.</p>
+            )
+          ) : (
+            !pr.error && <p className="harness-muted">Checking GitHub PR status…</p>
+          )}
+        </article>
+
         <article className="harness-card">
           <h3>Room Settings</h3>
           {config.error && <p className="harness-err" role="alert">{config.error}</p>}
