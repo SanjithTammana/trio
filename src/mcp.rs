@@ -187,6 +187,7 @@ fn dispatch_tool(room_root: &Path, name: &str, args: &Value) -> Result<Value, To
         "verify_room" => tool_verify_room(room_root, args),
         "list_tools" => tool_list_tools(room_root),
         "suggest_automations" => tool_suggest_automations(room_root, args),
+        "resolve_context" => tool_resolve_context(room_root, args),
         "say" => tool_say(room_root, args),
         "hold" => tool_control(room_root, "hold", args, false),
         "resume" => tool_control(room_root, "resume", args, false),
@@ -310,6 +311,17 @@ fn tool_suggest_automations(room_root: &Path, args: &Value) -> Result<Value, Too
         .clamp(2, 50) as usize;
     let report = crate::automate::analyze(room_root, min_count).map_err(ToolError::Execution)?;
     serde_json::to_value(report).map_err(|e| ToolError::Execution(e.to_string()))
+}
+
+fn tool_resolve_context(room_root: &Path, args: &Value) -> Result<Value, ToolError> {
+    let query = required_str(args, "query")?;
+    let budget = args
+        .get("budget_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(4000)
+        .clamp(256, 32_000) as usize;
+    let slice = crate::context::resolve(room_root, query, budget).map_err(ToolError::Execution)?;
+    serde_json::to_value(slice).map_err(|e| ToolError::Execution(e.to_string()))
 }
 
 fn tool_say(room_root: &Path, args: &Value) -> Result<Value, ToolError> {
@@ -533,6 +545,18 @@ fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "resolve_context",
+            "description": "Just-in-time trait context router: resolves only matching skill cores and matching sibling trait blocks within a token budget.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "budget_tokens": { "type": "integer", "minimum": 256, "maximum": 32000 }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
             "name": "say",
             "description": "Post a message to the Trio room ledger as the room's configured operator identity.",
             "inputSchema": {
@@ -662,7 +686,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names.len(), 12);
+        assert_eq!(names.len(), 13);
         for forbidden in ["merge", "push", "rewind", "approve_gate"] {
             assert!(!names.contains(&forbidden), "unexpected tool {forbidden}");
             let req = json!({
@@ -832,6 +856,28 @@ mod tests {
         .to_string();
         let auto_resp = handle_request(dir.path(), &auto_req).expect("suggest_automations resp");
         assert_eq!(auto_resp["result"]["isError"], false);
+
+        let sk_dir = dir.path().join(".trio").join("skills").join("audit");
+        std::fs::create_dir_all(&sk_dir).expect("mkdir skill");
+        std::fs::write(
+            sk_dir.join("SKILL.md"),
+            "---\nname: audit\ndescription: Security audit\ntriggers: [security, audit]\n---\nRun audit.\n",
+        )
+        .expect("write skill");
+        let ctx_req = json!({
+            "jsonrpc": "2.0",
+            "id": 19,
+            "method": "tools/call",
+            "params": { "name": "resolve_context", "arguments": { "query": "security audit", "budget_tokens": 1000 } }
+        })
+        .to_string();
+        let ctx_resp = handle_request(dir.path(), &ctx_req).expect("resolve_context resp");
+        assert_eq!(ctx_resp["result"]["isError"], false);
+        let ctx_json: Value = serde_json::from_str(
+            ctx_resp["result"]["content"][0]["text"].as_str().expect("ctx text"),
+        )
+        .expect("ctx json");
+        assert_eq!(ctx_json["included"][0]["body"], "Run audit.");
     }
 
     #[test]

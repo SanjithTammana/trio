@@ -100,6 +100,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/cache", get(cache_api))
         .route("/api/tools", get(tools_api))
         .route("/api/automate", get(automate_api))
+        .route("/api/context", get(context_api))
         .route("/api/detail", get(detail))
         .route("/api/events", get(events))
         .route("/api/say", post(say))
@@ -137,11 +138,16 @@ async fn guard(State(app): State<Arc<App>>, req: Request<Body>, next: Next) -> R
 static REPORT_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 async fn spend_api(State(app): State<Arc<App>>) -> Response {
-    let Ok(_permit) = REPORT_SEM.try_acquire() else {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
     };
     let root = app.room.lock().expect("room lock").root.clone();
-    match tokio::task::spawn_blocking(move || crate::spend::summarize(&root)).await {
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::spend::summarize(&root)
+    })
+    .await;
+    match res {
         Ok(Ok(report)) => Json(report).into_response(),
         Ok(Err(e)) => {
             eprintln!("trio: /api/spend failed: {e}");
@@ -155,14 +161,19 @@ async fn spend_api(State(app): State<Arc<App>>) -> Response {
 }
 
 async fn cache_api(State(app): State<Arc<App>>) -> Response {
-    let Ok(_permit) = REPORT_SEM.try_acquire() else {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
     };
     let (root, active_enabled) = {
         let room = app.room.lock().expect("room lock");
         (room.root.clone(), room.cfg.shared_cache.unwrap_or(true))
     };
-    match tokio::task::spawn_blocking(move || crate::cache::status(&root)).await {
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::cache::status(&root)
+    })
+    .await;
+    match res {
         Ok(Ok(st)) => Json(serde_json::json!({
             "room": st.room,
             "enabled": st.enabled,
@@ -184,11 +195,16 @@ async fn cache_api(State(app): State<Arc<App>>) -> Response {
 }
 
 async fn tools_api(State(app): State<Arc<App>>) -> Response {
-    let Ok(_permit) = REPORT_SEM.try_acquire() else {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
     };
     let root = app.room.lock().expect("room lock").root.clone();
-    match tokio::task::spawn_blocking(move || crate::tools::inventory(&root)).await {
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::tools::inventory(&root)
+    })
+    .await;
+    match res {
         Ok(Ok(inv)) => Json(inv).into_response(),
         Ok(Err(e)) => {
             eprintln!("trio: /api/tools failed: {e}");
@@ -202,11 +218,16 @@ async fn tools_api(State(app): State<Arc<App>>) -> Response {
 }
 
 async fn automate_api(State(app): State<Arc<App>>) -> Response {
-    let Ok(_permit) = REPORT_SEM.try_acquire() else {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
     };
     let root = app.room.lock().expect("room lock").root.clone();
-    match tokio::task::spawn_blocking(move || crate::automate::analyze(&root, 2)).await {
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::automate::analyze(&root, 2)
+    })
+    .await;
+    match res {
         Ok(Ok(report)) => Json(report).into_response(),
         Ok(Err(e)) => {
             eprintln!("trio: /api/automate failed: {e}");
@@ -215,6 +236,38 @@ async fn automate_api(State(app): State<Arc<App>>) -> Response {
         Err(e) => {
             eprintln!("trio: /api/automate task panicked: {e}");
             (StatusCode::INTERNAL_SERVER_ERROR, "could not analyze automations").into_response()
+        }
+    }
+}
+
+async fn context_api(State(app): State<Arc<App>>, Query(params): Query<HashMap<String, String>>) -> Response {
+    let q = params.get("q").map(|s| s.trim()).unwrap_or("");
+    if q.is_empty() {
+        return (StatusCode::BAD_REQUEST, "missing query parameter `q`").into_response();
+    }
+    let budget = params
+        .get("budget")
+        .and_then(|b| b.parse::<usize>().ok())
+        .unwrap_or(4000);
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let query = q.to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::context::resolve(&root, &query, budget)
+    })
+    .await;
+    match res {
+        Ok(Ok(slice)) => Json(slice).into_response(),
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/context failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not resolve context").into_response()
+        }
+        Err(e) => {
+            eprintln!("trio: /api/context task panicked: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not resolve context").into_response()
         }
     }
 }
