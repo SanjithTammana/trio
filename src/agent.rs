@@ -214,6 +214,8 @@ struct Run {
     write: Option<crate::write::WriteRun>,
     /// It resumed a session whose running totals its output reports (`usage::Totals`).
     cumulative: bool,
+    /// This run started from a rewind (forked or fresh session), so a new session id is adopted.
+    was_rewind: bool,
 }
 
 /// A finished run. `reply` is set only for a successful, complete answer; anything else is a
@@ -235,6 +237,10 @@ pub struct Reaped {
     pub tokens: Option<crate::usage::Tokens>,
     /// The session's running totals after it (a resumed Claude or Codex session).
     pub totals: Option<crate::usage::Totals>,
+    /// The session id the run reported (e.g. Claude's `session_id` or Codex's `thread_id`).
+    pub session: Option<String>,
+    /// True when this run was the first wake after a rewind (forked or fresh session).
+    pub rewound: bool,
 }
 
 /// A run's stdout as captured: its first `OUT_CAP` bytes, whether that was all, the last
@@ -273,7 +279,7 @@ impl Reaped {
             Some((t, true)) if !t.trim().is_empty() => (Some(t), None),
             _ => (None, Some("finished without a reply".into())),
         };
-        Self { exit, reply, problem, cost: None, stop: None, write: None, live: Default::default(), tokens: None, totals: None }
+        Self { exit, reply, problem, cost: None, stop: None, write: None, live: Default::default(), tokens: None, totals: None, session: None, rewound: false }
     }
 }
 
@@ -302,6 +308,8 @@ pub struct CliAgent {
     pub write_next: Option<crate::write::WriteRun>,
     /// Compact the session's context at the start of the next run only (`Compact`).
     pub compact_next: Option<Compact>,
+    /// Rewind context for the next run only (cleared after the attempt).
+    pub rewind_next: Option<RewindWake>,
     /// The session's running totals after its last run, to take this run's share from.
     pub totals: Option<crate::usage::Totals>,
     /// The Codex session log found for this agent's session, so it is searched for once.
@@ -318,10 +326,16 @@ pub struct Compact {
     pub window: Option<u64>,
 }
 
+/// How the first wake after a rewind resumes or forks its session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindWake {
+    pub session: Option<String>,
+}
+
 impl CliAgent {
     pub fn new(name: &str, hue: &'static str, cfg: AgentConfig) -> Self {
         let mirror = FileMirror(cfg.transcript.clone());
-        Self { name: name.to_string(), hue, cfg, mirror, run: None, once: None, write_next: None, compact_next: None, totals: None, codex_log: None }
+        Self { name: name.to_string(), hue, cfg, mirror, run: None, once: None, write_next: None, compact_next: None, rewind_next: None, totals: None, codex_log: None }
     }
 
     /// Reap a finished run once. The reply is the run's own `{out}` file when the template has
@@ -383,6 +397,8 @@ impl CliAgent {
         r.totals = totals;
         r.write = run.write.take();
         r.live = run.live.lock().map(|l| l.clone()).unwrap_or_default();
+        r.session = parsed.session;
+        r.rewound = run.was_rewind;
         if code != 0 {
             let plain = if parsed.structured { "" } else { text.as_str() };
             // A structured report (Claude's watchdog) names the window and exact reset; else the text.
@@ -521,12 +537,33 @@ impl Agent for CliAgent {
         // the lock existed (or edited by hand) gets it too. A write run carries its own edits.
         let preset = self.cfg.harness(&self.name);
         wake = preset.locked(&wake, self.write_next.is_some()).map_err(|e| format!("not run: {e}"))?;
+        let mut was_rewind = false;
+        let mut session_override: Option<String> = None;
+        if let Some(rw) = self.rewind_next.take() {
+            was_rewind = true;
+            session_override = rw.session.filter(|s| !s.is_empty());
+            match preset.name {
+                "claude" => {
+                    if !wake.iter().any(|a| a == "--fork-session") {
+                        wake.push("--fork-session".into());
+                    }
+                }
+                "acp" => {
+                    wake = strip_flag_before(&wake, "--session", Some("--"));
+                }
+                "antigravity" => {
+                    wake = strip_flag_before(&wake, "-r", None);
+                }
+                _ => {}
+            }
+        }
+        let effective_session = session_override.as_deref().unwrap_or(&self.cfg.session);
         // Running totals come back only from a resumed session, and are only told apart when the
         // wake names the bound session (`--last` or a fork could be another thread each time).
-        let cumulative = !self.cfg.session.is_empty() && resumes_bound_session(&wake) && matches!(preset.name, "claude" | "codex");
+        let cumulative = !effective_session.is_empty() && resumes_bound_session(&wake) && matches!(preset.name, "claude" | "codex");
         let (w, compact_env) = compacting(preset.name, wake, self.compact_next.take());
         wake = w;
-        if self.cfg.session.is_empty() && wake.iter().any(|a| a.contains("{session}")) {
+        if effective_session.is_empty() && wake.iter().any(|a| a.contains("{session}")) {
             return Err("no session bound".into());
         }
         // A prompt passed as an argument must fit the OS command line (32K chars on Windows).
@@ -542,7 +579,7 @@ impl Agent for CliAgent {
         let out_path = file.as_ref().map(|f| f.display().to_string()).unwrap_or_default();
         let argv: Vec<String> = wake
             .iter()
-            .map(|a| a.replace("{session}", &self.cfg.session).replace("{out}", &out_path).replace("{prompt}", prompt))
+            .map(|a| a.replace("{session}", effective_session).replace("{out}", &out_path).replace("{prompt}", prompt))
             .collect();
         let (bin, args) = argv.split_first().ok_or("no wake command configured")?;
         let bin = resolve_bin(bin)?;
@@ -626,9 +663,33 @@ impl Agent for CliAgent {
             let kept = tail.len() - cut;
             Captured { head: String::from_utf8_lossy(&buf).into_owned(), complete: rest == 0, tail: String::from_utf8_lossy(&tail[cut..]).into_owned(), contiguous: kept == rest, outcome: tap.outcome() }
         });
-        self.run = Some(Run { child, tree, out, live, err, file: if uses_file { file } else { None }, exit: None, model, write: self.write_next.take(), cumulative });
+        self.run = Some(Run { child, tree, out, live, err, file: if uses_file { file } else { None }, exit: None, model, write: self.write_next.take(), cumulative, was_rewind });
         Ok(())
     }
+}
+
+/// Remove `flag` and its value (or `flag=...`) from `wake`, stopping at `stop_at` (such as `--`).
+fn strip_flag_before(wake: &[String], flag: &str, stop_at: Option<&str>) -> Vec<String> {
+    let mut out = Vec::with_capacity(wake.len());
+    let mut i = 0;
+    let eq = format!("{flag}=");
+    while i < wake.len() {
+        if stop_at.is_some_and(|s| wake[i] == s) {
+            out.extend_from_slice(&wake[i..]);
+            break;
+        }
+        if wake[i] == flag {
+            i += 2;
+            continue;
+        }
+        if wake[i].starts_with(&eq) {
+            i += 1;
+            continue;
+        }
+        out.push(wake[i].clone());
+        i += 1;
+    }
+    out
 }
 
 /// A wake asked to compact first (`Compact`): Claude's as an environment variable for the run,
@@ -981,5 +1042,14 @@ mod tests {
     fn unknown_transcript_reads_busy() {
         assert!(FileMirror(Some(PathBuf::from("Z:/nope/never.jsonl"))).busy());
         assert!(!FileMirror(None).busy());
+    }
+
+    #[test]
+    fn strip_flag_before_removes_session_flags_for_fresh_rewind_wakes() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let acp = v(&["@trio", "acp-run", "--session", "s1", "--cwd", ".", "--", "opencode", "--session", "keep"]);
+        assert_eq!(strip_flag_before(&acp, "--session", Some("--")), v(&["@trio", "acp-run", "--cwd", ".", "--", "opencode", "--session", "keep"]));
+        let agy = v(&["@agy", "-p={prompt}", "-r", "conv1", "--mode", "plan"]);
+        assert_eq!(strip_flag_before(&agy, "-r", None), v(&["@agy", "-p={prompt}", "--mode", "plan"]));
     }
 }

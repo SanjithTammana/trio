@@ -75,6 +75,8 @@ type RoomsSlot = Arc<Mutex<Option<Result<Vec<crate::model::RoomSummary>, String>
 
 /// A note sent and not yet answered: item, text, and Some(taken) once the server replies.
 pub type PendingNote = (String, String, Arc<Mutex<Option<bool>>>);
+/// Result of a background rewind request: `(msg_id, Ok(()) | Err((dirty, msg)))`.
+pub type RewindSlot = Arc<Mutex<Option<(String, Result<(), (bool, String)>)>>>;
 
 pub struct TrioApp {
     client: Client,
@@ -115,6 +117,12 @@ pub struct TrioApp {
     pick_open: Option<String>,
     /// (item, message) for the last refusal.
     pub steer_error: Arc<Mutex<Option<(String, String)>>>,
+    /// Rewind UI state in the message detail panel: `(msg_id, force_after_dirty)`.
+    pub rewind_confirm: Option<(String, bool)>,
+    pub rewind_busy: bool,
+    pub rewind_error: Option<(String, String)>,
+    pub rewind_done: RewindSlot,
+    pub rewind_close: bool,
 }
 
 impl TrioApp {
@@ -167,6 +175,11 @@ impl TrioApp {
             pick_open: None,
             pick_page: 0,
             steer_error: Arc::default(),
+            rewind_confirm: None,
+            rewind_busy: false,
+            rewind_error: None,
+            rewind_done: Arc::default(),
+            rewind_close: false,
         }
     }
 
@@ -391,7 +404,10 @@ impl eframe::App for TrioApp {
                 pui.painter().rect_filled(close_rect, 6.0, t.sunk);
             }
             paint::centered(pui.painter(), close_rect, "×", theme::sans(18.0), if hit.hot() { t.ink } else { t.ink3 });
-            if hit.clicked() {
+            if self.rewind_close {
+                self.rewind_close = false;
+                self.close(false, now);
+            } else if hit.clicked() {
                 let pointer = hit.pointer();
                 self.close(pointer, now);
             } else if let Some(nav) = nav {

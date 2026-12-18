@@ -104,6 +104,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/agent", post(agent_model))
         .route("/api/gate", post(gate))
         .route("/api/control", post(control))
+        .route("/api/rewind", post(rewind))
         // An attachment streams in as raw bytes; the handler enforces the room's limit itself.
         .route("/api/attach", post(attach).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/attachments", post(attachments))
@@ -415,6 +416,26 @@ async fn gate(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<Gat
     match change(&app, |room| room.decide(&r.name, &r.id, r.approve)) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::CONFLICT, e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RewindReq {
+    token: String,
+    id: String,
+    #[serde(default)]
+    force: bool,
+}
+
+/// Rewind the room to an earlier message, restoring affected worktrees.
+async fn rewind(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<RewindReq>) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match change(&app, |room| room.rewind(&r.id, r.force)) {
+        Ok(report) => Json(report).into_response(),
+        Err(crate::room::RewindError::Dirty(e)) => (StatusCode::CONFLICT, e).into_response(),
+        Err(crate::room::RewindError::Other(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
 }
 

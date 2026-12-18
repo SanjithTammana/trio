@@ -396,6 +396,35 @@ impl Window {
     }
 }
 
+/// Error returned when a rewind cannot proceed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RewindError {
+    Dirty(String),
+    Other(String),
+}
+
+impl std::fmt::Display for RewindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Dirty(s) | Self::Other(s) => f.write_str(s),
+        }
+    }
+}
+
+/// Result of a completed rewind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RewindReport {
+    pub target: String,
+    pub restored: Vec<String>,
+    pub undo_refs: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct RewindResume {
+    session: Option<String>,
+    summary: String,
+}
+
 /// An event read this tick: whether it came from the ledger, its stable position, and its byte
 /// offset when it came from the ledger.
 type Fresh = (Event, bool, u64, Option<u64>);
@@ -493,6 +522,10 @@ pub struct Room {
     /// Handoff packets already given, as (agent, session, item), so a moved task's history goes
     /// to its new agent once.
     packets: std::collections::HashSet<(String, String, String)>,
+    /// Visible git worktree snapshots recorded in the ledger, for dirty checks and rewind.
+    snapshots: Vec<(u64, Event)>,
+    /// Agents whose next wake should fork/reset from a rewind point with a handoff packet.
+    rewind_pending: HashMap<String, RewindResume>,
     /// Every prompt a wake built, for the tests.
     #[cfg(test)]
     prompts: Vec<(String, String)>,
@@ -645,6 +678,8 @@ impl Room {
             compacted: Default::default(),
             contract_sent: HashMap::new(),
             packets: Default::default(),
+            snapshots: Vec::new(),
+            rewind_pending: HashMap::new(),
             #[cfg(test)]
             prompts: Vec::new(),
             triggers: HashMap::new(),
@@ -878,10 +913,12 @@ impl Room {
             // Arrival positions start over in each process. With a saved mark, history up to it
             // arrives first and the rest after the new mark, so what came in while Trio was
             // closed is the catch-up. Without one, all history is the baseline.
+            let me = self.me();
+            let (fresh, rewound_pending) = filter_rewound(fresh, &me);
             let restored = self.restored.take();
             let same = restored.as_ref().is_none_or(|m| self.same_ledger(m));
-            let (old, new): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|(e, _, pos, off)| restored.as_ref().is_none_or(|m| self.before_mark(m, e, *pos, *off, same)));
-            changed = self.apply_batch(old);
+            let (old, new): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|(e, _, pos, off, _)| restored.as_ref().is_none_or(|m| self.before_mark(m, e, *pos, *off, same)));
+            changed = self.apply_batch_filtered(old);
             // The mark this process starts from is the saved one, not what was just read: rows
             // read now but past the saved mark stay unread (a replay, too, starts from it).
             let mut mark = self.seen_now();
@@ -890,7 +927,10 @@ impl Room {
                 (mark.ledger, mark.ledger_head) = if same { (m.ledger, m.ledger_head) } else { (Some(0), crate::source::head_print(&self.ledger, 0)) };
             }
             self.seen = Some(mark);
-            changed |= self.apply_batch(new);
+            changed |= self.apply_batch_filtered(new);
+            for (agent, rw) in rewound_pending {
+                self.rewind_pending.insert(agent, rw);
+            }
         } else {
             changed = self.apply_batch(fresh);
         }
@@ -954,7 +994,12 @@ impl Room {
         }
     }
 
-    fn apply_batch(&mut self, mut fresh: Vec<Fresh>) -> bool {
+    fn apply_batch(&mut self, fresh: Vec<Fresh>) -> bool {
+        let tagged = fresh.into_iter().map(|(e, l, p, o)| (e, l, p, o, false)).collect();
+        self.apply_batch_filtered(tagged)
+    }
+
+    fn apply_batch_filtered(&mut self, mut fresh: Vec<(Event, bool, u64, Option<u64>, bool)>) -> bool {
         let mut changed = false;
         // A row that reuses an id replaces the earlier one, so within one batch only the last
         // version in source order counts, at the first version's position: the same result as
@@ -977,8 +1022,22 @@ impl Room {
             drop(last);
         }
         fresh.sort_by(|a, b| crate::gitwatch::replay_at(&a.0).cmp(crate::gitwatch::replay_at(&b.0)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
-        for (e, from_ledger, pos, offset) in fresh {
+        let me = self.me();
+        for (e, from_ledger, pos, offset, hidden) in fresh {
+            if hidden {
+                if let Body::RunFinished { agent, cost: Some(c), .. } = &e.body {
+                    self.spend.insert(e.id.clone(), (e.at.get(..10).unwrap_or("").to_string(), agent.clone(), *c));
+                }
+                continue;
+            }
             let new_line = self.live && from_ledger && !self.graph.has_event(&e.id) && offset.is_none_or(|o| o >= self.route_from);
+            if new_line
+                && matches!(e.body, Body::Rewound { .. })
+                && e.from == me
+                && e.id.starts_with('l')
+            {
+                self.replay = true;
+            }
             let route = new_line && matches!(e.body, Body::Message { .. });
             // A resume read as it is written is the human saying go on: the wakes it releases
             // start a fresh hop count. Replayed history never refills the budget.
@@ -1087,6 +1146,9 @@ impl Room {
         }
         self.graph.apply_at(&e, Some(pos), &self.derivers);
         self.arrival += 1;
+        if matches!(e.body, Body::Snapshot { .. }) {
+            self.snapshots.push((self.arrival, e.clone()));
+        }
         window.push(e, self.arrival);
         true
     }
@@ -1443,11 +1505,15 @@ impl Room {
         let others: Vec<String> = self.order.iter().filter(|o| *o != t).cloned().collect();
         let session = self.agents.get(t).map(|a| a.cfg.session.clone()).unwrap_or_default();
         let resumes = self.resumes(t);
+        let rewind_pending = self.rewind_pending.get(t).cloned();
         let mut packet = handoff.to_vec();
-        if packet.is_empty() && e.from == me {
+        if let Some(rw) = &rewind_pending {
+            let head = format!("The room was rewound to an earlier message ({}). Earlier turns after that point were discarded and worktree files were restored. Continue from here.", rw.summary);
+            packet = self.packet(head, t, e);
+        } else if packet.is_empty() && e.from == me {
             packet = self.moved_packet(t, &session, e);
         }
-        let last = if resumes && packet.is_empty() { self.last_run(t, &session) } else { None };
+        let last = if resumes && packet.is_empty() && rewind_pending.is_none() { self.last_run(t, &session) } else { None };
         let (mut lines, unshown) = match last {
             Some(pos) => self.new_since(pos, t),
             None => (recent.to_vec(), 0),
@@ -1481,15 +1547,34 @@ impl Room {
             Ok(None) => {}
             Err(why) => self.record("trio", Body::Status { text: clip(&format!("{} reads only this run: {why}", cap(t)), 160) }),
         }
+        let pre_snap = if let Some(w) = self.agents.get(t).and_then(|a| a.write_next.as_ref()) {
+            let rk = crate::paths::room_key(&self.root);
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            match crate::rewind::snapshot_worktree(&w.wt.path, &w.wt.repo, &rk, &format!("pre-{nanos}-{}-{}", e.id, w.wt.branch), &format!("trio snapshot before {} on {}", t, w.wt.branch)) {
+                Ok(snap) => Some((snap, w.item.clone(), w.wt.repo.display().to_string(), w.wt.path.display().to_string(), w.wt.branch.clone())),
+                Err(err) => {
+                    self.record("trio", Body::Status { text: clip(&format!("{} reads only this run: pre-run snapshot failed ({err})", cap(t)), 160) });
+                    if let Some(a) = self.agents.get_mut(t) {
+                        a.write_next = None;
+                        a.once = None;
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
         #[cfg(test)]
         self.prompts.push((t.to_string(), prompt.clone()));
         let decision = match self.agents.get_mut(t) {
             Some(a) => {
                 a.compact_next = compact;
+                a.rewind_next = rewind_pending.as_ref().map(|rw| crate::agent::RewindWake { session: rw.session.clone() });
                 let d = a.wake_if_allowed(&prompt, &guard);
                 a.once = None; // used by this run, or dropped with the attempt
                 a.write_next = None;
                 a.compact_next = None;
+                a.rewind_next = None;
                 d
             }
             None => WakeDecision::Disabled,
@@ -1499,6 +1584,9 @@ impl Room {
                 self.started.insert(t.to_string(), Instant::now());
                 self.triggers.insert(t.to_string(), e.clone());
                 self.deliver(&e.id, t);
+                if let Some((snap, item, repo, worktree, branch)) = pre_snap {
+                    self.record("trio", Body::Snapshot { phase: "before_run".into(), trigger: e.id.clone(), agent: t.to_string(), item, repo, worktree, branch, git_ref: snap.git_ref, head: snap.head, tree: snap.tree });
+                }
                 if let Some(c) = compact {
                     let fill = self.context_of(t).and_then(crate::usage::Tokens::fill).unwrap_or(0.0);
                     self.record("trio", Body::Status { text: clip(&format!("{}'s context is {fill:.0}% full: it compacts before this task (at {}%)", cap(t), c.pct), 120) });
@@ -1576,15 +1664,25 @@ impl Room {
     /// a run that answered) or leave it at a gate (`supervised`, or a run that did not answer).
     fn after_write(&mut self, t: &str, w: Option<crate::write::WriteRun>, answer: Option<&str>) {
         let Some(w) = w else { return };
-        let (tree, parent, files) = match w.wt.snapshot() {
+        let snap = w.wt.snapshot();
+        let after_tree = crate::rewind::worktree_tree(&w.wt.path).ok();
+        let (tree, parent, files) = match snap {
             Ok(Some(x)) => x,
-            Ok(None) => return,
+            Ok(None) => {
+                if let Some((head, tree)) = after_tree {
+                    self.record("trio", Body::Snapshot { phase: "after_run".into(), trigger: String::new(), agent: t.to_string(), item: w.item, repo: w.wt.repo.display().to_string(), worktree: w.wt.path.display().to_string(), branch: w.wt.branch, git_ref: String::new(), head, tree });
+                }
+                return;
+            }
             Err(err) => return self.record("trio", Body::Status { text: clip(&format!("{}'s changes on {} could not be read: {err}", cap(t), w.wt.branch), 160) }),
         };
-        let gate = crate::write::Gate { agent: t.to_string(), item: w.item, repo: w.wt.repo, parent, tree, files, summary: answer.unwrap_or("(no answer)").to_string() };
+        let gate = crate::write::Gate { agent: t.to_string(), item: w.item.clone(), repo: w.wt.repo.clone(), parent, tree, files, summary: answer.unwrap_or("(no answer)").to_string() };
         if answer.is_some() && w.mode == crate::write::Mode::Worktree {
             let _ = self.commit_gate(&gate);
             return;
+        }
+        if let Some((head, tree)) = after_tree {
+            self.record("trio", Body::Snapshot { phase: "after_run".into(), trigger: String::new(), agent: t.to_string(), item: w.item, repo: w.wt.repo.display().to_string(), worktree: w.wt.path.display().to_string(), branch: w.wt.branch.clone(), git_ref: String::new(), head, tree });
         }
         self.record("trio", Body::Status { text: clip(&format!("{} changed {files} file(s) on {}: approve or reject it in the status island", cap(t), w.wt.branch), 160) });
         self.gates.insert(gate.name(), gate);
@@ -1601,6 +1699,20 @@ impl Room {
             Err(err) => format!("{}'s changes on {branch} not committed: {err}", cap(&g.agent)),
         };
         self.record("trio", Body::Status { text: clip(&text, 160) });
+        if res.is_ok()
+            && let Ok(folder) = crate::write::Worktree::folder(&g.agent, &g.item)
+        {
+            let wt_path = match self.cfg.worktrees.as_deref() {
+                Some(d) => self.root.join(d).join(&folder),
+                None => crate::paths::worktree(&self.root, &folder).unwrap_or_default(),
+            };
+            if wt_path.join(".git").exists()
+                && let Ok((head, tree)) = crate::rewind::worktree_tree(&wt_path)
+                && tree == g.tree
+            {
+                self.record("trio", Body::Snapshot { phase: "after_run".into(), trigger: String::new(), agent: g.agent.clone(), item: g.item.clone(), repo: g.repo.display().to_string(), worktree: wt_path.display().to_string(), branch, git_ref: String::new(), head, tree });
+            }
+        }
         res.map(|_| ())
     }
 
@@ -2111,6 +2223,16 @@ impl Room {
                     self.undeliver(&e.id, &n); // it never answered: the message is not delivered
                 }
                 self.ran(&n, r.tokens.as_ref(), r.totals.as_ref());
+                if r.rewound && r.exit == 0 {
+                    self.rewind_pending.remove(&n);
+                    if let Some(new_sid) = r.session.as_ref().filter(|s| !s.is_empty()) {
+                        if let Some(a) = self.agents.get_mut(&n) {
+                            a.cfg.session = new_sid.clone();
+                        }
+                        self.run_session.insert(n.clone(), new_sid.clone());
+                        save_agent_session(&self.root, &n, new_sid);
+                    }
+                }
                 self.record(&n, Body::RunFinished { agent: n.clone(), exit: r.exit, secs, cost: r.cost, tokens: r.tokens.clone(), totals: r.totals.clone() });
                 if let Some(s) = r.live.summary() {
                     self.record("trio", Body::Status { text: clip(&format!("{}: {s}", cap(&n)), 160) });
@@ -2190,7 +2312,7 @@ impl Room {
     /// The chat view: the newest `limit` messages and run events, oldest first.
     pub fn messages(&self, limit: usize) -> Vec<MessageView<'_>> {
         let mut out: Vec<&Event> = self.chat.events().filter(|e| match &e.body {
-            Body::Claim { .. } | Body::Verdict { .. } => false,
+            Body::Claim { .. } | Body::Verdict { .. } | Body::Snapshot { .. } => false,
             Body::Status { text } if text.is_empty() && e.id.ends_with("#status") => false,
             _ => true,
         }).collect();
@@ -2269,6 +2391,241 @@ impl Room {
 
     pub fn hop(&self) -> u32 {
         self.hop
+    }
+    /// Rewind the room to message `msg_id`: restore affected worktrees from the snapshot taken
+    /// before the first write run after `msg_id`, drop later gates/holds, and append a `Rewound`
+    /// event so replay hides everything after `msg_id`.
+    pub fn rewind(&mut self, msg_id: &str, force: bool) -> Result<RewindReport, RewindError> {
+        if self.any_running() {
+            return Err(RewindError::Other("an agent is currently running; wait or pause first".into()));
+        }
+        let (target_arrival, target_from, target_summary) = self
+            .chat
+            .rows
+            .iter()
+            .find(|(_, e)| e.id == msg_id && matches!(e.body, Body::Message { .. }))
+            .map(|(a, e)| (*a, e.from.clone(), e.summary()))
+            .ok_or_else(|| RewindError::Other(format!("message {msg_id} not found")))?;
+        let has_later = self
+            .chat
+            .rows
+            .iter()
+            .any(|(a, e)| *a > target_arrival && !matches!(e.body, Body::Snapshot { .. } | Body::Rewound { .. }))
+            || self.snapshots.iter().any(|(a, _)| *a > target_arrival);
+        if !has_later {
+            return Err(RewindError::Other("nothing after that message to rewind".into()));
+        }
+
+        // Group snapshots after `target_arrival` by (repo, worktree, branch):
+        // first `before_run` is the restore target; last snapshot of any phase is the dirty-check baseline.
+        struct WtPlan {
+            repo: String,
+            worktree: String,
+            branch: String,
+            restore: Option<(String, String, String)>,
+            last: (String, String),
+        }
+        let mut plans: Vec<WtPlan> = Vec::new();
+        for (arr, ev) in &self.snapshots {
+            if *arr <= target_arrival {
+                continue;
+            }
+            let Body::Snapshot { phase, repo, worktree, branch, git_ref, head, tree, .. } = &ev.body else { continue };
+            let idx = if let Some(i) = plans.iter().position(|p| p.repo == *repo && p.worktree == *worktree && p.branch == *branch) {
+                i
+            } else {
+                plans.push(WtPlan { repo: repo.clone(), worktree: worktree.clone(), branch: branch.clone(), restore: None, last: (head.clone(), tree.clone()) });
+                plans.len() - 1
+            };
+            plans[idx].last = (head.clone(), tree.clone());
+            if phase == "before_run" && plans[idx].restore.is_none() && !git_ref.is_empty() {
+                plans[idx].restore = Some((git_ref.clone(), head.clone(), tree.clone()));
+            }
+        }
+
+        if !force {
+            for p in &plans {
+                let wt = Path::new(&p.worktree);
+                if wt.join(".git").exists() {
+                    let (cur_head, cur_tree, cur_index_tree) = crate::rewind::worktree_fingerprint(wt).map_err(RewindError::Other)?;
+                    let head_tree = crate::rewind::git_env(wt, &["rev-parse", "HEAD^{tree}"], &[]).map_err(RewindError::Other)?;
+                    if cur_head != p.last.0 || cur_tree != p.last.1 || (cur_index_tree != p.last.1 && cur_index_tree != head_tree) {
+                        return Err(RewindError::Dirty(format!("{} has uncommitted or external changes since Trio last ran", p.branch)));
+                    }
+                }
+            }
+        }
+
+        let rk = crate::paths::room_key(&self.root);
+        for p in &plans {
+            let Some((target_ref, _, _)) = &p.restore else {
+                return Err(RewindError::Other(format!("cannot rewind {}: no pre-run snapshot exists after {msg_id}", p.branch)));
+            };
+            let wt = Path::new(&p.worktree);
+            let repo = Path::new(&p.repo);
+            if wt.join(".git").exists() {
+                crate::rewind::preflight_restore(wt, repo, &p.branch, &rk, target_ref).map_err(RewindError::Other)?;
+            }
+        }
+
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let mut undo_refs = Vec::new();
+        let mut restored = Vec::new();
+        for p in &plans {
+            let Some((target_ref, _, _)) = &p.restore else { continue };
+            let wt = Path::new(&p.worktree);
+            let repo = Path::new(&p.repo);
+            if !wt.join(".git").exists() {
+                continue;
+            }
+            let undo_tag = format!("rewind-{stamp}-{}", p.branch);
+            let undo = crate::rewind::snapshot_worktree(wt, repo, &rk, &undo_tag, &format!("trio undo snapshot before rewind to {msg_id}"))
+                .map_err(RewindError::Other)?;
+            append(
+                &self.ledger,
+                &Event {
+                    id: String::new(),
+                    at: now(),
+                    from: "trio".into(),
+                    body: Body::Snapshot {
+                        phase: "before_rewind".into(),
+                        trigger: msg_id.to_string(),
+                        agent: String::new(),
+                        item: String::new(),
+                        repo: p.repo.clone(),
+                        worktree: p.worktree.clone(),
+                        branch: p.branch.clone(),
+                        git_ref: undo.git_ref.clone(),
+                        head: undo.head.clone(),
+                        tree: undo.tree.clone(),
+                    },
+                },
+            )
+            .map_err(|e| RewindError::Other(e.to_string()))?;
+            undo_refs.push(undo.git_ref);
+            crate::rewind::restore_worktree(wt, repo, &p.branch, &rk, target_ref)
+                .map_err(RewindError::Other)?;
+            restored.push(p.branch.clone());
+        }
+
+        let mut sessions: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        for (arr, ev) in &self.chat.rows {
+            if *arr > target_arrival {
+                continue;
+            }
+            if let Body::RunStarted { agent, session: Some(s), .. } = &ev.body
+                && !s.is_empty()
+            {
+                sessions.insert(agent.clone(), s.clone());
+            }
+        }
+        for name in &self.order {
+            if !sessions.contains_key(name)
+                && let Some(a) = self.agents.get(name)
+                && !a.cfg.session.is_empty()
+            {
+                sessions.insert(name.clone(), a.cfg.session.clone());
+            }
+        }
+
+        if !restored.is_empty() {
+            let before = self.gates.len();
+            self.gates.retain(|_, g| !restored.iter().any(|b| g.branch().ok().as_deref() == Some(b.as_str())));
+            if self.gates.len() != before {
+                self.save_gates();
+            }
+        }
+        let held_before = self.held.len();
+        self.held.retain(|h| self.chat.rows.iter().any(|(a, ev)| *a <= target_arrival && ev.id == h.event.id));
+        if self.held.len() != held_before {
+            self.save_held();
+        }
+
+        let summary = format!("rewound to {target_from}: {}", clip(&target_summary, 80));
+        append(
+            &self.ledger,
+            &Event {
+                id: String::new(),
+                at: now(),
+                from: self.me(),
+                body: Body::Rewound { target: msg_id.to_string(), summary, undo_refs: undo_refs.clone(), restored: restored.clone(), sessions },
+            },
+        )
+        .map_err(|e| RewindError::Other(e.to_string()))?;
+        self.replay = true;
+        self.tick();
+        Ok(RewindReport { target: msg_id.to_string(), restored, undo_refs })
+    }
+}
+
+type TaggedFresh = (Event, bool, u64, Option<u64>, bool);
+type FilteredBatch = (Vec<TaggedFresh>, HashMap<String, RewindResume>);
+
+/// Filter out events hidden by valid human-authored `Body::Rewound` events, returning each event
+/// paired with `hidden: bool` and the resulting per-agent pending rewind state.
+fn filter_rewound(fresh: Vec<Fresh>, me: &str) -> FilteredBatch {
+    let mut order: Vec<usize> = (0..fresh.len()).collect();
+    order.sort_by(|&ia, &ib| {
+        let a = &fresh[ia];
+        let b = &fresh[ib];
+        crate::gitwatch::replay_at(&a.0).cmp(crate::gitwatch::replay_at(&b.0)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3))
+    });
+    let mut hidden = vec![false; fresh.len()];
+    for pos_r in 0..order.len() {
+        let r = order[pos_r];
+        let (e, _, _, _) = &fresh[r];
+        let Body::Rewound { target, .. } = &e.body else { continue };
+        if e.from != me || !e.id.starts_with('l') {
+            continue;
+        }
+        if let Some(pos_t) = (0..pos_r).rev().find(|&p| {
+            let i = order[p];
+            !hidden[i] && fresh[i].0.id == *target
+        }) {
+            for &i in &order[(pos_t + 1)..pos_r] {
+                hidden[i] = true;
+            }
+        }
+    }
+    let mut pending: HashMap<String, RewindResume> = HashMap::new();
+    let mut last_sessions: HashMap<String, String> = HashMap::new();
+    for &i in &order {
+        if hidden[i] {
+            continue;
+        }
+        let (e, _, _, _) = &fresh[i];
+        match &e.body {
+            Body::RunStarted { agent, session: Some(s), .. } if !s.is_empty() => {
+                last_sessions.insert(agent.clone(), s.clone());
+                pending.remove(agent);
+            }
+            Body::RunStarted { agent, .. } => {
+                pending.remove(agent);
+            }
+            Body::Rewound { summary, sessions, .. } if e.from == me && e.id.starts_with('l') => {
+                pending.clear();
+                for (agent, sid) in sessions {
+                    pending.insert(agent.clone(), RewindResume { session: (!sid.is_empty()).then_some(sid.clone()), summary: summary.clone() });
+                }
+                for (agent, sid) in &last_sessions {
+                    pending.entry(agent.clone()).or_insert_with(|| RewindResume { session: Some(sid.clone()), summary: summary.clone() });
+                }
+            }
+            _ => {}
+        }
+    }
+    let tagged = fresh.into_iter().zip(hidden).map(|((e, l, p, o), h)| (e, l, p, o, h)).collect();
+    (tagged, pending)
+}
+
+/// Persist an agent's new session id (from a forked or fresh post-rewind run) into `room.toml`.
+fn save_agent_session(root: &Path, agent: &str, session: &str) {
+    let path = crate::paths::RoomDir::of(root).toml();
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else { return };
+    if let Some(table) = doc.get_mut("agents").and_then(|a| a.get_mut(agent)).and_then(|t| t.as_table_like_mut()) {
+        table.insert("session", toml_edit::value(session));
+        let _ = crate::sys::write_atomic(&path, doc.to_string().as_bytes());
     }
 }
 
@@ -3930,6 +4287,155 @@ mod tests {
         assert!(!ledger.contains("half an answer"), "{ledger}");
         assert!(ledger.contains("claude run failed (exit 3); output not posted"), "{ledger}");
         assert!(!ledger.contains("codex not woken"), "a failed run must not wake anyone: {ledger}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rewind_hides_later_events_and_keeps_spend_live_and_on_cold_replay() {
+        let (root, mut room) = room_with("rewind-chat", &[("claude", "ok", 0)]);
+        room.tick();
+        room.say(&room.me(), "first message on XF1", None).unwrap();
+        room.tick();
+        let m1_id = room.messages(50).into_iter().find(|m| m.summary.contains("first message")).unwrap().id.to_string();
+
+        room.say("claude", "later agent reply on XF1", None).unwrap();
+        append(&room.ledger, &Event { id: String::new(), at: now(), from: "claude".into(), body: Body::RunFinished { agent: "claude".into(), exit: 0, secs: 4, cost: Some(1.50), tokens: None, totals: None } }).unwrap();
+        room.control("constrain", "XF1", Some("keep it small")).unwrap();
+        room.say(&room.me(), "second human message", None).unwrap();
+        room.tick();
+        assert_eq!(room.constraints.len(), 1);
+
+        let report = room.rewind(&m1_id, false).unwrap();
+        assert_eq!(report.target, m1_id);
+        let msgs: Vec<String> = room.messages(50).into_iter().map(|m| m.summary).collect();
+        assert!(msgs.iter().any(|s| s.contains("first message")));
+        assert!(!msgs.iter().any(|s| s.contains("later agent reply")));
+        assert!(!msgs.iter().any(|s| s.contains("second human message")));
+        assert!(msgs.iter().any(|s| s.contains("rewound to")));
+        assert!(room.constraints.is_empty(), "later constraint hidden");
+        assert!((room.usage("claude").spent_today - 1.50).abs() < 1e-6, "spend preserved");
+
+        let mut cold = Room::open_read(&root).unwrap();
+        cold.tick();
+        let cold_msgs: Vec<String> = cold.messages(50).into_iter().map(|m| m.summary).collect();
+        assert_eq!(cold_msgs, msgs);
+        assert!(cold.constraints.is_empty());
+        assert!((cold.usage("claude").spent_today - 1.50).abs() < 1e-6);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_human_ledger_rewound_takes_effect() {
+        let (root, mut room) = room_with("rewind-auth", &[("claude", "ok", 0)]);
+        room.tick();
+        room.say(&room.me(), "msg one", None).unwrap();
+        room.tick();
+        let m1_id = room.messages(50).into_iter().find(|m| m.summary.contains("msg one")).unwrap().id.to_string();
+        room.say("claude", "msg two", None).unwrap();
+        append(&room.ledger, &Event {
+            id: String::new(),
+            at: now(),
+            from: "claude".into(),
+            body: Body::Rewound { target: m1_id, summary: "spoofed".into(), undo_refs: vec![], restored: vec![], sessions: Default::default() },
+        }).unwrap();
+        room.tick();
+        let msgs: Vec<String> = room.messages(50).into_iter().map(|m| m.summary).collect();
+        assert!(msgs.iter().any(|s| s.contains("msg two")), "agent rewind must not hide messages");
+        let mut cold = Room::open_read(&root).unwrap();
+        cold.tick();
+        let cold_msgs: Vec<String> = cold.messages(50).into_iter().map(|m| m.summary).collect();
+        assert!(cold_msgs.iter().any(|s| s.contains("msg two")), "agent rewind must not hide messages on cold replay");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rewind_restores_worktree_refuses_dirty_unless_forced_and_records_undo() {
+        let root = git_room("rewind-wt");
+        let rk = crate::paths::room_key(&root);
+        let wt = crate::write::Worktree::for_room(&root, &root, Some(Path::new(".trio/wt")), "claude", "XF1", "main").unwrap();
+        std::fs::write(wt.path.join("README.md"), "before-run\n").unwrap();
+        let pre = crate::rewind::snapshot_worktree(&wt.path, &root, &rk, "pre-test", "pre").unwrap();
+
+        std::fs::write(
+            root.join(".trio").join("room.toml"),
+            "me = \"sanjith\"\nmax_mode = \"worktree\"\nworktrees = \".trio/wt\"\n[agents.claude]\nenabled = true\nmode = \"worktree\"\nsession = \"s1\"\nwake = [\"echo\", \"ok\"]\n",
+        ).unwrap();
+        let mut room = Room::open_read(&root).unwrap();
+        room.tick();
+        room.say(&room.me(), "start XF1", None).unwrap();
+        room.tick();
+        let m1_id = room.messages(50).into_iter().find(|m| m.summary.contains("start XF1")).unwrap().id.to_string();
+
+        append(&room.ledger, &Event {
+            id: String::new(),
+            at: now(),
+            from: "trio".into(),
+            body: Body::Snapshot {
+                phase: "before_run".into(),
+                trigger: m1_id.clone(),
+                agent: "claude".into(),
+                item: "XF1".into(),
+                repo: root.display().to_string(),
+                worktree: wt.path.display().to_string(),
+                branch: wt.branch.clone(),
+                git_ref: pre.git_ref,
+                head: pre.head,
+                tree: pre.tree,
+            },
+        }).unwrap();
+
+        // Simulate run edit + after_run snapshot.
+        std::fs::write(wt.path.join("README.md"), "after-run\n").unwrap();
+        let (ah, at) = crate::rewind::worktree_tree(&wt.path).unwrap();
+        append(&room.ledger, &Event {
+            id: String::new(),
+            at: now(),
+            from: "trio".into(),
+            body: Body::Snapshot {
+                phase: "after_run".into(),
+                trigger: String::new(),
+                agent: "claude".into(),
+                item: "XF1".into(),
+                repo: root.display().to_string(),
+                worktree: wt.path.display().to_string(),
+                branch: wt.branch.clone(),
+                git_ref: String::new(),
+                head: ah,
+                tree: at,
+            },
+        }).unwrap();
+        room.tick();
+
+        // External edit makes rewind refuse without force.
+        std::fs::write(wt.path.join("README.md"), "external-edit\n").unwrap();
+        assert!(matches!(room.rewind(&m1_id, false), Err(RewindError::Dirty(_))));
+
+        // Force rewind restores pre-run file and writes an undo ref.
+        let report = room.rewind(&m1_id, true).unwrap();
+        assert_eq!(report.restored, vec![wt.branch.clone()]);
+        assert_eq!(report.undo_refs.len(), 1);
+        assert_eq!(std::fs::read_to_string(wt.path.join("README.md")).unwrap().replace("\r\n", "\n"), "before-run\n");
+        assert!(!git(&root, &["rev-parse", "--verify", &report.undo_refs[0]]).is_empty());
+
+        let _ = git(&root, &["worktree", "remove", "--force", &wt.path.to_string_lossy()]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn post_rewind_wake_includes_handoff_packet() {
+        let (root, mut room) = room_with_cfg("rewind-wake", &[("claude", "ok", 0, "")]);
+        room.tick();
+        room.say(&room.me(), "first ask on XF1", None).unwrap();
+        room.tick();
+        let m1_id = room.messages(50).into_iter().find(|m| m.summary.contains("first ask")).unwrap().id.to_string();
+        room.say("claude", "bad turn", None).unwrap();
+        room.tick();
+
+        room.rewind(&m1_id, false).unwrap();
+        room.say(&room.me(), "@claude try XF1 again", None).unwrap();
+        room.tick();
+        settle(&mut room).await;
+        assert!(room.prompts.iter().any(|(a, p)| a == "claude" && p.contains("The room was rewound to an earlier message")), "{:?}", room.prompts);
         let _ = std::fs::remove_dir_all(root);
     }
 }

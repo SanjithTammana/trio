@@ -293,6 +293,60 @@ pub fn show(ui: &mut Ui, app: &mut TrioApp, snap: &Snapshot, panel: &Panel, t: &
                 } else {
                     c.text(LayoutJob::single_section("No more detail.".into(), paint::fmt(theme::sans(14.0), t.ink3)));
                 }
+                if let Some((done_id, res)) = app.rewind_done.lock().expect("rewind").take() {
+                    app.rewind_busy = false;
+                    match res {
+                        Ok(()) => {
+                            app.rewind_confirm = None;
+                            app.rewind_error = None;
+                            if done_id == m.id {
+                                app.rewind_close = true;
+                            }
+                        }
+                        Err((dirty, msg)) => {
+                            app.rewind_error = Some((done_id.clone(), msg));
+                            if dirty {
+                                app.rewind_confirm = Some((done_id, true));
+                            }
+                        }
+                    }
+                }
+                if m.kind == "message"
+                    && m.id.starts_with('l')
+                    && snap.messages.last().is_some_and(|last| last.id != m.id)
+                {
+                    c.section("Rewind", t);
+                    let confirming = app.rewind_confirm.as_ref().filter(|(id, _)| id == &m.id).map(|(_, dirty)| *dirty);
+                    let px = c.x;
+                    if let Some(dirty) = confirming {
+                        let label = if dirty { "Overwrite & rewind" } else { "Confirm rewind" };
+                        let (r, ok) = pill_if(&mut c, px, label, false, !app.rewind_busy, t, ("rewind-confirm", &m.id));
+                        let (_, cancel) = pill_if(&mut c, r.right() + 8.0, "Cancel", false, !app.rewind_busy, t, ("rewind-cancel", &m.id));
+                        c.y = r.bottom() + 6.0;
+                        if cancel {
+                            app.rewind_confirm = None;
+                            app.rewind_error = None;
+                        } else if ok {
+                            app.rewind_busy = true;
+                            app.rewind_error = None;
+                            let (client, token, id, done_id, slot, ctx) = (app.client().clone(), snap.token.clone(), m.id.clone(), m.id.clone(), app.rewind_done.clone(), c.ui.ctx().clone());
+                            crate::net::background(move || client.rewind(&token, &id, dirty), move |res| {
+                                *slot.lock().expect("rewind") = Some((done_id, res));
+                                ctx.request_repaint();
+                            });
+                        }
+                    } else {
+                        let (r, ask) = pill_if(&mut c, px, "Rewind to here", false, !app.rewind_busy, t, ("rewind-ask", &m.id));
+                        c.y = r.bottom() + 6.0;
+                        if ask {
+                            app.rewind_confirm = Some((m.id.clone(), false));
+                            app.rewind_error = None;
+                        }
+                    }
+                    if let Some((_, err)) = app.rewind_error.as_ref().filter(|(id, _)| id == &m.id) {
+                        c.text(LayoutJob::single_section(err.clone(), paint::fmt(theme::sans(12.5), t.accent)));
+                    }
+                }
             }
             Panel::Pick(Pick::Component(part)) => {
                 let comps = components(touches, &open_branches);

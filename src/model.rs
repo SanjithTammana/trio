@@ -111,6 +111,32 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         gone: bool,
     },
+    /// A git worktree snapshot recorded before/after a write run or before a rewind.
+    Snapshot {
+        phase: String,
+        trigger: String,
+        agent: String,
+        item: String,
+        repo: String,
+        worktree: String,
+        branch: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        git_ref: String,
+        head: String,
+        tree: String,
+    },
+    /// A human-triggered rewind to an earlier message (`target`). Replay hides events strictly
+    /// between `target` and this event.
+    Rewound {
+        target: String,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        undo_refs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        restored: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        sessions: std::collections::BTreeMap<String, String>,
+    },
 }
 
 /// One component a branch changes: a path prefix (`src/hook`, `web/src`, `(root)`) and the
@@ -166,6 +192,8 @@ impl Entity for Event {
             Body::Claim { .. } => "claim",
             Body::Status { .. } => "status",
             Body::Commit { .. } => "commit",
+            Body::Snapshot { .. } => "snapshot",
+            Body::Rewound { .. } => "rewound",
         }
     }
 }
@@ -183,6 +211,7 @@ impl Summarized for Event {
             Body::Status { text } => Some(text),
             Body::Commit { subject, .. } => Some(subject),
             Body::Control { summary, .. } => Some(summary),
+            Body::Rewound { summary, .. } => Some(summary),
             _ => None,
         }
     }

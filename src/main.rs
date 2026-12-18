@@ -40,6 +40,7 @@ mod server;
 mod setup;
 mod source;
 mod models;
+mod rewind;
 mod seen;
 mod switch;
 mod usage;
@@ -65,6 +66,7 @@ fn main() {
         Some("harnesses") => cmd_harnesses(),
         Some("models") => models::cmd(&args[1..]),
         Some("agent") => switch::cmd(&args[1..]),
+        Some("rewind") => cmd_rewind(&args[1..]),
         Some("acp-run") => acp::cmd_run(&args[1..]),
         // Claude Code's status line: never fail it, whatever happens.
         Some("statusline") if matches!(args.get(1).map(String::as_str), Some("setup")) => claude_status::cmd_setup(),
@@ -80,7 +82,7 @@ fn main() {
             }),
             _ => Err("usage: trio hook <claude|codex> <prompt|stop|session-start>".into()),
         },
-        _ => Err("usage: trio quickstart [dir] [--agents a,b] [--no-open] | trio doctor [--json] | trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] [--env NAME=value].. | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
+        _ => Err("usage: trio quickstart [dir] [--agents a,b] [--no-open] | trio doctor [--json] | trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] [--env NAME=value].. | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio rewind <room-dir> <msg-id> [--yes] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
     };
     if let Err(e) = code {
         eprintln!("trio: {e}");
@@ -131,7 +133,7 @@ fn positional(args: &[String]) -> Vec<String> {
     let mut i = 0;
     while i < args.len() {
         if args[i].starts_with("--") {
-            i += if ["--no-browser", "--web", "--no-open", "--json"].contains(&args[i].as_str()) { 1 } else { 2 };
+            i += if ["--no-browser", "--web", "--no-open", "--json", "--yes"].contains(&args[i].as_str()) { 1 } else { 2 };
         } else {
             out.push(args[i].clone());
             i += 1;
@@ -156,6 +158,32 @@ fn cmd_say(args: &[String]) -> Result<(), String> {
     // Tell a running server, as the reply hook does: the line shows now instead of at its next
     // poll, and a mention is routed even while no window is open. No server is not an error.
     hook::poke(&room.root);
+    Ok(())
+}
+
+fn cmd_rewind(args: &[String]) -> Result<(), String> {
+    let pos = positional(args);
+    let (dir, msg) = match pos.as_slice() {
+        [d, m] => (d.as_str(), m.as_str()),
+        _ => return Err("usage: trio rewind <room-dir> <msg-id> [--yes]".into()),
+    };
+    let yes = args.iter().any(|a| a == "--yes");
+    let mut room = room::Room::open_read(&PathBuf::from(dir)).map_err(|e| e.to_string())?;
+    let Some(_lock) = oslock::try_hold(&server_lock_path(&room.root))? else {
+        return Err("this room is open in a running Trio server; rewind from the Trio window or close it first".into());
+    };
+    room.tick();
+    let report = room.rewind(msg, yes).map_err(|e| match e {
+        room::RewindError::Dirty(why) => format!("{why}; re-run with --yes to overwrite"),
+        room::RewindError::Other(why) => why,
+    })?;
+    println!("rewound to {}", report.target);
+    for b in &report.restored {
+        println!("restored worktree: {b}");
+    }
+    for r in &report.undo_refs {
+        println!("undo snapshot: {r}");
+    }
     Ok(())
 }
 

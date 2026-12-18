@@ -301,6 +301,33 @@ impl Client {
         self.post("/api/gate", token, serde_json::json!({ "token": token, "name": gate.name, "id": gate.id, "approve": approve }))
     }
 
+    /// Rewind the room to message `id`. Returns `Err((true, msg))` on a 409 dirty-worktree conflict.
+    pub fn rewind(&self, token: &str, id: &str, force: bool) -> Result<(), (bool, String)> {
+        let write_target = || {
+            let shared = self.shared();
+            shared.snap.as_ref().filter(|s| s.token == token).map(|_| shared.target)
+        };
+        let unavailable = "waiting for a verified room snapshot";
+        let target = write_target().ok_or_else(|| (false, unavailable.to_string()))?;
+        let (mut conn, proof) = self.verified_for_action(target).map_err(|e| (false, e))?;
+        if write_target() != Some(target) {
+            return Err((false, unavailable.to_string()));
+        }
+        if proof.token != token {
+            self.publish(target, proof);
+            return Err((false, "the room's server restarted; send again".to_string()));
+        }
+        conn.first_deadline = Some(Instant::now() + REQUEST_DEADLINE);
+        let body = serde_json::json!({ "token": token, "id": id, "force": force });
+        let (code, reply) = conn.request("POST", "/api/rewind", Some(body.to_string().as_bytes())).map_err(|e| (false, e))?;
+        if (200..300).contains(&code) {
+            Ok(())
+        } else {
+            let msg = String::from_utf8_lossy(&reply).trim().to_string();
+            Err((code == 409, if msg.is_empty() { format!("error {code}") } else { msg }))
+        }
+    }
+
     fn post(&self, path: &str, token: &str, body: serde_json::Value) -> Result<(), String> {
         self.post_within(path, token, body, REQUEST_DEADLINE).map(|_| ())
     }

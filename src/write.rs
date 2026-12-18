@@ -129,7 +129,7 @@ fn mark(branch: &str, owner: &str) -> String {
 }
 
 /// `branch` carries this room's mark.
-fn owned(repo: &Path, branch: &str, owner: &str) -> Result<(), String> {
+pub(crate) fn owned(repo: &Path, branch: &str, owner: &str) -> Result<(), String> {
     match git_result(repo, &["config", "--get", &marker(branch)]) {
         Ok(o) if o == mark(branch, owner) => Ok(()),
         _ => Err(format!("{branch} was not cut by Trio for this room, and Trio only works on branches it cuts: rename or delete it")),
