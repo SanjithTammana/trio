@@ -474,8 +474,10 @@ fn split_argv(line: &str) -> Result<Vec<String>, String> {
 /// that add it, the same rows `trio doctor --json` prints.
 fn cmd_harnesses() -> Result<(), String> {
     let (others, local) = std::thread::scope(|s| {
+        // Both at once: the local scan runs here while the other thread searches for ACP agents.
         let o = s.spawn(doctor::others);
-        (o.join().unwrap_or_else(|_| Err("panicked".into())), doctor::local_agents())
+        let local = doctor::local_agents();
+        (o.join().unwrap_or_else(|_| Err("panicked".into())), local)
     });
     let mut found: Vec<serde_json::Value> = others.iter().flatten().map(|f| serde_json::json!({ "name": f.id, "label": f.name, "acp": f.agent(), "usage": "its own limit reports" })).collect();
     found.extend(local.iter().map(|l| serde_json::json!({ "name": l.agent.handle, "label": l.agent.label, "acp": l.acp, "model": l.agent.model, "env": l.env, "usage": "unmetered/local" })));
@@ -881,7 +883,8 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             let args = vec![dir.display().to_string(), "--no-browser".into(), "--port".into(), "0".into()];
             std::thread::spawn(move || tx.send(cmd_open(&args)));
-            rx.recv_timeout(Duration::from_secs(5)).expect("a second server started instead of deferring to the first")
+            // Only a hang fails here; a loaded CI runner took over 5 s once (2026-12-18).
+            rx.recv_timeout(Duration::from_secs(20)).expect("a second server started instead of deferring to the first")
         };
         let ours = second_open("HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n");
         assert!(ours.is_ok(), "{ours:?}");
