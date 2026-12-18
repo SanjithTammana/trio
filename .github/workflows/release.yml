@@ -58,19 +58,22 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Window-system libraries for trio-app (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev libasound2-dev
-      # Dictation compiles whisper.cpp with CMake. Portable CPU code (never -mcpu=native: the build
-      # machine is not the user's); x86-64 assumes AVX2 (2013 on), ARM64 the base instruction set
-      # plus dot product where every target chip has it. Windows on Arm needs Clang, not MSVC.
-      - name: Dictation build settings
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev
+      # Dictation (whisper.cpp, built with CMake) ships on Windows only for now: macOS needs a
+      # microphone usage description and Linux the ALSA library, both postponed past the MVP.
+      # Portable CPU code (never -mcpu=native: the build machine is not the user's); x86-64 assumes
+      # AVX2 (checked at run time), Windows on Arm the dot product every Snapdragon has, and Clang.
+      - name: Dictation build settings (Windows)
+        if: runner.os == 'Windows'
         shell: bash
         run: |
+          echo "DICTATION=--features trio-app/dictation" >> "$GITHUB_ENV"
           echo "GGML_NATIVE=OFF" >> "$GITHUB_ENV"
           # The C++ flags replace CMake's defaults, which is where /EHsc (C++ exceptions) came from.
-          if [[ "${{ matrix.target }}" == *windows* ]]; then echo "CXXFLAGS=/EHsc" >> "$GITHUB_ENV"; fi
+          echo "CXXFLAGS=/EHsc" >> "$GITHUB_ENV"
           case "${{ matrix.target }}" in
             x86_64-*) printf "GGML_AVX=ON\nGGML_AVX2=ON\nGGML_FMA=ON\nGGML_F16C=ON\n" >> "$GITHUB_ENV" ;;
-            aarch64-apple-darwin|aarch64-pc-windows-msvc) echo "GGML_CPU_ARM_ARCH=armv8.2-a+dotprod" >> "$GITHUB_ENV" ;;
+            aarch64-*) echo "GGML_CPU_ARM_ARCH=armv8.2-a+dotprod" >> "$GITHUB_ENV" ;;
           esac
       - name: MSVC environment (Windows on Arm)
         if: matrix.target == 'aarch64-pc-windows-msvc'
@@ -89,11 +92,13 @@ jobs:
           "CC=clang-cl", "CXX=clang-cl", "CMAKE_GENERATOR=Ninja" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Test (native targets only)
         if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
         run: |
           cargo build --locked --bin trio --target ${{ matrix.target }}
-          cargo test --locked --workspace --features trio-app/dictation --target ${{ matrix.target }}
+          cargo test --locked --workspace $DICTATION --target ${{ matrix.target }}
       - name: Build
-        run: cargo build --release --locked --workspace --features trio-app/dictation --target ${{ matrix.target }}
+        shell: bash
+        run: cargo build --release --locked --workspace $DICTATION --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |

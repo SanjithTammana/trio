@@ -38,7 +38,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Window-system libraries (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev
       # The control crawler (app/src/crawl.rs) drives the real server: cargo test builds no bins.
       - name: Build the server the crawler drives
         run: cargo build --locked --bin trio
@@ -48,12 +48,13 @@ jobs:
           TRIO_CRAWL_DEPTH: ${{ github.event_name == 'schedule' && '4' || '3' }}
           TRIO_CRAWL_BUDGET: ${{ github.event_name == 'schedule' && '600' || '80' }}
       # Dictation (whisper.cpp, built with CMake) as the releases ship it; the crawl already ran above.
-      - name: Test dictation (Linux and macOS)
-        if: runner.os != 'Windows'
+      - name: Test dictation (Windows, where it ships)
+        if: runner.os == 'Windows'
         run: |
           cargo test --locked -p trio-app --features dictation -- --skip crawl::
         env:
           GGML_NATIVE: "OFF"
+          CXXFLAGS: /EHsc
 
   msrv:
     # Each crate's rust-version: the oldest toolchains the README promises.
