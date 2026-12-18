@@ -117,10 +117,16 @@ fn held_item_in(holds: &std::collections::BTreeMap<String, String>, e: &Event) -
 struct Held {
     agent: String,
     event: Event,
-    /// The handoff note of a rerouted message ("this was for Claude, who is out..."), so the
-    /// wake that finally goes out still says why the agent is taking it.
-    #[serde(default)]
+    /// A handoff note rendered when the wake was held (older files only; see `for_agent`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     handoff: Vec<String>,
+    /// A rerouted message: the agent it was for and why that one could not take it. The handoff
+    /// packet is built from the room as it is when the wake finally goes out, so a merge or a
+    /// verdict that lands while it waits is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    for_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
     /// Never rerouted: the other agent wrote the message or the work it asks about. Decided when
     /// held, so it holds after a ledger cut re-keys the event.
     #[serde(default)]
@@ -1376,7 +1382,7 @@ impl Room {
         // An attached session is the human's own seat and pulls on its turn (above); a hold
         // stops only the runs Trio starts.
         if let Some(item) = self.held_item(e) {
-            self.hold(t, e, &[]);
+            self.hold(t, e, None);
             self.record("trio", Body::Status { text: clip(&format!("held for {}: {item} is on hold", cap(t)), 120) });
             return;
         }
@@ -1386,7 +1392,7 @@ impl Room {
                 self.record("trio", Body::Status { text: clip(&format!("{t} is low ({}); woken anyway", u.reason.as_deref().unwrap_or("")), 120) });
             }
             let d = self.wake(t, e, recent, detail, &[]);
-            self.queue_if_busy(t, e, &d, &[]);
+            self.queue_if_busy(t, e, &d, None);
             return;
         }
         if e.from != self.me() && self.hop > self.cfg.hop_budget {
@@ -1402,10 +1408,10 @@ impl Room {
             }
             (Some(o), _) => {
                 self.record("trio", Body::Status { text: clip(&format!("routed to {}: {} is {}", cap(o), cap(t), u.why()), 120) });
-                let note = self.handoff(t, &u, e);
+                let note = self.handoff(t, &u.why(), e);
                 let d = self.wake(o, e, recent, detail, &note);
-                if !self.queue_if_busy(o, e, &d, &note) && matches!(d, WakeDecision::Failed(_)) {
-                    self.hold(t, e, &[]);
+                if !self.queue_if_busy(o, e, &d, Some((t, u.why()))) && matches!(d, WakeDecision::Failed(_)) {
+                    self.hold(t, e, None);
                     if let Some(h) = self.held.iter_mut().find(|h| h.agent == t && h.event.id == e.id) {
                         h.tried = true;
                     }
@@ -1413,11 +1419,11 @@ impl Room {
                 }
             }
             (None, Some(o)) => {
-                self.hold(t, e, &[]);
+                self.hold(t, e, None);
                 self.record("trio", Body::Status { text: clip(&format!("held for {}: {} wrote it, so its review waits until {} is back ({})", cap(t), cap(o), cap(t), u.why()), 120) });
             }
             (None, None) => {
-                self.hold(t, e, &[]);
+                self.hold(t, e, None);
                 self.record("trio", Body::Status { text: clip(&format!("held for {}: {} is {}", cap(t), cap(t), u.why()), 120) });
             }
         }
@@ -1693,20 +1699,22 @@ impl Room {
 
     /// A wake that found `t` mid-run (or its own session busy) waits for that to end. True when
     /// it was queued.
-    fn queue_if_busy(&mut self, t: &str, e: &Event, d: &WakeDecision, handoff: &[String]) -> bool {
+    /// `reroute`: the agent the message was for and why it could not take it.
+    fn queue_if_busy(&mut self, t: &str, e: &Event, d: &WakeDecision, reroute: Option<(&str, String)>) -> bool {
         if !matches!(d, WakeDecision::Running | WakeDecision::Busy) {
             return false;
         }
-        self.hold(t, e, handoff);
+        self.hold(t, e, reroute);
         self.record("trio", Body::Status { text: format!("held for {} until its current run ends", cap(t)) });
         true
     }
 
-    fn hold(&mut self, t: &str, e: &Event, handoff: &[String]) {
+    fn hold(&mut self, t: &str, e: &Event, reroute: Option<(&str, String)>) {
         self.deliver(&e.id, t);
         if !self.held.iter().any(|h| h.agent == t && h.event.id == e.id) {
             let stay = self.only(t, e);
-            self.held.push(Held { agent: t.to_string(), event: e.clone(), handoff: handoff.to_vec(), stay, tried: false });
+            let (for_agent, reason) = reroute.map(|(a, why)| (Some(a.to_string()), Some(why))).unwrap_or_default();
+            self.held.push(Held { agent: t.to_string(), event: e.clone(), handoff: Vec::new(), for_agent, reason, stay, tried: false });
             if self.held.len() > HELD_MAX {
                 let old = self.held.remove(0);
                 self.undeliver(&old.event.id, &old.agent);
@@ -1734,7 +1742,7 @@ impl Room {
         let u = self.usage(&h.agent);
         self.record("trio", Body::Status { text: clip(&format!("routed to {}: {} is {}", cap(o), cap(&h.agent), u.why()), 120) });
         // An entry that was itself a reroute goes back to the agent it was for: no note needed.
-        let note = if h.handoff.is_empty() { self.handoff(&h.agent, &u, &h.event) } else { Vec::new() };
+        let note = if h.handoff.is_empty() && h.for_agent.is_none() { self.handoff(&h.agent, &u.why(), &h.event) } else { Vec::new() };
         let recent = self.recent();
         let detail = h.event.detail().map(str::to_string);
         if !matches!(self.wake(o, &h.event, &recent, detail.as_deref(), &note), WakeDecision::Started) {
@@ -1827,7 +1835,8 @@ impl Room {
             let recent: Vec<String> = self.recent();
             self.record("trio", Body::Status { text: format!("{} is back: waking it for the held message", cap(&h.agent)) });
             let detail = h.event.detail().map(str::to_string);
-            let decision = self.wake(&h.agent, &h.event, &recent, detail.as_deref(), &h.handoff);
+            let note = self.held_note(&h);
+            let decision = self.wake(&h.agent, &h.event, &recent, detail.as_deref(), &note);
             if matches!(decision, WakeDecision::Running | WakeDecision::Busy | WakeDecision::Paused) {
                 continue;
             }
@@ -1921,9 +1930,18 @@ impl Room {
     }
 
     /// For a rerouted wake: who it was for, why they are out, then the task's packet.
-    fn handoff(&self, t: &str, u: &crate::usage::Usage, e: &Event) -> Vec<String> {
-        let head = format!("This message was for {}, who is {}. You are taking it instead.", cap(t), u.why());
+    fn handoff(&self, t: &str, why: &str, e: &Event) -> Vec<String> {
+        let head = format!("This message was for {}, who is {why}. You are taking it instead.", cap(t));
         self.packet(head, t, e)
+    }
+
+    /// The handoff a held wake goes out with: a reroute's packet built now, from the room's
+    /// current state; an older file's rendered note as it was saved.
+    fn held_note(&self, h: &Held) -> Vec<String> {
+        match &h.for_agent {
+            Some(a) => self.handoff(a, h.reason.as_deref().unwrap_or("out"), &h.event),
+            None => h.handoff.clone(),
+        }
     }
 
     /// The packet for a task the human moves to `t` from the agent that has worked it so far:
@@ -2852,6 +2870,8 @@ mod tests {
         let slow = "On it.'; sleep 2; echo '";
         let (root, mut room) = room_with("reroute-busy", &[("claude", "Done.", 0), ("codex", slow, 0)]);
         room.tick();
+        room.say("claude", "claim XF2: parser rewrite", None).unwrap();
+        room.tick();
         room.say(&room.me(), "@codex look at XF1", None).unwrap();
         room.tick();
         assert!(room.any_running());
@@ -2859,11 +2879,16 @@ mod tests {
         room.say(&room.me(), "@claude look at XF2", None).unwrap();
         room.tick();
         assert_eq!(room.held_for("codex"), 1, "Codex is mid-run: the rerouted message waits for it");
-        assert!(room.held[0].handoff.iter().any(|l| l.contains("You are taking it instead")), "the note waits with it");
+        assert_eq!(room.held[0].for_agent.as_deref(), Some("claude"), "who it was for waits with it");
+        // The room moves on while the wake waits: the packet that goes out says so.
+        let branch = Event { id: "git:claude/xf2".into(), at: now(), from: "claude".into(), body: Body::Commit { branch: "claude/xf2".into(), sha: "abc12345".into(), subject: "XF2 parser rewrite".into(), touches: vec![], merged: true, gone: false } };
+        append(&room.ledger, &branch).unwrap();
         settle(&mut room).await;
         room.tick();
         settle(&mut room).await;
         assert_eq!(room.held_for("codex"), 0);
+        let p = prompt_for(&room, "codex");
+        assert!(p.contains("This message was for Claude") && p.contains("claude/xf2 (merged)"), "built at dispatch: {p}");
         let ledger = std::fs::read_to_string(root.join(".trio").join("room.jsonl")).unwrap();
         assert_eq!(ledger.matches("\"agent\":\"codex\",\"hop\"").count(), 2, "{ledger}");
         let _ = std::fs::remove_dir_all(root);
