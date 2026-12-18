@@ -14,6 +14,9 @@
 #![allow(dead_code)] // interface methods kept for implementors and future views
 
 mod acp;
+mod agy;
+mod bgcache;
+mod local;
 mod attach;
 mod sys;
 mod claude_status;
@@ -77,7 +80,7 @@ fn main() {
             }),
             _ => Err("usage: trio hook <claude|codex> <prompt|stop|session-start>".into()),
         },
-        _ => Err("usage: trio quickstart [dir] [--agents a,b] [--no-open] | trio doctor [--json] | trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
+        _ => Err("usage: trio quickstart [dir] [--agents a,b] [--no-open] | trio doctor [--json] | trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] [--env NAME=value].. | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"]".into()),
     };
     if let Err(e) = code {
         eprintln!("trio: {e}");
@@ -116,6 +119,11 @@ fn cmd_statusline(args: &[String]) {
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// Every value of a flag given more than once (`--env A=1 --env B=2`).
+fn flags(args: &[String], name: &str) -> Vec<String> {
+    args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect()
 }
 
 fn positional(args: &[String]) -> Vec<String> {
@@ -314,8 +322,23 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
     }
     // Checked before anything is written.
     let own_wake = own_wake.map(|w| command_wake(&w, flag(args, "--session"))).transpose()?;
+    let env = flags(args, "--env");
+    if !env.is_empty() && preset.name != "acp" {
+        return Err(format!("--env is for --harness acp; {} is not an ACP agent", preset.name));
+    }
     let launch = match (preset.name, flag(args, "--agent")) {
-        ("acp", Some(a)) => Some(acp::launch(&a)?),
+        ("acp", Some(a)) => {
+            let mut l = acp::launch(&a)?;
+            for e in env {
+                let (k, v) = e.split_once('=').filter(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).ok_or_else(|| format!("--env {e:?}: NAME=value"))?;
+                // Wakes fill {prompt}, {session} and {out} in every argument.
+                if v.contains('{') {
+                    return Err(format!("--env {k}: a value with {{ in it cannot be put in a wake"));
+                }
+                l.env.push((k.to_string(), v.to_string()));
+            }
+            Some(l)
+        }
         ("acp", None) => return Err(format!("{agent} runs on acp: name the agent with --agent <id> (an ACP registry id such as gemini, qwen-code, opencode) or --agent \"<command> <args>\"")),
         (_, Some(_)) => return Err(format!("--agent is for --harness acp; {} is not an ACP agent", preset.name)),
         (_, None) => None,
@@ -446,10 +469,25 @@ fn split_argv(line: &str) -> Result<Vec<String>, String> {
 }
 
 /// `trio harnesses`: the presets as JSON, for the window's agent form.
+/// `usage`: whether Trio reads the harness's limits. The `acp` entry lists what it found on this
+/// machine (`found`): installed ACP agents and local models, each with the `trio bind` arguments
+/// that add it, the same rows `trio doctor --json` prints.
 fn cmd_harnesses() -> Result<(), String> {
+    let (others, local) = std::thread::scope(|s| {
+        let o = s.spawn(doctor::others);
+        (o.join().unwrap_or_else(|_| Err("panicked".into())), doctor::local_agents())
+    });
+    let mut found: Vec<serde_json::Value> = others.iter().flatten().map(|f| serde_json::json!({ "name": f.id, "label": f.name, "acp": f.agent(), "usage": "its own limit reports" })).collect();
+    found.extend(local.iter().map(|l| serde_json::json!({ "name": l.agent.handle, "label": l.agent.label, "acp": l.acp, "model": l.agent.model, "env": l.env, "usage": "unmetered/local" })));
     let list: Vec<serde_json::Value> = harness::PRESETS
         .iter()
-        .map(|p| serde_json::json!({ "name": p.name, "label": p.label, "attach": p.attach, "model": p.model, "wake": p.bind.is_none(), "agent": p.name == "acp" }))
+        .map(|p| {
+            let mut v = serde_json::json!({ "name": p.name, "label": p.label, "attach": p.attach, "model": p.model, "wake": p.bind.is_none(), "agent": p.name == "acp", "usage": p.usage.is_some() });
+            if p.name == "acp" {
+                v["found"] = serde_json::json!(found);
+            }
+            v
+        })
         .collect();
     println!("{}", serde_json::Value::Array(list));
     Ok(())
@@ -706,6 +744,13 @@ fn cmd_open(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_flag_gives_every_value_and_positionals_skip_them() {
+        let a: Vec<String> = ["bind", "/r", "x", "--env", "A=1", "--harness", "acp", "--env", "B=2"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(flags(&a, "--env"), ["A=1", "B=2"]);
+        assert_eq!(positional(&a), ["bind", "/r", "x"]);
+    }
 
     #[test]
     fn a_command_wake_is_split_like_argv_and_needs_its_session() {

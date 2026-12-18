@@ -151,6 +151,8 @@ pub struct Agent {
     pub wake: String,
     /// The `acp` harness: an ACP registry id or the agent's command.
     pub acp: String,
+    /// `NAME=value` the ACP agent is started with (a local model's provider file).
+    pub env: Vec<String>,
     pub session: String,
     pub roles: String,
 }
@@ -167,6 +169,9 @@ pub fn bind_args(room: &Path, a: &Agent) -> Vec<String> {
     opt("--model", &a.model);
     opt("--wake", &a.wake);
     opt("--agent", &a.acp);
+    for e in &a.env {
+        opt("--env", e);
+    }
     opt("--session", &a.session);
     let roles: Vec<String> = a.roles.split(',').map(|r| r.trim().to_ascii_lowercase()).filter(|r| !r.is_empty()).collect();
     opt("--roles", &roles.join(","));
@@ -270,6 +275,9 @@ struct AgentForm {
     model: String,
     wake: String,
     acp: String,
+    /// The environment a found agent needs, and the agent command it was found for: kept only
+    /// while the Agent field still names that command.
+    env: (String, Vec<String>),
     session: String,
     roles: String,
     harnesses: Option<Vec<Harness>>,
@@ -325,6 +333,7 @@ impl Shell {
                 model: String::new(),
                 wake: String::new(),
                 acp: String::new(),
+                env: (String::new(), Vec::new()),
                 session: String::new(),
                 roles: "build, review".into(),
                 harnesses: None,
@@ -797,9 +806,10 @@ impl Shell {
                     ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
                     ui.label(RichText::new("On this computer:").size(13.0).color(t.ink2));
                     for f in found {
-                        // Ready (signed in) or found (an ACP agent, checked when it is added).
+                        // Ready (signed in) or found (an ACP agent or a local model, checked when it is added).
                         let ready = f.state == "ready" || f.state == "found";
-                        let hover = if ready { format!("{}: {}. Click to fill in the form below.", f.label, f.detail) } else { format!("{}: {}", f.label, f.fix.clone().unwrap_or_else(|| f.detail.clone())) };
+                        let usage = f.usage.as_deref().map(|u| format!(" Usage: {u}.")).unwrap_or_default();
+                        let hover = if ready { format!("{}: {}.{usage} Click to fill in the form below.", f.label, f.detail) } else { format!("{}: {}", f.label, f.fix.clone().unwrap_or_else(|| f.detail.clone())) };
                         let r = ui.add_enabled(ready, egui::Button::new(RichText::new(&f.label).size(13.0)).corner_radius(13.0)).on_hover_text(&hover).on_disabled_hover_text(&hover);
                         if r.clicked() {
                             pick = Some(f.clone());
@@ -813,7 +823,9 @@ impl Shell {
             a.harness = f.harness.clone().unwrap_or_else(|| f.name.clone());
             a.handle = if f.name == "antigravity" { "agy".into() } else { f.name.clone() };
             a.acp = f.acp.clone().unwrap_or_default();
-            a.model.clear();
+            a.env = (a.acp.clone(), f.env.clone());
+            // A local model names its model; anything else starts from the harness default.
+            a.model = f.model.clone().unwrap_or_default();
             return;
         }
 
@@ -905,6 +917,7 @@ impl Shell {
             model: a.model.trim().to_string(),
             wake: if current.wake { a.wake.trim().to_string() } else { String::new() },
             acp: if current.agent { a.acp.trim().to_string() } else { String::new() },
+            env: if current.agent && a.env.0 == a.acp { a.env.1.clone() } else { Vec::new() },
             session: a.session.trim().to_string(),
             roles: a.roles.clone(),
         };
@@ -1030,6 +1043,13 @@ struct FoundAgent {
     /// The ACP agent's command line, as `--agent` takes it.
     #[serde(default)]
     acp: Option<String>,
+    /// A local model: the model to bind, the environment its agent needs, and "unmetered/local".
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    env: Vec<String>,
+    #[serde(default)]
+    usage: Option<String>,
 }
 
 /// Every agent CLI on this computer, ready ones first; none when `trio doctor` cannot run.
@@ -1061,8 +1081,9 @@ const TEST_ROWS: &str = r#"[
     {"name":"claude","label":"Claude Code","agent":true,"state":"ready","path":"C:/x/claude.exe","detail":"Logged in","fix":null},
     {"name":"git","label":"Git","agent":false,"state":"ready","path":"C:/x/git.exe","detail":"git version 2","fix":null},
     {"name":"codex","label":"Codex","agent":true,"state":"signed-out","path":"C:/x/codex.exe","detail":"","fix":"codex login"},
-    {"name":"antigravity","label":"Antigravity","agent":true,"state":"missing","path":null,"detail":"not found","fix":"install it"},
-    {"name":"opencode","label":"OpenCode","agent":true,"state":"found","path":"C:/x/opencode.cmd","detail":"installed","fix":null,"harness":"acp","acp":"C:/x/opencode.cmd acp"}
+    {"name":"antigravity","label":"Antigravity","agent":true,"state":"missing","path":null,"detail":"not found","fix":"install it","usage_groups":[{"account":"antigravity:gemini","group":"Gemini Models","usage":{"state":"ok","windows":[],"spent_today":0.0}}]},
+    {"name":"opencode","label":"OpenCode","agent":true,"state":"found","path":"C:/x/opencode.cmd","detail":"installed","fix":null,"harness":"acp","acp":"C:/x/opencode.cmd acp"},
+    {"name":"ollama-qwen3-8b","label":"qwen3:8b (Ollama)","agent":true,"state":"found","path":null,"detail":"a local model on Ollama","fix":null,"harness":"acp","acp":"C:/x/opencode.cmd acp","model":"trio-ollama/qwen3:8b","env":["OPENCODE_CONFIG=C:/h/.trio/opencode/local.json"],"usage":"unmetered/local"}
 ]"#;
 
 fn load_harnesses() -> Vec<Harness> {
@@ -1090,8 +1111,10 @@ mod tests {
     fn doctor_rows_read_as_found_agents() {
         let found = found_in(TEST_ROWS);
         let got: Vec<(&str, &str, Option<&str>)> = found.iter().map(|f| (f.name.as_str(), f.state.as_str(), f.acp.as_deref())).collect();
-        assert_eq!(got, vec![("claude", "ready", None), ("opencode", "found", Some("C:/x/opencode.cmd acp")), ("codex", "signed-out", None)]);
+        assert_eq!(got, vec![("claude", "ready", None), ("opencode", "found", Some("C:/x/opencode.cmd acp")), ("ollama-qwen3-8b", "found", Some("C:/x/opencode.cmd acp")), ("codex", "signed-out", None)]);
         assert_eq!(found[1].harness.as_deref(), Some("acp"));
+        // A local model comes with its model and the provider file its agent reads.
+        assert_eq!((found[2].model.as_deref(), found[2].env.len(), found[2].usage.as_deref()), (Some("trio-ollama/qwen3:8b"), 1, Some("unmetered/local")));
     }
 
     fn temp(tag: &str) -> PathBuf {
@@ -1174,6 +1197,7 @@ mod tests {
             model: model.into(),
             wake: wake.into(),
             acp: if harness == "acp" { "qwen-code".into() } else { String::new() },
+            env: Vec::new(),
             session: String::new(),
             roles: roles.into(),
         };
@@ -1185,6 +1209,10 @@ mod tests {
         assert_eq!(a, ["bind", "/r", "local", "--harness", "command", "--wake", "ollama run llama4 {prompt}", "--roles", "chores"]);
         let a = bind_args(Path::new("/r"), &agent("qwen", "acp", "qwen3-coder", "", "review"));
         assert_eq!(a, ["bind", "/r", "qwen", "--harness", "acp", "--model", "qwen3-coder", "--agent", "qwen-code", "--roles", "review"]);
+        // A local model found on this machine: its provider file goes with it.
+        let mut local = agent("ollama-qwen3-8b", "acp", "trio-ollama/qwen3:8b", "", "");
+        local.env = vec!["OPENCODE_CONFIG=/h/.trio/opencode/local.json".into()];
+        assert_eq!(bind_args(Path::new("/r"), &local)[7..], ["--agent", "qwen-code", "--env", "OPENCODE_CONFIG=/h/.trio/opencode/local.json"]);
         let line = shell_line(&bind_args(Path::new("/my room"), &agent("x", "claude", "", "", "")));
         assert_eq!(line, r#"trio bind "/my room" x --harness claude"#);
     }

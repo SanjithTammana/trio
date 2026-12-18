@@ -23,6 +23,10 @@ use std::path::{Path, PathBuf};
 pub const LOW_AT: f64 = 85.0;
 /// How long a limit stop lasts when its message names no reset time.
 const COOLDOWN_MIN: i64 = 60;
+/// How long an agent whose model server refused it stays out before it is tried again.
+const UNREACHABLE_MIN: i64 = 5;
+/// The window a local model server's reading uses when it does not answer (`local.rs`).
+pub const OFFLINE: &str = "server";
 /// Session-log bytes read from the end when looking for the latest Codex reading.
 const TAIL_BYTES: u64 = 1024 * 1024;
 
@@ -122,7 +126,8 @@ pub fn assess(reading: Option<&Reading>, stop: Option<&Stop>, spent: f64, budget
     let (state, until, reason) = if let Some(s) = stop.filter(|s| s.until > now) {
         ("out", Some(s.until), Some(s.reason.clone()))
     } else if let Some(w) = full {
-        ("out", w.resets_epoch, Some(format!("{} window used up", w.label)))
+        let why = if w.label == OFFLINE { "its model server is not answering".to_string() } else { format!("{} window used up", w.label) };
+        ("out", w.resets_epoch, Some(why))
     } else if let Some(b) = budget.filter(|b| spent >= *b) {
         ("out", next_midnight(now), Some(format!("today's ${b:.2} budget is spent")))
     } else if let Some(w) = high {
@@ -613,13 +618,25 @@ pub fn limit_stop(text: &str, now: DateTime<Local>) -> Option<Stop> {
         || lower.contains("out of credits")
         || lower.contains("payment required");
     if !hit {
-        return None;
+        return unreachable(text, &lower, now);
     }
     let line = text.lines().find(|l| l.to_ascii_lowercase().contains("limit")).unwrap_or(text).trim();
     let reason: String = line.chars().take(100).collect();
     let reset = ["resets at ", "resets ", "try again at "].iter().find_map(|k| lower.find(k).and_then(|i| reset_time(&lower[i + k.len()..], now)));
     let until = reset.map(|t| t.timestamp()).unwrap_or(now.timestamp() + COOLDOWN_MIN * 60);
     Some(Stop { until, reason: if reset.is_some() { reason } else { format!("{reason} (no reset time given; retry in {COOLDOWN_MIN} min)") } })
+}
+
+/// A run that failed because its model server took no connection (a local server that is not
+/// running, a network that is down): out for UNREACHABLE_MIN, then tried again.
+fn unreachable(text: &str, lower: &str, now: DateTime<Local>) -> Option<Stop> {
+    let hit = ["econnrefused", "connection refused", "cannot connect to api"].iter().any(|k| lower.contains(k));
+    if !hit {
+        return None;
+    }
+    let line = text.lines().find(|l| ["refused", "connect"].iter().any(|k| l.to_ascii_lowercase().contains(k))).unwrap_or(text).trim();
+    let line: String = line.chars().take(80).collect();
+    Some(Stop { until: now.timestamp() + UNREACHABLE_MIN * 60, reason: format!("its model server did not answer: {line} (retry in {UNREACHABLE_MIN} min)") })
 }
 
 /// "3:45pm", "3pm", "15:00", "3:45 pm", "mon 9am" -> the next such local time after `now`.
@@ -728,6 +745,10 @@ mod tests {
         let s = limit_stop(r#"session/prompt: Internal error ({"details":"402 Add usage credits or subscribe and save up to 66%: https://ollama.com/plans"})"#, now).unwrap();
         assert_eq!(s.until, now.timestamp() + 3600);
         assert!(limit_stop("Error 429: insufficient_quota", now).is_some());
+        // A local server that is not running: out for a few minutes, not an hour.
+        let s = limit_stop("session/prompt: Internal error (Cannot connect to API: connect ECONNREFUSED 127.0.0.1:11434)", now).unwrap();
+        assert_eq!(s.until, now.timestamp() + 300);
+        assert!(s.reason.starts_with("its model server did not answer"), "{}", s.reason);
     }
 
     #[test]

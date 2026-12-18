@@ -88,7 +88,9 @@ pub fn cmd_run(args: &[String]) -> Result<(), String> {
     let mut prompt = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut prompt).map_err(|e| e.to_string())?;
     let mut session = opts.session.clone().unwrap_or_default();
-    let (out, cost, guarded, context) = match Conn::start(&opts.argv, &opts.env) {
+    // A local model whose server is down fails here at once, not after the agent's own retries.
+    let ready = crate::local::preflight(opts.model.as_deref(), &opts.env);
+    let (out, cost, guarded, context) = match ready.and_then(|()| Conn::start(&opts.argv, &opts.env)) {
         Ok(mut c) => {
             let out = c.turn(&opts, prompt.trim_end(), &mut session);
             let (cost, guarded, context) = (c.cost, c.guarded, c.context);

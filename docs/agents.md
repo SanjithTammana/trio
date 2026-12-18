@@ -131,11 +131,44 @@ Limits:
 |---|---|---|---|---|
 | `claude` | `claude -p` | opus | its status line (`trio statusline setup`) | yes |
 | `codex` | `codex exec` | gpt-6.2-sol | Codex's session logs | yes |
-| `antigravity` | `agy -p --output-format json --mode plan` | gemini-4-hydrogen-high | its error replies only | no |
-| `acp` | any [ACP](https://agentclientprotocol.com) agent, through `trio acp-run` | the agent's | its error replies only | no |
+| `antigravity` | `agy -p --output-format json --mode plan` | gemini-4-hydrogen-high | `agy usage --json`, per model group | no |
+| `acp` | any [ACP](https://agentclientprotocol.com) agent, through `trio acp-run` | the agent's | its error replies; a local model: whether its server answers | no |
 | `command` | anything you write | none | its error replies only | no |
 
 Antigravity agents run in plan mode, so they do not edit files, with the repository added as a folder they can read (`--add-dir`), and resume their conversation by id. The prompt goes in as an argument, so a turn over 30,000 characters is refused. Install `agy` and sign in once before binding; `trio models antigravity` lists the models your account can use.
+
+## Supported platforms and how Trio finds them
+
+Trio runs every model it can reach on this machine, with nothing to configure. `trio doctor` lists what it found, `trio harnesses` lists it beside the presets (under `acp`, as `found`), and the window's **Add agents** screen shows each as a button that fills in the form; one click and **Add agent** binds it.
+
+| Platform | How it is found | How it runs | Usage |
+|---|---|---|---|
+| Claude Code | `claude` on PATH or where its installers put it; `claude auth status` | `claude` preset | 5-hour and weekly windows from its status line |
+| Codex | `codex` on PATH or `CODEX_CLI_PATH`; `codex login status` | `codex` preset | 5-hour and weekly windows from its session logs |
+| Antigravity | `agy` on PATH or `%LOCALAPPDATA%\agy\bin`; `agy models` | `antigravity` preset | `agy usage --json`: each model group (Gemini; Claude and GPT) has its own weekly and 5-hour window, so an agent on a Gemini model and one on Claude Opus through Antigravity are separate accounts (`antigravity:gemini`, `antigravity:3p`) |
+| Any ACP agent (Gemini CLI, Qwen Code, OpenCode, Goose, Copilot, …) | the [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) matched against PATH | `acp` harness | the limits its runs report |
+| Ollama, LM Studio, llama.cpp `llama-server`, vLLM, Jan, KoboldCpp, any OpenAI-compatible server on 8000 or 8080 | one request for the model list to each usual port on 127.0.0.1 (11434, 1234, 8080, 8000, 1337, 5001) | `acp` harness, inside OpenCode | none (unmetered/local); out while its server does not answer |
+| Any provider OpenCode is signed in to (OpenRouter, a subscription, an API key) | `opencode models` lists them | `--harness acp --agent "opencode acp" --model <provider>/<model>` | the limits its runs report |
+
+What finding does and does not do: it starts no model turn and spends nothing. For the CLIs it runs each one's own sign-in status or model list; for local servers it sends one `GET` to 127.0.0.1 per port (300 ms to connect, 1.5 s in all) and reads only the model list. It never contacts another host. Antigravity's usage takes about two seconds to read, so the room reads it in the background every two minutes and never waits on it; signed in with an API key, `agy usage` reports nothing and Antigravity agents are judged by their error replies, as before.
+
+### Local models
+
+A local model runs as an ACP agent inside [OpenCode](https://opencode.ai) (`npm install -g opencode-ai`), which drives any OpenAI-compatible server as a provider. Trio does not write an agent loop of its own. When it finds a server, it writes the server to its own OpenCode config, `~/.trio/opencode/local.json`, as a provider named `trio-<server>` (`trio-ollama`, `trio-lmstudio`, …), and one config per model, `~/.trio/opencode/models/<model>-<hash>.json`, that also sets that model for everything OpenCode does on its own (session titles, summaries, compaction), so no part of a prompt goes to a cloud model your own config names. The agent's launch points OpenCode at that file with `OPENCODE_CONFIG`, which OpenCode merges over your own config (never edited), and sets `OPENCODE_DISABLE_PROJECT_CONFIG`, so a repository's own `opencode.json` cannot point the provider at another host. The model is then `trio-<server>/<model>`:
+
+```
+trio bind . ollama-qwen3-8b --harness acp --agent "opencode acp" --model trio-ollama/qwen3:8b --env OPENCODE_CONFIG=C:/Users/me/.trio/opencode/models/qwen3-8b-<hash>.json --env OPENCODE_DISABLE_PROJECT_CONFIG=true
+```
+
+Ollama's cloud models (`gpt-oss:120b-cloud`) are listed by the local server but run on Ollama's servers on your account, so they are not offered as local. GPT4All is not supported: its server takes no streamed requests, which OpenCode sends. A server that needs an API key (Jan with a key set) is not found, and Trio takes at most 40 models from a server and offers 80 in all. `--env` values are stored in `room.toml` and passed on the wake's command line: use it for paths, never secrets.
+
+`trio doctor` prints that line for each model it finds. A server found once stays in the file while it is stopped, so its agents report it down rather than losing their model.
+
+A local agent has no quota, so it is never low or out for usage. Its server can be stopped, though. The room asks each server in the file for its model list every 15 seconds in the background (a server that accepts connections but does not answer with a model list counts as down); while one does not answer, its agents are out ("its model server is not answering") and their messages go to an agent sharing a role. A turn that starts in between, or on a model the server no longer serves, fails at once (OpenCode alone would retry for over a minute) and the agent is out for five minutes. Codex can also run local models (`--oss`), but it now speaks only the Responses API to a custom provider, which most local servers do not serve, so Trio uses OpenCode.
+
+### Keeping work going
+
+Every agent has the roles `build` and `review` unless you give others, so each agent found and added has a stand-in: when one is out (a used-up window, a spent budget, a stopped local server), its messages go to the best available agent sharing a role. Give a local model narrower roles (`--roles chores`) to keep it from taking reviews.
 
 ### Any ACP agent: the `acp` harness
 
@@ -192,7 +225,7 @@ When an agent is out of usage, a message for it goes to a stand-in: an available
 
 ## Accounts and budgets
 
-Agents on one subscription or API key share its limits. `account` names that pool; the default is the harness name, so every Claude Code agent shares one Claude account unless you say otherwise. A `command` agent is its own account by default.
+Agents on one subscription or API key share its limits. `account` names that pool; the default is the harness name, so every Claude Code agent shares one Claude account unless you say otherwise. A `command` agent is its own account by default, an Antigravity agent's is its model group (`antigravity:gemini`, `antigravity:3p`), and a local model's is its server (`local:trio-ollama`).
 
 ```toml
 [agents.sonnet]
@@ -222,11 +255,11 @@ Claude Code (through `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`) and Codex (through `mode
 A preset is one entry in `PRESETS` in `src/harness.rs`:
 
 ```rust
-Preset { name: "mycli", label: "My CLI", attach: false, model: Some("default-model"), bind: Some(bind_mycli), usage: None },
+Preset { name: "mycli", label: "My CLI", attach: false, model: Some("default-model"), bind: Some(bind_mycli), usage: None, effort: Effort::Unknown, write: &[], lock: &[] },
 ```
 
 - `bind` creates the session and returns `(session id, wake argv)`. It receives the handle, model, working folder, the repository to read, and an intro prompt; see `bind_antigravity` for a CLI that prints its own session id.
-- `usage`, when the CLI exposes its limits, returns the current windows of the account the CLI is signed in to; it is read once per refresh for each harness and applies to that harness's default account.
+- `usage`, when the CLI exposes its limits, returns `(account, reading)` pairs: the current windows of each account the CLI can read (one for most; one per model group for Antigravity). It is called on the room's loop once per refresh, so it must not wait: a CLI that takes seconds is read in the background (`bgcache.rs`).
 - If the CLI's output is JSON that is neither shape above, add a branch to `usage::parse_output` so replies, costs and limit errors are read from it.
 
 Add a test that `bind` builds the argv you expect, and a room test with a `command` stand-in, as the tests in `src/room.rs` do.
