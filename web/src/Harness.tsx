@@ -4,17 +4,23 @@ import {
   fetchCache,
   fetchConfig,
   fetchContext,
+  fetchGitDiff,
+  fetchMarkdownFile,
+  fetchMarkdownList,
   fetchSpend,
   fetchTools,
   saveConfig,
   type AutomateReport,
   type CacheReport,
   type ContextSlice,
+  type DiffView,
+  type FileView,
   type SafeConfig,
   type SafeConfigPatch,
   type SpendReport,
   type ToolInventory,
 } from './api';
+import { Markdown } from './Detail';
 
 type CardState<T> = { data: T | null; error: string | null; loading: boolean };
 const initCard = <T,>(): CardState<T> => ({ data: null, error: null, loading: true });
@@ -25,6 +31,12 @@ export function Harness({ room, token }: { room: string; token: string }) {
   const [tools, setTools] = useState<CardState<ToolInventory>>(initCard);
   const [automate, setAutomate] = useState<CardState<AutomateReport>>(initCard);
   const [config, setConfig] = useState<CardState<SafeConfig>>(initCard);
+  const [files, setFiles] = useState<CardState<string[]>>(initCard);
+  const [selectedFile, setSelectedFile] = useState<string>('');
+  const [fileView, setFileView] = useState<FileView | null>(null);
+  const [diffView, setDiffView] = useState<DiffView | null>(null);
+  const [inspectorErr, setInspectorErr] = useState<string | null>(null);
+  const [inspectorBusy, setInspectorBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
@@ -36,6 +48,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
 
   const loadAcRef = useRef<AbortController | null>(null);
   const ctxAcRef = useRef<AbortController | null>(null);
+  const docAcRef = useRef<AbortController | null>(null);
 
   const runCard = async <T,>(
     fetcher: (signal: AbortSignal) => Promise<T>,
@@ -67,6 +80,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
     setTools((p) => ({ ...p, loading: true, error: null }));
     setAutomate((p) => ({ ...p, loading: true, error: null }));
     setConfig((p) => ({ ...p, loading: true, error: null }));
+    setFiles((p) => ({ ...p, loading: true, error: null }));
 
     // Server REPORT_SEM allows 2 concurrent report jobs; stagger into pairs so we never 503 ourselves.
     await Promise.all([
@@ -79,7 +93,10 @@ export function Harness({ room, token }: { room: string; token: string }) {
       runCard(fetchAutomate, setAutomate, signal),
     ]);
     if (signal.aborted) return;
-    await runCard(fetchConfig, setConfig, signal);
+    await Promise.all([
+      runCard(fetchConfig, setConfig, signal),
+      runCard((sig) => fetchMarkdownList(sig).then((r) => r.files), setFiles, signal),
+    ]);
   }, []);
 
   const applyPatch = async (patch: SafeConfigPatch) => {
@@ -102,8 +119,60 @@ export function Harness({ room, token }: { room: string; token: string }) {
     return () => {
       loadAcRef.current?.abort();
       ctxAcRef.current?.abort();
+      docAcRef.current?.abort();
     };
   }, [loadAll, room]);
+
+  const openMarkdown = (relPath: string) => {
+    setSelectedFile(relPath);
+    if (!relPath) {
+      setFileView(null);
+      return;
+    }
+    docAcRef.current?.abort();
+    const ac = new AbortController();
+    docAcRef.current = ac;
+    setInspectorBusy(true);
+    setInspectorErr(null);
+    setDiffView(null);
+    fetchMarkdownFile(relPath, ac.signal)
+      .then((fv) => {
+        if (!ac.signal.aborted) setFileView(fv);
+      })
+      .catch((err) => {
+        if (!ac.signal.aborted) {
+          setFileView(null);
+          setSelectedFile('');
+          setInspectorErr(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setInspectorBusy(false);
+      });
+  };
+
+  const loadDiff = () => {
+    docAcRef.current?.abort();
+    const ac = new AbortController();
+    docAcRef.current = ac;
+    setInspectorBusy(true);
+    setInspectorErr(null);
+    setFileView(null);
+    setSelectedFile('');
+    fetchGitDiff(ac.signal)
+      .then((dv) => {
+        if (!ac.signal.aborted) setDiffView(dv);
+      })
+      .catch((err) => {
+        if (!ac.signal.aborted) {
+          setDiffView(null);
+          setInspectorErr(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setInspectorBusy(false);
+      });
+  };
 
   const onResolve = (e: React.FormEvent) => {
     e.preventDefault();
@@ -366,6 +435,42 @@ export function Harness({ room, token }: { room: string; token: string }) {
             </ul>
           ) : (
             !tools.error && <p className="harness-muted">Probing tool catalog…</p>
+          )}
+        </article>
+
+        <article className="harness-card harness-wide">
+          <h3>Markdown &amp; Diff Inspector</h3>
+          <div className="harness-form">
+            <select
+              value={selectedFile}
+              disabled={anyLoading || inspectorBusy || !files.data?.length}
+              aria-label="Markdown file"
+              onChange={(e) => openMarkdown(e.target.value)}
+            >
+              <option value="">{files.data?.length ? `Select Markdown (${files.data.length} found)…` : 'No Markdown files found'}</option>
+              {(files.data ?? []).map((f) => (
+                <option key={f} value={f}>{f}</option>
+              ))}
+            </select>
+            <button type="button" className="harness-btn" disabled={anyLoading || inspectorBusy} onClick={loadDiff}>
+              {inspectorBusy ? 'Loading…' : 'View git diff'}
+            </button>
+          </div>
+          {(files.error || inspectorErr) && <p className="harness-err" role="alert">{files.error ?? inspectorErr}</p>}
+          {fileView && (
+            <div className="harness-doc">
+              <p className="harness-muted"><code>{fileView.path}</code> ({fileView.bytes.toLocaleString()} bytes)</p>
+              <Markdown text={fileView.content} />
+            </div>
+          )}
+          {diffView && (
+            <div className="harness-doc">
+              <p className="harness-muted">
+                Working tree diff{diffView.truncated ? ' (truncated at 256 KiB)' : ''}
+              </p>
+              {diffView.stat && <pre className="harness-pre">{diffView.stat}</pre>}
+              <pre className="harness-pre">{diffView.diff || 'Clean working tree (no unstaged diff).'}</pre>
+            </div>
           )}
         </article>
       </div>

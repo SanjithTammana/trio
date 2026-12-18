@@ -27,6 +27,7 @@ mod agent;
 mod argv;
 mod automate;
 mod doctor;
+mod files;
 mod gitwatch;
 mod github;
 mod projects;
@@ -46,6 +47,7 @@ mod source;
 mod models;
 mod mcp;
 mod rewind;
+mod screen;
 mod seen;
 mod skills;
 mod spend;
@@ -85,6 +87,7 @@ fn main() {
         Some("tools") => tools::cmd(&args[1..]),
         Some("automate") => automate::cmd(&args[1..]),
         Some("context") => context::cmd(&args[1..]),
+        Some("screen") => screen::cmd(&args[1..]),
         Some("acp-run") => acp::cmd_run(&args[1..]),
         // Claude Code's status line: never fail it, whatever happens.
         Some("statusline") if matches!(args.get(1).map(String::as_str), Some("setup")) => claude_status::cmd_setup(),
@@ -100,7 +103,7 @@ fn main() {
             }),
             _ => Err("usage: trio hook <claude|codex> <prompt|stop|session-start>".into()),
         },
-        _ => Err("usage: trio quickstart [dir] [--agents a,b] [--no-open] | trio doctor [--json] | trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] [--env NAME=value].. | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio rewind <room-dir> <msg-id> [--yes] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"] | trio mcp [room-dir] | trio spend [room-dir] [--json] | trio verify [room-dir] [--stage <lint|test|security|prove|complexity>] [--fit-csv <path> [--max-time <O(n)>] [--max-space <O(n)>]] [--json] | trio cache [room-dir] [--json] | trio tools [room-dir] [--json] | trio automate [room-dir] [--min-count N] [--json] | trio context [room-dir] \"<query>\" [--budget N] [--json]".into()),
+        _ => Err("usage: trio quickstart [dir] [--agents a,b] [--no-open] | trio doctor [--json] | trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] [--env NAME=value].. | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio rewind <room-dir> <msg-id> [--yes] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"] | trio mcp [room-dir] | trio spend [room-dir] [--json] | trio verify [room-dir] [--stage <lint|test|security|prove|complexity>] [--fit-csv <path> [--max-time <O(n)>] [--max-space <O(n)>]] [--json] | trio cache [room-dir] [--json] | trio tools [room-dir] [--json] | trio automate [room-dir] [--min-count N] [--json] | trio context [room-dir] \"<query>\" [--budget N] [--json] | trio screen <owner/repo> [--json]".into()),
     };
     if let Err(e) = code {
         eprintln!("trio: {e}");

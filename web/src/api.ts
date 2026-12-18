@@ -474,3 +474,23 @@ export async function saveConfig(
   }
   return r.json();
 }
+
+export interface FileView {
+  path: string;
+  bytes: number;
+  content: string;
+}
+
+export interface DiffView {
+  stat: string;
+  diff: string;
+  truncated: boolean;
+}
+
+export const fetchMarkdownList = (signal?: AbortSignal) =>
+  fetchJson<{ files: string[] }>('/api/files', signal);
+
+export const fetchMarkdownFile = (relPath: string, signal?: AbortSignal) =>
+  fetchJson<FileView>(`/api/file?path=${encodeURIComponent(relPath)}`, signal);
+
+export const fetchGitDiff = (signal?: AbortSignal) => fetchJson<DiffView>('/api/diff', signal);

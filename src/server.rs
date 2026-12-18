@@ -102,6 +102,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/automate", get(automate_api))
         .route("/api/context", get(context_api))
         .route("/api/config", get(config_get).post(config_post))
+        .route("/api/files", get(files_list_api))
+        .route("/api/file", get(file_read_api))
+        .route("/api/diff", get(diff_api))
         .route("/api/detail", get(detail))
         .route("/api/events", get(events))
         .route("/api/say", post(say))
@@ -338,6 +341,68 @@ async fn config_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): J
             eprintln!("trio: /api/config POST panicked: {e}");
             (StatusCode::INTERNAL_SERVER_ERROR, "could not update config").into_response()
         }
+    }
+}
+
+async fn files_list_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::files::list_markdown(&root)
+    })
+    .await;
+    match res {
+        Ok(Ok(files)) => Json(serde_json::json!({ "files": files })).into_response(),
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/files failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not list files").into_response()
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not list files").into_response(),
+    }
+}
+
+async fn file_read_api(State(app): State<Arc<App>>, Query(params): Query<HashMap<String, String>>) -> Response {
+    let rel = params.get("path").map(String::as_str).unwrap_or("");
+    if rel.is_empty() {
+        return (StatusCode::BAD_REQUEST, "missing `path` query parameter").into_response();
+    }
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let rel_owned = rel.to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::files::read_markdown(&root, &rel_owned)
+    })
+    .await;
+    match res {
+        Ok(Ok(view)) => Json(view).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not read file").into_response(),
+    }
+}
+
+async fn diff_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::files::git_diff(&root)
+    })
+    .await;
+    match res {
+        Ok(Ok(d)) => Json(d).into_response(),
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/diff failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not compute diff").into_response()
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not compute diff").into_response(),
     }
 }
 
