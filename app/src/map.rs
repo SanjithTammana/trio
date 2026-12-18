@@ -839,7 +839,7 @@ fn catchup(ui: &mut egui::Ui, body: Rect, app: &mut TrioApp, snap: &Snapshot, c:
         p.rect_stroke(tag, 4.0, Stroke::new(1.0, t.line), StrokeKind::Inside);
         p.galley(tag.min + vec2(4.0, 1.0), ig, t.ink3);
         let mv = match &m.from {
-            Some(f) => format!("{} \u{2192} {}", lane_title(f), lane_title(&m.to)),
+            Some(f) => format!("{} \u{203a} {}", lane_title(f), lane_title(&m.to)),
             None => format!("new \u{b7} {}", lane_title(&m.to)),
         };
         let mg = paint::line(ui, &mv, theme::sans(11.5), t.ink3, 160.0);

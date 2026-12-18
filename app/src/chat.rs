@@ -429,7 +429,7 @@ fn dictation(cu: &egui::Ui, app: &mut TrioApp, snap: &Snapshot, x: &mut f32, act
         Phase::Preparing => "Getting ready\u{2026} \u{b7} click to cancel".to_string(),
         Phase::Fetching => format!("Getting the speech model ({} MB)\u{2026} \u{b7} click to cancel", crate::dictate::model().mb),
         // The dot grows with the microphone level, so it is plain that it hears.
-        Phase::Listening => format!("{} Listening \u{b7} click to stop", if app.chat.dictation.level() > 0.05 { "\u{25cf}" } else { "\u{25cb}" }),
+        Phase::Listening => format!("{} Listening \u{b7} click to stop", if app.chat.dictation.level() > 0.05 { "\u{2022}" } else { "\u{b7}" }),
         Phase::Working => "Writing it down\u{2026}".to_string(),
     };
     if phase != Phase::Idle {

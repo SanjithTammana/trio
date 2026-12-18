@@ -54,7 +54,7 @@ jobs:
           cargo test --locked -p trio-app --features dictation -- --skip crawl::
         env:
           GGML_NATIVE: "OFF"
-          CXXFLAGS: /EHsc
+          CXXFLAGS: -EHsc
 
   msrv:
     # Each crate's rust-version: the oldest toolchains the README promises.

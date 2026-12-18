@@ -7,6 +7,14 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
+/// A small downward caret, `w` wide, centred on `c`: painted, because none of the fonts the app
+/// can count on (egui's own, on macOS and Linux) has a down-pointing triangle.
+pub fn caret(p: &Painter, c: Pos2, w: f32, color: Color32) {
+    let h = w * 0.55;
+    let pts = vec![Pos2::new(c.x - w / 2.0, c.y - h / 2.0), Pos2::new(c.x + w / 2.0, c.y - h / 2.0), Pos2::new(c.x, c.y + h / 2.0)];
+    p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
 pub fn fmt(font: FontId, color: Color32) -> TextFormat {
     TextFormat { font_id: font, color, ..Default::default() }
 }

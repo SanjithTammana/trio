@@ -306,16 +306,17 @@ impl eframe::App for TrioApp {
             let mut job = egui::text::LayoutJob::default();
             job.append("trio / ", 0.0, paint::fmt(theme::mono(13.0), t.ink3));
             job.append(&snap.room, 0.0, paint::fmt(theme::mono(13.0), t.ink));
-            job.append(" \u{25bc}", 0.0, paint::fmt(theme::sans(8.0), t.ink3));
-            paint::elide(&mut job, room_w);
+            paint::elide(&mut job, (room_w - 14.0).max(0.0));
             let g = paint::job(ui, job);
             let at = pos2(top.left() + 16.0, top.center().y - g.size().y / 2.0);
-            let title = Rect::from_min_size(at, g.size()).expand2(vec2(6.0, 4.0));
+            let title = Rect::from_min_size(at, g.size() + vec2(14.0, 0.0)).expand2(vec2(6.0, 4.0));
             let hit = paint::Hit::new(ui, title, Id::unique("projects-title"), "Your rooms");
             if hit.hot() || self.projects.is_some() {
                 ui.painter().rect_filled(title, 6.0, t.sunk);
             }
+            let caret_at = pos2(at.x + g.size().x + 9.0, top.center().y);
             ui.painter().galley(at, g, t.ink);
+            paint::caret(ui.painter(), caret_at, 7.0, t.ink3);
             if hit.clicked() {
                 self.toggle_projects();
             }
@@ -765,12 +766,14 @@ impl TrioApp {
             if let Some((current, list)) = pickable(wn) {
                 // The model, as a pill that opens the list; a pick applies from the next run.
                 let effort = snap.agents.get(wn.as_str()).and_then(|a| a.effort.clone()).map(|e| format!(" \u{b7} {e}")).unwrap_or_default();
-                let label = format!("{current}{effort} \u{25bc}");
-                let g = paint::line(&iu, &label, theme::mono(11.5), t.bg, inner.width() - 88.0);
-                let r = Rect::from_min_size(pos2(inner.left() + 88.0, y + h + 3.0), vec2(g.size().x + 18.0, 20.0));
+                let label = format!("{current}{effort}");
+                let g = paint::line(&iu, &label, theme::mono(11.5), t.bg, inner.width() - 88.0 - 14.0);
+                let r = Rect::from_min_size(pos2(inner.left() + 88.0, y + h + 3.0), vec2(g.size().x + 18.0 + 12.0, 20.0));
                 let hit = Hit::new(&iu, r, Id::unique(("island-model", wn)), &format!("{} model", name_of(wn, me)));
                 p.rect_stroke(r, 10.0, Stroke::new(1.0, ink_on(if hit.hot() { 0.6 } else { 0.35 })), StrokeKind::Inside);
+                let caret_at = pos2(r.left() + 9.0 + g.size().x + 8.0, r.center().y);
                 p.galley(pos2(r.left() + 9.0, r.center().y - g.size().y / 2.0), g, t.bg);
+                paint::caret(&p, caret_at, 7.0, ink_on(0.72));
                 paint::focus_ring(&p, &hit.resp, t, 10.0);
                 if hit.clicked() {
                     self.pick_open = if self.pick_open.as_deref() == Some(wn.as_str()) { None } else { Some(wn.to_string()) };

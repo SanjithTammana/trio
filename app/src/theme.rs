@@ -73,8 +73,12 @@ pub fn bold(size: f32) -> FontId {
 /// Segoe UI and Cascadia Mono on Windows (the web UI's system-ui and mono stacks), egui's
 /// built-in fonts as the fallback for anything they lack.
 pub fn install(ctx: &egui::Context) {
+    install_from(ctx, std::env::var_os("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts")));
+}
+
+/// `install` with the system fonts folder given: None is macOS and Linux (egui's fonts only).
+fn install_from(ctx: &egui::Context, fonts_dir: Option<std::path::PathBuf>) {
     let mut defs = FontDefinitions::default();
-    let fonts_dir = std::env::var_os("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts"));
     let mut load = |key: &str, files: &[&str]| -> bool {
         let Some(dir) = &fonts_dir else { return false };
         for f in files {
@@ -172,8 +176,9 @@ mod tests {
 /// panics under the test harness). Reads the app's own source, so a new symbol is checked too.
 #[test]
 fn every_drawn_character_is_in_the_fonts() {
+    // egui's bundled fonts only: what macOS and Linux get, and what Windows falls back to.
     let ctx = egui::Context::default();
-    install(&ctx);
+    install_from(&ctx, None);
     let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
     out.textures_delta.clear();
     let sources = [

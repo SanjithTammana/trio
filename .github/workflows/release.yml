@@ -70,7 +70,8 @@ jobs:
           echo "DICTATION=--features trio-app/dictation" >> "$GITHUB_ENV"
           echo "GGML_NATIVE=OFF" >> "$GITHUB_ENV"
           # The C++ flags replace CMake's defaults, which is where /EHsc (C++ exceptions) came from.
-          echo "CXXFLAGS=/EHsc" >> "$GITHUB_ENV"
+          # Written -EHsc: Git's bash rewrites a leading / into a path (C:/Program Files/Git/EHsc).
+          echo "CXXFLAGS=-EHsc" >> "$GITHUB_ENV"
           case "${{ matrix.target }}" in
             x86_64-*) printf "GGML_AVX=ON\nGGML_AVX2=ON\nGGML_FMA=ON\nGGML_F16C=ON\n" >> "$GITHUB_ENV" ;;
             aarch64-*) echo "GGML_CPU_ARM_ARCH=armv8.2-a+dotprod" >> "$GITHUB_ENV" ;;
@@ -92,13 +93,13 @@ jobs:
           "CC=clang-cl", "CXX=clang-cl", "CMAKE_GENERATOR=Ninja" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Test (native targets only)
         if: matrix.target != 'x86_64-apple-darwin'
-        shell: bash
+        # The default shell: Git's bash puts its own `link` ahead of the MSVC linker on Windows.
+        # ${{ env.DICTATION }} is filled in by Actions before any shell sees it (empty off Windows).
         run: |
           cargo build --locked --bin trio --target ${{ matrix.target }}
-          cargo test --locked --workspace $DICTATION --target ${{ matrix.target }}
+          cargo test --locked --workspace ${{ env.DICTATION }} --target ${{ matrix.target }}
       - name: Build
-        shell: bash
-        run: cargo build --release --locked --workspace $DICTATION --target ${{ matrix.target }}
+        run: cargo build --release --locked --workspace ${{ env.DICTATION }} --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |
