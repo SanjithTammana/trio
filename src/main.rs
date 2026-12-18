@@ -44,8 +44,10 @@ mod mcp;
 mod rewind;
 mod seen;
 mod skills;
+mod spend;
 mod switch;
 mod usage;
+mod verify;
 mod write;
 mod work;
 
@@ -72,6 +74,8 @@ fn main() {
         Some("skills") => cmd_skills(&args[1..]),
         Some("skill") => cmd_skill(&args[1..]),
         Some("mcp") => mcp::cmd(&args[1..]),
+        Some("spend") => spend::cmd(&args[1..]),
+        Some("verify") => verify::cmd(&args[1..]),
         Some("acp-run") => acp::cmd_run(&args[1..]),
         // Claude Code's status line: never fail it, whatever happens.
         Some("statusline") if matches!(args.get(1).map(String::as_str), Some("setup")) => claude_status::cmd_setup(),
@@ -87,7 +91,7 @@ fn main() {
             }),
             _ => Err("usage: trio hook <claude|codex> <prompt|stop|session-start>".into()),
         },
-        _ => Err("usage: trio quickstart [dir] [--agents a,b] [--no-open] | trio doctor [--json] | trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] [--env NAME=value].. | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio rewind <room-dir> <msg-id> [--yes] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"] | trio mcp [room-dir]".into()),
+        _ => Err("usage: trio quickstart [dir] [--agents a,b] [--no-open] | trio doctor [--json] | trio open <room-dir> | trio say --room <dir> --as <who> \"<summary>\" [--detail ..] | trio init <room-dir> | trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..] [--account a] [--wake \"<cli> <args>\"] [--agent <acp id|\"<cmd> <args>\">] [--env NAME=value].. | trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>] | trio rewind <room-dir> <msg-id> [--yes] | trio models [claude|codex|antigravity] [--refresh] [--json] | trio agent set <room-dir> <handle> [--model m] [--effort e] | trio hook <claude|codex> <event> | trio setup | trio statusline [-- \"<your status line command>\"] | trio mcp [room-dir] | trio spend [room-dir] [--json] | trio verify [room-dir] [--stage <lint|test|security|prove|complexity>] [--fit-csv <path> [--max-time <O(n)>] [--max-space <O(n)>]] [--json]".into()),
     };
     if let Err(e) = code {
         eprintln!("trio: {e}");

@@ -1,15 +1,13 @@
 //! Stdio JSON-RPC 2.0 Model Context Protocol (MCP) server for Trio rooms.
 //!
-//! Exposes read-only inspection (`room_state`, `spend_summary`, `list_skills`)
-//! and bounded room steering (`say`, `hold`, `resume`, `constrain`,
+//! Exposes read-only inspection (`room_state`, `spend_summary`, `list_skills`,
+//! `verify_room`) and bounded room steering (`say`, `hold`, `resume`, `constrain`,
 //! `clear_constraints`, `interrupt`). Destructive actions (merge, push,
 //! rewind, gate approval) are intentionally excluded.
 
-use crate::model::{Body, Event};
-use crate::room::{Room, RoomCfg};
+use crate::room::Room;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -186,6 +184,7 @@ fn dispatch_tool(room_root: &Path, name: &str, args: &Value) -> Result<Value, To
         "room_state" => tool_room_state(room_root, args),
         "spend_summary" => tool_spend_summary(room_root),
         "list_skills" => tool_list_skills(room_root),
+        "verify_room" => tool_verify_room(room_root, args),
         "say" => tool_say(room_root, args),
         "hold" => tool_control(room_root, "hold", args, false),
         "resume" => tool_control(room_root, "resume", args, false),
@@ -254,147 +253,13 @@ fn tool_room_state(room_root: &Path, args: &Value) -> Result<Value, ToolError> {
     }))
 }
 
-#[derive(Default)]
-struct AgentSpend {
-    runs: u64,
-    secs: u64,
-    cost_usd: f64,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-    cache_write_tokens: u64,
-}
-
-fn read_ledger_consistent(ledger_path: &Path) -> Result<Option<String>, String> {
-    if !ledger_path.exists() {
-        return Ok(None);
-    }
-    let mut last_err = None;
-    for attempt in 0..5 {
-        match File::open(ledger_path) {
-            Ok(mut f) => {
-                let mut content = String::new();
-                match f.read_to_string(&mut content) {
-                    Ok(_) => return Ok(Some(content)),
-                    Err(e) => last_err = Some(e.to_string()),
-                }
-            }
-            Err(e) => last_err = Some(e.to_string()),
-        }
-        if attempt < 4 {
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    }
-    Err(format!(
-        "failed to read ledger {}: {}",
-        ledger_path.display(),
-        last_err.unwrap_or_else(|| "unknown error".into())
-    ))
-}
-
 fn tool_spend_summary(room_root: &Path) -> Result<Value, ToolError> {
-    let cfg = read_room_cfg(room_root)?;
-    let ledger_path = room_root.join(".trio").join("room.jsonl");
-    let content = read_ledger_consistent(&ledger_path).map_err(ToolError::Execution)?;
-
-    let mut by_agent: BTreeMap<String, AgentSpend> = BTreeMap::new();
-    let mut total_cost = 0.0_f64;
-    let mut total_runs = 0_u64;
-    let mut total_secs = 0_u64;
-    let mut total_in = 0_u64;
-    let mut total_out = 0_u64;
-    let mut total_cache_read = 0_u64;
-    let mut total_cache_write = 0_u64;
-
-    if let Some(raw) = content {
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(ev) = serde_json::from_str::<Event>(trimmed) else {
-                continue;
-            };
-            if let Body::RunFinished { agent, secs, cost, tokens, .. } = ev.body {
-                let entry = by_agent.entry(agent).or_default();
-                entry.runs += 1;
-                entry.secs += secs;
-                total_runs += 1;
-                total_secs += secs;
-                if let Some(c) = cost {
-                    entry.cost_usd += c;
-                    total_cost += c;
-                }
-                if let Some(t) = tokens {
-                    let inp = t.input.unwrap_or(0);
-                    let out = t.output.unwrap_or(0);
-                    let cr = t.cache_read.unwrap_or(0);
-                    let cw = t.cache_write.unwrap_or(0);
-                    entry.input_tokens += inp;
-                    entry.output_tokens += out;
-                    entry.cache_read_tokens += cr;
-                    entry.cache_write_tokens += cw;
-                    total_in += inp;
-                    total_out += out;
-                    total_cache_read += cr;
-                    total_cache_write += cw;
-                }
-            }
-        }
-    }
-
-    let agents_json: BTreeMap<String, Value> = by_agent
-        .into_iter()
-        .map(|(agent, s)| {
-            (
-                agent,
-                json!({
-                    "runs": s.runs,
-                    "secs": s.secs,
-                    "cost_usd": s.cost_usd,
-                    "input_tokens": s.input_tokens,
-                    "output_tokens": s.output_tokens,
-                    "cache_read_tokens": s.cache_read_tokens,
-                    "cache_write_tokens": s.cache_write_tokens,
-                }),
-            )
-        })
-        .collect();
-
-    let room_name = if cfg.name.trim().is_empty() {
-        room_root
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("room")
-            .to_string()
-    } else {
-        cfg.name
-    };
-
-    Ok(json!({
-        "room": room_name,
-        "total_runs": total_runs,
-        "total_secs": total_secs,
-        "total_cost_usd": total_cost,
-        "total_input_tokens": total_in,
-        "total_output_tokens": total_out,
-        "total_cache_read_tokens": total_cache_read,
-        "total_cache_write_tokens": total_cache_write,
-        "agents": agents_json,
-    }))
-}
-
-fn read_room_cfg(room_root: &Path) -> Result<RoomCfg, ToolError> {
-    let toml_path = room_root.join(".trio").join("room.toml");
-    match std::fs::read_to_string(&toml_path) {
-        Ok(raw) => toml::from_str::<RoomCfg>(&raw).map_err(|e| ToolError::Execution(e.to_string())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(RoomCfg::default()),
-        Err(e) => Err(ToolError::Execution(e.to_string())),
-    }
+    let report = crate::spend::summarize(room_root).map_err(ToolError::Execution)?;
+    serde_json::to_value(report).map_err(|e| ToolError::Execution(e.to_string()))
 }
 
 fn tool_list_skills(room_root: &Path) -> Result<Value, ToolError> {
-    let cfg = read_room_cfg(room_root)?;
+    let cfg = crate::spend::read_room_cfg(room_root).map_err(ToolError::Execution)?;
     let skills: Vec<Value> = crate::skills::discover(room_root, &cfg.skills)
         .into_iter()
         .map(|s| {
@@ -406,6 +271,28 @@ fn tool_list_skills(room_root: &Path) -> Result<Value, ToolError> {
         })
         .collect();
     Ok(json!({ "skills": skills }))
+}
+
+fn tool_verify_room(room_root: &Path, args: &Value) -> Result<Value, ToolError> {
+    let stage = match args.get("stage") {
+        None => "complexity",
+        Some(v) => {
+            let s = v
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ToolError::InvalidParams("`stage` must be a non-empty string".into()))?;
+            crate::verify::validate_stage(s).map_err(ToolError::InvalidParams)?
+        }
+    };
+    if stage != "complexity" {
+        return Err(ToolError::Execution(format!(
+            "executable verification stage `{stage}` is disabled over MCP; run `trio verify --stage {stage}` locally in a trusted shell"
+        )));
+    }
+    let report = crate::verify::run_stages(room_root, Some("complexity"))
+        .map_err(ToolError::Execution)?;
+    serde_json::to_value(report).map_err(|e| ToolError::Execution(e.to_string()))
 }
 
 fn tool_say(room_root: &Path, args: &Value) -> Result<Value, ToolError> {
@@ -601,6 +488,19 @@ fn tool_definitions() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
+            "name": "verify_room",
+            "description": "Run non-executing empirical complexity verification on .trio/complexity.csv (executable stages require local `trio verify`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "stage": {
+                        "type": "string",
+                        "enum": ["complexity"]
+                    }
+                }
+            }
+        }),
+        json!({
             "name": "say",
             "description": "Post a message to the Trio room ledger as the room's configured operator identity.",
             "inputSchema": {
@@ -669,7 +569,7 @@ fn tool_definitions() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Event;
+    use crate::model::{Body, Event};
     use crate::usage::Tokens;
     use std::net::TcpListener;
 
@@ -730,7 +630,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 10);
         for forbidden in ["merge", "push", "rewind", "approve_gate"] {
             assert!(!names.contains(&forbidden), "unexpected tool {forbidden}");
             let req = json!({
@@ -845,6 +745,41 @@ mod tests {
         assert_eq!(spend_json["total_runs"], 1);
         assert_eq!(spend_json["agents"]["claude"]["input_tokens"], 1000);
         assert_eq!(spend_json["agents"]["claude"]["cache_read_tokens"], 500);
+
+        // verify_room fits .trio/complexity.csv without side-channel stdout noise and blocks exec stages.
+        std::fs::write(
+            dir.path().join(".trio").join("complexity.csv"),
+            "n,time_ns\n100,1000\n200,2000\n400,4000\n",
+        )
+        .expect("write complexity.csv");
+        let verify_req = json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": { "name": "verify_room", "arguments": {} }
+        })
+        .to_string();
+        let verify_resp = handle_request(dir.path(), &verify_req).expect("verify resp");
+        assert_eq!(verify_resp["result"]["isError"], false);
+        let verify_json: Value = serde_json::from_str(
+            verify_resp["result"]["content"][0]["text"].as_str().expect("verify text"),
+        )
+        .expect("verify json");
+        assert_eq!(verify_json["passed"], true);
+        assert!(verify_json["stages"][0]["summary"]
+            .as_str()
+            .unwrap_or("")
+            .contains("O(n)"));
+
+        let exec_req = json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": { "name": "verify_room", "arguments": { "stage": "test" } }
+        })
+        .to_string();
+        let exec_resp = handle_request(dir.path(), &exec_req).expect("exec blocked resp");
+        assert_eq!(exec_resp["result"]["isError"], true);
     }
 
     #[test]
