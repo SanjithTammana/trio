@@ -8,7 +8,6 @@ use crate::model::Body;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Maximum number of live spans retained in memory per room server.
@@ -596,13 +595,7 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
 
 fn read_server_port(root: &Path) -> Option<u16> {
     let path = crate::hook::server_info_path(root);
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > MAX_SERVER_INFO_BYTES {
-        return None;
-    }
-    let f = std::fs::File::open(&path).ok()?;
-    let mut raw = String::new();
-    f.take(MAX_SERVER_INFO_BYTES).read_to_string(&mut raw).ok()?;
+    let raw = crate::sys::read_file_bounded(&path, MAX_SERVER_INFO_BYTES).ok()?;
     let info: crate::hook::ServerInfo = serde_json::from_str(&raw).ok()?;
     Some(info.port)
 }

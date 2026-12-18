@@ -36,18 +36,7 @@ fn skip_dir(name: &str) -> bool {
 }
 
 fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
+    crate::sys::is_reparse_meta(meta)
 }
 
 /// List up to `MAX_LIST_FILES` Markdown files inside `room_root` (depth <= 4, bounded scan).
@@ -177,27 +166,8 @@ pub fn read_markdown(room_root: &Path, rel: &str) -> Result<FileView, String> {
 pub fn git_diff(room_root: &Path) -> Result<DiffView, String> {
     let git = crate::tools::find_in_path("git")
         .ok_or_else(|| "git not found on PATH".to_string())?;
-    let mut cmd = crate::sys::command(&git);
-    for var in [
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-        "GIT_EXTERNAL_DIFF",
-        "GIT_DIFF_OPTS",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-    ] {
-        cmd.env_remove(var);
-    }
+    let mut cmd = crate::sys::safe_git_command(&git, room_root);
     cmd.args([
-        "-c",
-        "diff.external=",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "diff.autoRefreshIndex=false",
         "diff",
         "--no-ext-diff",
         "--no-textconv",
@@ -207,8 +177,6 @@ pub fn git_diff(room_root: &Path) -> Result<DiffView, String> {
         "--",
         ".",
     ])
-    .current_dir(room_root)
-    .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
 

@@ -599,3 +599,26 @@ export interface OtelReport {
 }
 
 export const fetchOtel = (signal?: AbortSignal) => fetchJson<OtelReport>('/api/otel', signal);
+
+export interface VersionInfo {
+  version: string;
+  update_cmd: string;
+}
+
+export interface StorageBucket {
+  label: string;
+  path: string;
+  exists: boolean;
+  bytes: number;
+  files: number;
+  truncated: boolean;
+}
+
+export interface StorageReport {
+  total_bytes: number;
+  buckets: StorageBucket[];
+  hints: string[];
+}
+
+export const fetchVersion = (signal?: AbortSignal) => fetchJson<VersionInfo>('/api/version', signal);
+export const fetchStorage = (signal?: AbortSignal) => fetchJson<StorageReport>('/api/storage', signal);

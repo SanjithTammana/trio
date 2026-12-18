@@ -11,7 +11,9 @@ import {
   fetchOtel,
   fetchPrStatus,
   fetchSpend,
+  fetchStorage,
   fetchTools,
+  fetchVersion,
   removeGroup,
   saveConfig,
   saveGroup,
@@ -26,7 +28,9 @@ import {
   type SafeConfig,
   type SafeConfigPatch,
   type SpendReport,
+  type StorageReport,
   type ToolInventory,
+  type VersionInfo,
 } from './api';
 import { Markdown } from './Detail';
 
@@ -47,6 +51,8 @@ export function Harness({ room, token }: { room: string; token: string }) {
   const [files, setFiles] = useState<CardState<string[]>>(initCard);
   const [pr, setPr] = useState<CardState<PrStatus>>(initCard);
   const [otel, setOtel] = useState<CardState<OtelReport>>(initCard);
+  const [version, setVersion] = useState<CardState<VersionInfo>>(initCard);
+  const [storage, setStorage] = useState<CardState<StorageReport>>(initCard);
   const [selectedFile, setSelectedFile] = useState<string>('');
   const [fileView, setFileView] = useState<FileView | null>(null);
   const [diffView, setDiffView] = useState<DiffView | null>(null);
@@ -99,6 +105,14 @@ export function Harness({ room, token }: { room: string; token: string }) {
     setFiles((p) => ({ ...p, loading: true, error: null }));
     setPr((p) => ({ ...p, loading: true, error: null }));
     setOtel((p) => ({ ...p, loading: true, error: null }));
+    setVersion((p) => ({ ...p, loading: true, error: null }));
+    setStorage((p) => ({ ...p, loading: true, error: null }));
+
+    // Lightweight endpoints that do not acquire REPORT_SEM run immediately alongside wave 1.
+    const fast = Promise.all([
+      runCard(fetchOtel, setOtel, signal),
+      runCard(fetchVersion, setVersion, signal),
+    ]);
 
     // Server REPORT_SEM allows 2 concurrent report jobs; stagger into pairs so we never 503 ourselves.
     await Promise.all([
@@ -121,7 +135,10 @@ export function Harness({ room, token }: { room: string; token: string }) {
       runCard(fetchPrStatus, setPr, signal),
     ]);
     if (signal.aborted) return;
-    await runCard(fetchOtel, setOtel, signal);
+    await Promise.all([
+      runCard(fetchStorage, setStorage, signal),
+      fast,
+    ]);
   }, []);
 
   const onSaveGroup = async (e: React.FormEvent) => {
@@ -258,14 +275,19 @@ export function Harness({ room, token }: { room: string; token: string }) {
   };
 
   const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
-  const anyLoading = spend.loading || cache.loading || tools.loading || automate.loading || config.loading || groups.loading || files.loading || pr.loading || otel.loading;
+  const anyLoading = spend.loading || cache.loading || tools.loading || automate.loading || config.loading || groups.loading || files.loading || pr.loading || otel.loading || version.loading || storage.loading;
+  const fmtBytes = (b: number) => b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GiB` : `${(b / 1024 ** 2).toFixed(1)} MiB`;
 
   return (
     <section className="harness" aria-label="Harness analytics and configuration">
       <div className="harness-head">
         <div>
           <h2>Harness</h2>
-          <p className="harness-sub">Spend, shared cache, composable tools, automation candidates, and trait context routing for <code>{room}</code>.</p>
+          <p className="harness-sub">
+            Spend, shared cache, composable tools, automation candidates, and trait context routing for <code>{room}</code>
+            {version.data ? <> · Trio <code>v{version.data.version}</code></> : null}
+            {storage.data ? <> · Storage <strong>{fmtBytes(storage.data.total_bytes)}</strong></> : null}.
+          </p>
         </div>
         <button type="button" className="harness-btn" onClick={() => void loadAll()} disabled={anyLoading}>
           {anyLoading ? 'Refreshing…' : 'Refresh'}

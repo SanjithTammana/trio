@@ -59,25 +59,8 @@ fn drain_bounded<R: Read + Send + 'static>(pipe: Option<R>, cap: usize) -> std::
 
 fn run_git(root: &Path, args: &[&str]) -> Result<(bool, String), String> {
     let git = crate::tools::find_in_path("git").ok_or("git not found on PATH")?;
-    let mut cmd = crate::sys::command(&git);
-    for var in [
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-        "GIT_EXTERNAL_DIFF",
-        "GIT_DIR",
-        "GIT_COMMON_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-    ] {
-        cmd.env_remove(var);
-    }
-    let mut full_args = vec!["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "diff.autoRefreshIndex=false"];
-    full_args.extend_from_slice(args);
-    cmd.args(&full_args)
-        .current_dir(root)
-        .stdin(Stdio::null())
+    let mut cmd = crate::sys::safe_git_command(&git, root);
+    cmd.args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;

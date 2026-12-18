@@ -12,9 +12,9 @@
 #![allow(clippy::disallowed_methods)] // The one place these are allowed (clippy.toml).
 
 use std::ffi::OsStr;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A program, started directly (no shell): its arguments reach it as given.
@@ -101,6 +101,116 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
         c
     };
     c.spawn().map(|_| ())
+}
+
+/// True when `meta` (from `symlink_metadata`) represents a symlink or Windows reparse point.
+pub fn is_reparse_meta(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when `path` is a symlink or Windows reparse point (does not follow links).
+pub fn is_reparse_or_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| is_reparse_meta(&m))
+}
+
+/// Bounded recursive scan returning any symlinks or Windows reparse points inside `root`.
+/// Never follows links into target directories.
+pub fn has_reparse_points(root: &Path, max_entries: usize) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    let mut scanned = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if scanned >= max_entries {
+                return Ok(found);
+            }
+            scanned += 1;
+            let p = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if is_reparse_meta(&meta) {
+                found.push(p);
+            } else if meta.file_type().is_dir() {
+                stack.push(p);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// A `git` command scoped to `repo` with ambient Git/config/diff overrides scrubbed and
+/// `core.fsmonitor`, `diff.external`, and `diff.autoRefreshIndex` disabled.
+pub fn safe_git_command(git_program: impl AsRef<OsStr>, repo: &Path) -> Command {
+    let mut cmd = command(git_program);
+    for var in [
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_DIFF_OPTS",
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "diff.external=",
+        "-c",
+        "diff.autoRefreshIndex=false",
+    ])
+    .current_dir(repo)
+    .stdin(Stdio::null());
+    cmd
+}
+
+/// Read a regular, non-symlink/non-reparse UTF-8 file up to `max_bytes`.
+pub fn read_file_bounded(path: &Path, max_bytes: u64) -> std::io::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if is_reparse_meta(&meta) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to read symlink or reparse point",
+        ));
+    }
+    if !meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file exceeds size bound",
+        ));
+    }
+    let f = std::fs::File::open(path)?;
+    let mut out = String::new();
+    f.take(max_bytes).read_to_string(&mut out)?;
+    Ok(out)
 }
 
 /// Replace `path` with `bytes`, all or nothing:
@@ -234,5 +344,33 @@ mod sys_tests {
     fn only_web_addresses_are_opened() {
         assert!(open_url("file:///etc/passwd").is_err());
         assert!(open_url("https://a.example/\r\nx").is_err());
+    }
+
+    #[test]
+    fn read_file_bounded_checks_size_and_regular_file() {
+        let d = dir("bounded");
+        let p = d.join("small.txt");
+        std::fs::write(&p, "hello").unwrap();
+        assert_eq!(read_file_bounded(&p, 16).unwrap(), "hello");
+        assert!(read_file_bounded(&p, 3).is_err());
+        assert!(read_file_bounded(&d, 64).is_err());
+        assert!(!is_reparse_or_symlink(&p));
+        assert!(has_reparse_points(&d, 100).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn has_reparse_points_detects_symlink() {
+        use std::os::unix::fs::symlink;
+        let d = dir("reparse");
+        let real = d.join("real.txt");
+        std::fs::write(&real, "x").unwrap();
+        let link = d.join("link.txt");
+        symlink(&real, &link).unwrap();
+        assert!(is_reparse_or_symlink(&link));
+        let found = has_reparse_points(&d, 100).unwrap();
+        assert_eq!(found, vec![link]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
