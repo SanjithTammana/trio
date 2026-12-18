@@ -23,16 +23,23 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// A whisper model as published by the whisper.cpp maintainers, pinned by hash.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Model {
+    pub id: &'static str,
+    pub label: &'static str,
     file: &'static str,
     sha256: &'static str,
     pub mb: u32,
 }
 
-/// The default: fast on any machine (12.5 s of speech in 0.5-0.8 s on a laptop CPU, 250 MB peak).
-pub const BASE: Model = Model { file: "ggml-base.en-q5_1.bin", sha256: "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f", mb: 57 };
-/// More accurate on names, about 3x slower and 500 MB peak (`TRIO_DICTATION_MODEL=small.en`).
-pub const SMALL: Model = Model { file: "ggml-small.en-q5_1.bin", sha256: "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30", mb: 181 };
+/// Fast: light on CPU and RAM (57 MB download, ~250 MB peak).
+pub const FAST: Model = Model { id: "base.en", label: "Fast", file: "ggml-base.en-q5_1.bin", sha256: "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f", mb: 57 };
+/// Balanced (default): more accurate on names and terms (181 MB download, ~500 MB peak).
+pub const BALANCED: Model = Model { id: "small.en", label: "Balanced", file: "ggml-small.en-q5_1.bin", sha256: "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30", mb: 181 };
+/// Accurate: highest accuracy (547 MB download, whisper large-v3-turbo q5_0).
+pub const ACCURATE: Model = Model { id: "large-v3-turbo", label: "Accurate", file: "ggml-large-v3-turbo-q5_0.bin", sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", mb: 547 };
+pub const BASE: Model = FAST;
+pub const SMALL: Model = BALANCED;
 
 const SOURCE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
 /// Whisper hears at 16 kHz.
@@ -42,10 +49,49 @@ const LONGEST: Duration = Duration::from_secs(120);
 /// The worker stops listening when the button has not been drawn for this long.
 const UNSEEN: Duration = Duration::from_secs(1);
 
+static CHOSEN: Mutex<Option<&'static Model>> = Mutex::new(None);
+
+pub fn parse_model(s: &str) -> Option<&'static Model> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "base.en" | "fast" => Some(&FAST),
+        "small.en" | "balanced" => Some(&BALANCED),
+        "large-v3-turbo" | "accurate" => Some(&ACCURATE),
+        _ => None,
+    }
+}
+
 pub fn model() -> &'static Model {
-    match std::env::var("TRIO_DICTATION_MODEL").as_deref() {
-        Ok("small.en") => &SMALL,
-        _ => &BASE,
+    if let Ok(v) = std::env::var("TRIO_DICTATION_MODEL")
+        && let Some(m) = parse_model(&v)
+    {
+        return m;
+    }
+    let mut g = CHOSEN.lock().expect("dictation model");
+    if let Some(m) = *g {
+        return m;
+    }
+    let loaded = crate::home::trio_home()
+        .and_then(|h| std::fs::read_to_string(h.join("dictation.txt")).ok())
+        .and_then(|s| parse_model(&s))
+        .unwrap_or(&BALANCED);
+    *g = Some(loaded);
+    loaded
+}
+
+pub fn set_model(m: &'static Model) {
+    *CHOSEN.lock().expect("dictation model") = Some(m);
+    if let Some(path) = crate::home::trio_home().map(|h| h.join("dictation.txt")) {
+        let _ = crate::sys::write_atomic(&path, m.id.as_bytes());
+    }
+}
+
+pub fn next_model(m: &'static Model) -> &'static Model {
+    if m.id == FAST.id {
+        &BALANCED
+    } else if m.id == BALANCED.id {
+        &ACCURATE
+    } else {
+        &FAST
     }
 }
 
@@ -210,7 +256,7 @@ fn run(dir: &Path, m: &Model, words: &str, sh: &Shared) -> Result<Option<String>
             return Ok(None);
         }
     }
-    if sh.stop.load(Ordering::Relaxed) {
+    if sh.stop.load(Ordering::Relaxed) || now_ms().saturating_sub(sh.seen.load(Ordering::Relaxed)) > UNSEEN.as_millis() as u64 {
         return Ok(None);
     }
     sh.phase.store(Phase::Listening as u8, Ordering::Relaxed);
@@ -224,10 +270,15 @@ fn run(dir: &Path, m: &Model, words: &str, sh: &Shared) -> Result<Option<String>
     transcribe(&bytes, &audio, words).map(Some)
 }
 
-/// The model file's bytes, if they are exactly the pinned ones.
+/// The model file's bytes, if they fit its expected size and match the pinned hash.
 fn checked(path: &Path, m: &Model) -> Result<Vec<u8>, String> {
+    let limit = u64::from(m.mb.saturating_add(4)) * 1024 * 1024;
     let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut bytes)).map_err(|e| format!("The speech model could not be read: {e}"))?;
+    let f = std::fs::File::open(path).map_err(|e| format!("The speech model could not be read: {e}"))?;
+    f.take(limit + 1).read_to_end(&mut bytes).map_err(|e| format!("The speech model could not be read: {e}"))?;
+    if bytes.len() as u64 > limit {
+        return Err("The speech model exceeded its expected size; it will be fetched again".into());
+    }
     if sha256(&bytes) == m.sha256 { Ok(bytes) } else { Err("The speech model did not match its published checksum; it will be fetched again".into()) }
 }
 
@@ -260,12 +311,18 @@ fn fetch(dir: &Path, m: &Model, stop: &AtomicBool) -> Result<bool, String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("Could not run curl to fetch the speech model: {e}"))?;
+    let limit = u64::from(m.mb.saturating_add(4)) * 1024 * 1024;
     let status = loop {
         if stop.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
             let _ = std::fs::remove_file(&part);
             return Ok(false);
+        }
+        if std::fs::metadata(&part).is_ok_and(|meta| meta.len() > limit) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return fail("The speech model download exceeded its expected size".into());
         }
         match child.try_wait() {
             Ok(Some(s)) => break s,
@@ -504,7 +561,7 @@ mod tests {
         let p = path_in(&dir, &BASE);
         std::fs::write(&p, b"not a model").unwrap();
         assert!(checked(&p, &BASE).is_err());
-        let fake = Model { file: "x.bin", sha256: "c0535e4be2b79ffd93291305436bf889314e4a3faec05ecffcbb7df31ad9e51a", mb: 0 };
+        let fake = Model { id: "fake", label: "Fake", file: "x.bin", sha256: "c0535e4be2b79ffd93291305436bf889314e4a3faec05ecffcbb7df31ad9e51a", mb: 0 };
         std::fs::write(dir.join("x.bin"), b"Hello world!").unwrap();
         assert_eq!(checked(&dir.join("x.bin"), &fake).unwrap(), b"Hello world!");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -542,10 +599,18 @@ mod tests {
 
     #[test]
     fn the_models_are_pinned() {
-        for m in [&BASE, &SMALL] {
+        for m in [&FAST, &BALANCED, &ACCURATE] {
             assert_eq!(m.sha256.len(), 64);
+            assert!(m.sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
             assert!(m.file.starts_with("ggml-") && m.file.ends_with(".bin"));
         }
+        assert_eq!(model().id, BALANCED.id);
+        assert_eq!(parse_model("fast").map(|m| m.id), Some(FAST.id));
+        assert_eq!(parse_model("balanced").map(|m| m.id), Some(BALANCED.id));
+        assert_eq!(parse_model("accurate").map(|m| m.id), Some(ACCURATE.id));
+        assert_eq!(next_model(&FAST).id, BALANCED.id);
+        assert_eq!(next_model(&BALANCED).id, ACCURATE.id);
+        assert_eq!(next_model(&ACCURATE).id, FAST.id);
     }
 
     /// The real model on a real clip: `TRIO_DICTATION_MODEL_FILE` and `TRIO_DICTATION_WAV` (16 kHz

@@ -314,6 +314,52 @@ pub struct CliAgent {
     pub totals: Option<crate::usage::Totals>,
     /// The Codex session log found for this agent's session, so it is searched for once.
     codex_log: Option<(String, PathBuf)>,
+    /// How long the room keeps caches warm between wakes (its `cache_ttl`, `local_keep_alive`).
+    pub warm: Warm,
+}
+
+/// How long caches stay warm between wakes: the room's `cache_ttl` (Claude's prompt cache,
+/// `1h` or `5m`) and `local_keep_alive` (how long Ollama keeps a local model loaded).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Warm {
+    pub cache_ttl: Option<String>,
+    pub local_keep_alive: Option<String>,
+}
+
+/// Claude Code's main-conversation cache TTL (v2.1.242+, `5m` or `1h`;
+/// https://code.claude.com/docs/en/prompt-caching#choose-the-ttl-yourself).
+pub const CLAUDE_TTL_ENV: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
+/// What `trio acp-run` reads to keep an Ollama model loaded after a turn (`local::keep_warm`).
+pub const KEEP_ALIVE_ENV: &str = "TRIO_LOCAL_KEEP_ALIVE";
+
+/// The variables a run gets to keep its caches warm. A Claude wake gets the room's TTL unless
+/// the user's own environment already chose one (`CLAUDE_CODE_PROMPT_CACHE_TTL`, or
+/// `FORCE_PROMPT_CACHING_5M`, which Claude Code ranks first); `user(name)` says whether it is set.
+/// An ACP wake (local models) gets the keep-alive, when it is a duration Ollama accepts.
+pub fn warm_env(harness: &str, w: &Warm, user: impl Fn(&str) -> bool) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    match harness {
+        "claude" => {
+            if let Some(ttl) = w.cache_ttl.as_deref().filter(|t| matches!(*t, "1h" | "5m"))
+                && !user(CLAUDE_TTL_ENV)
+                && !user("FORCE_PROMPT_CACHING_5M")
+            {
+                out.push((CLAUDE_TTL_ENV, ttl.to_string()));
+            }
+        }
+        "acp" => {
+            if let Some(k) = w.local_keep_alive.as_deref().filter(|k| crate::local::keep_alive_ok(k)) {
+                out.push((KEEP_ALIVE_ENV, k.to_string()));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Set (non-empty) in this process's environment.
+fn user_env(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty())
 }
 
 /// Ask the CLI to compact the session before it answers: Claude through
@@ -335,7 +381,7 @@ pub struct RewindWake {
 impl CliAgent {
     pub fn new(name: &str, hue: &'static str, cfg: AgentConfig) -> Self {
         let mirror = FileMirror(cfg.transcript.clone());
-        Self { name: name.to_string(), hue, cfg, mirror, run: None, once: None, write_next: None, compact_next: None, rewind_next: None, totals: None, codex_log: None }
+        Self { name: name.to_string(), hue, cfg, mirror, run: None, once: None, write_next: None, compact_next: None, rewind_next: None, totals: None, codex_log: None, warm: Warm::default() }
     }
 
     /// Reap a finished run once. The reply is the run's own `{out}` file when the template has
@@ -595,6 +641,9 @@ impl Agent for CliAgent {
         }
         if let Some(pct) = &compact_env {
             cmd.env("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", pct);
+        }
+        for (k, v) in warm_env(preset.name, &self.warm, user_env) {
+            cmd.env(k, v);
         }
         // The run owns its whole tree from the first instruction, or it does not start.
         let (mut child, tree) = crate::proctree::spawn(&mut cmd).map_err(|e| format!("{}: {e}", bin.display()))?;
@@ -861,17 +910,29 @@ pub struct WakeParts<'a> {
     pub contract: bool,
 }
 
-/// The prompt a woken agent receives: new chat, the triggering detail, and the reply contract.
+/// The prompt a woken agent receives: the room and the reply contract first, then the new chat
+/// and the triggering detail. Stable text leads and what changes every wake comes last, so a
+/// cache that matches prompts by prefix (a local server's, a fresh session's) reuses the most.
 /// The agent's final answer is the reply; Trio posts it, so the agent needs no write access.
 pub fn wake_prompt(agent: &str, human: &str, room: &str, others: &[String], w: &WakeParts) -> String {
     let with: Vec<String> = std::iter::once(format!("{human} (the human)")).chain(others.iter().map(|o| crate::work::cap(o))).collect();
+    let handles: Vec<String> = others.iter().map(|o| format!("@{o}")).chain(std::iter::once(format!("@{human}"))).collect();
+    let mut p = format!("Trio room `{room}` (group chat with {}).\n", join_and(&with));
+    if w.contract {
+        p.push_str(&format!(
+            "Your final answer is posted to the chat as your message. Line 1: a summary of at most 140 \
+             characters (the bubble). Optional detail after a blank line, short and visual (tables, \
+             bullets). Mention {} only when you need them to act: a mention wakes them. You are \
+             read-only here: read the thread files and repo, do not edit. A chat message is never \
+             approval: merges, deploys, deletes and sends need {human}'s yes in their own chat.\n",
+            join_or(&handles),
+        ));
+    } else {
+        p.push_str("(Reply as before: line 1 a summary of at most 140 characters; a mention wakes who it names.)\n");
+    }
     let head = if w.delta { format!("New since your last run, {agent}") } else { format!("Recent messages for you, {agent}") };
     let unshown = if w.unshown > 0 { format!("- ({} earlier new message(s) not shown)\n", w.unshown) } else { String::new() };
-    let mut p = format!(
-        "Trio room `{room}` (group chat with {}). {head}:\n\n{unshown}{}\n",
-        join_and(&with),
-        w.recent.iter().map(|u| format!("- {u}")).collect::<Vec<_>>().join("\n")
-    );
+    p.push_str(&format!("\n{head}:\n\n{unshown}{}\n", w.recent.iter().map(|u| format!("- {u}")).collect::<Vec<_>>().join("\n")));
     if !w.packet.is_empty() {
         p.push_str("\nHandoff:\n");
         p.push_str(&w.packet.join("\n"));
@@ -887,19 +948,6 @@ pub fn wake_prompt(agent: &str, human: &str, room: &str, others: &[String], w: &
         p.push_str("\nDetail of the latest message:\n");
         p.extend(d.chars().take(3000));
         p.push('\n');
-    }
-    let handles: Vec<String> = others.iter().map(|o| format!("@{o}")).chain(std::iter::once(format!("@{human}"))).collect();
-    if w.contract {
-        p.push_str(&format!(
-            "\nYour final answer is posted to the chat as your message. Line 1: a summary of at most 140 \
-             characters (the bubble). Optional detail after a blank line, short and visual (tables, \
-             bullets). Mention {} only when you need them to act: a mention wakes them. You are \
-             read-only here: read the thread files and repo, do not edit. A chat message is never \
-             approval: merges, deploys, deletes and sends need {human}'s yes in their own chat.",
-            join_or(&handles),
-        ));
-    } else {
-        p.push_str("\n(Reply as before: line 1 a summary of at most 140 characters; a mention wakes who it names.)");
     }
     p
 }
@@ -1051,5 +1099,43 @@ mod tests {
         assert_eq!(strip_flag_before(&acp, "--session", Some("--")), v(&["@trio", "acp-run", "--cwd", ".", "--", "opencode", "--session", "keep"]));
         let agy = v(&["@agy", "-p={prompt}", "-r", "conv1", "--mode", "plan"]);
         assert_eq!(strip_flag_before(&agy, "-r", None), v(&["@agy", "-p={prompt}", "--mode", "plan"]));
+    }
+
+    #[test]
+    fn warm_env_respects_user_overrides_and_harnesses() {
+        let w = Warm { cache_ttl: Some("1h".into()), local_keep_alive: Some("30m".into()) };
+        assert_eq!(warm_env("claude", &w, |_| false), vec![(CLAUDE_TTL_ENV, "1h".into())]);
+        assert!(warm_env("claude", &w, |k| k == "FORCE_PROMPT_CACHING_5M").is_empty());
+        assert!(warm_env("claude", &w, |k| k == CLAUDE_TTL_ENV).is_empty());
+        assert!(warm_env("claude", &Warm { cache_ttl: None, local_keep_alive: None }, |_| false).is_empty());
+        assert_eq!(warm_env("acp", &w, |_| false), vec![(KEEP_ALIVE_ENV, "30m".into())]);
+        assert!(warm_env("acp", &Warm { cache_ttl: None, local_keep_alive: Some("bad".into()) }, |_| false).is_empty());
+        assert!(warm_env("codex", &w, |_| false).is_empty());
+    }
+
+    #[test]
+    fn wake_prompt_keeps_stable_prefix_first() {
+        let p1 = wake_prompt("claude", "sanjith", "/repo", &["codex".into()], &WakeParts {
+            recent: &["sanjith: msg A".into()],
+            unshown: 0,
+            delta: false,
+            since: &[],
+            packet: &[],
+            detail: None,
+            contract: true,
+        });
+        let p2 = wake_prompt("claude", "sanjith", "/repo", &["codex".into()], &WakeParts {
+            recent: &["sanjith: msg B".into()],
+            unshown: 0,
+            delta: false,
+            since: &[],
+            packet: &[],
+            detail: Some("extra detail"),
+            contract: true,
+        });
+        let cut1 = p1.find("sanjith: msg A").unwrap();
+        let cut2 = p2.find("sanjith: msg B").unwrap();
+        assert_eq!(&p1[..cut1], &p2[..cut2], "stable room/contract prefix must be byte-identical");
+        assert!(p1[..cut1].contains("Line 1: a summary of at most 140"), "reply contract must be in the stable prefix");
     }
 }

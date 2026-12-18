@@ -105,6 +105,12 @@ pub fn cmd_run(args: &[String]) -> Result<(), String> {
     }
     add_usage(&mut v, context, usage.as_ref());
     println!("{v}");
+    if !is_error
+        && let Ok(ka) = std::env::var(crate::agent::KEEP_ALIVE_ENV)
+        && !ka.trim().is_empty()
+    {
+        let _ = crate::local::keep_warm(opts.model.as_deref(), &opts.env, ka.trim());
+    }
     Ok(())
 }
 

@@ -183,7 +183,12 @@ fn snapshot(room: &Room, token: &str, room_id: &str) -> serde_json::Value {
             u["held"] = serde_json::json!(room.held_for(a));
             // Context fill after its latest run, where its harness reports it; absent: unknown.
             if let Some(t) = room.context_of(a) {
-                u["context"] = serde_json::json!({ "used": t.context, "window": t.window, "cache_read": t.cache_read, "cache_write": t.cache_write, "input": t.input, "output": t.output });
+                u["context"] = serde_json::json!({
+                    "used": t.context, "window": t.window,
+                    "cache_read": t.cache_read, "cache_write": t.cache_write,
+                    "cache_write_1h": t.cache_write_1h, "cache_write_5m": t.cache_write_5m,
+                    "input": t.input, "output": t.output
+                });
             }
             (a.to_string(), u)
         })
