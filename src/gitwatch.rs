@@ -245,7 +245,7 @@ pub fn is_tip(e: &Event) -> bool {
 }
 
 fn is_ancestor(repo: &Path, sha: &str, base: &str) -> bool {
-    std::process::Command::new("git").arg("-C").arg(repo).args(["merge-base", "--is-ancestor", sha, base]).output().is_ok_and(|o| o.status.success())
+    crate::sys::command("git").arg("-C").arg(repo).args(["merge-base", "--is-ancestor", sha, base]).output().is_ok_and(|o| o.status.success())
 }
 
 pub fn git(repo: &Path, args: &[&str]) -> Option<String> {
@@ -254,7 +254,7 @@ pub fn git(repo: &Path, args: &[&str]) -> Option<String> {
 
 /// As `git`, with git's own error text when it fails.
 pub fn git_result(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new("git").arg("-C").arg(repo).args(args).output().map_err(|e| format!("git: {e}"))?;
+    let out = crate::sys::command("git").arg("-C").arg(repo).args(args).output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
@@ -312,7 +312,7 @@ mod tests {
             r
         }
         fn run(&self, args: &[&str]) {
-            let ok = std::process::Command::new("git").arg("-C").arg(&self.0).args(args).output().unwrap().status.success();
+            let ok = crate::sys::command("git").arg("-C").arg(&self.0).args(args).output().unwrap().status.success();
             assert!(ok, "git {args:?}");
         }
     }

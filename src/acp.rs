@@ -16,7 +16,7 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -136,13 +136,8 @@ struct Conn {
 impl Conn {
     fn start(argv: &[String], env: &[(String, String)]) -> Result<Conn, String> {
         let (bin, pre) = program(&argv[0]).ok_or_else(|| format!("{}: not found on PATH", argv[0]))?;
-        let mut cmd = Command::new(&bin);
+        let mut cmd = crate::sys::hidden(&bin);
         cmd.args(&pre).args(&argv[1..]).envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
         let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
         let stdin: ChildStdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
@@ -535,8 +530,7 @@ fn ledger_turn_cost(session: &str, total: f64) -> Option<f64> {
     let _held = crate::oslock::hold(&dir.join("acp-cost.json.lock"), Duration::from_secs(10)).ok()?;
     let mut seen = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
     let turn = turn_cost(&mut seen, session, total);
-    let tmp = dir.join(format!("acp-cost.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, Value::Object(seen).to_string()).and_then(|_| std::fs::rename(&tmp, &path)).ok()?;
+    crate::sys::write_atomic(&path, Value::Object(seen).to_string().as_bytes()).ok()?;
     Some(turn)
 }
 
@@ -828,7 +822,7 @@ fn cached_registry() -> Result<Value, String> {
                 // A new file (never one already there, nor a link someone left at that name).
                 let tmp = file.with_extension(format!("{}.{}.tmp", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
                 let wrote = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| f.write_all(v.to_string().as_bytes()));
-                if wrote.is_err() || std::fs::rename(&tmp, &file).is_err() {
+                if wrote.is_err() || crate::sys::replace(&tmp, &file).is_err() {
                     let _ = std::fs::remove_file(&tmp);
                 }
             }
@@ -844,7 +838,7 @@ fn registry() -> Result<Value, String> {
         Some(p) => std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", PathBuf::from(p).display()))?,
         None => {
             // -q first: the user's .curlrc (which could add output files) is not read.
-            let out = Command::new("curl").args(["-q", "-fsSL", "-m", "30", REGISTRY_URL]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e} (give the agent's command with --agent \"<command> <args>\")"))?;
+            let out = crate::sys::command("curl").args(["-q", "-fsSL", "-m", "30", REGISTRY_URL]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e} (give the agent's command with --agent \"<command> <args>\")"))?;
             if !out.status.success() {
                 return Err(format!("could not fetch the ACP registry: {}", String::from_utf8_lossy(&out.stderr).trim()));
             }

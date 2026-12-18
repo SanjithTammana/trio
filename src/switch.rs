@@ -181,12 +181,7 @@ pub fn set(dir: &Path, handle: &str, model: Option<&str>, effort: Option<&str>, 
     let p = pick_override(preset, cat.as_ref(), current.as_deref(), model, effort)?;
     let wake = with_model(preset, &a.wake, &p)?;
     let after = write(&text, handle, &wake, &p).map_err(|e| format!("{}: {e}", path.display()))?;
-    let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, after).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })?;
+    crate::sys::write_atomic(&path, after.as_bytes()).map_err(|e| e.to_string())?;
     Ok(p)
 }
 

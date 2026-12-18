@@ -103,7 +103,7 @@ fn run(rx: mpsc::Receiver<Cmd>) {
             }
         }
         if let Some(Cmd::Say(text)) = cmd {
-            child = std::process::Command::new(tool).arg(text).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
+            child = crate::sys::command(tool).arg(text).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
         }
     }
     // The window closed: stop whatever is still speaking.

@@ -40,9 +40,7 @@ impl Prefs {
 
     pub fn save(&self, home: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(home)?;
-        let tmp = home.join("app.json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;
-        std::fs::rename(&tmp, home.join("app.json"))
+        crate::sys::write_atomic(&home.join("app.json"), &serde_json::to_vec_pretty(self).unwrap_or_default())
     }
 }
 
@@ -122,7 +120,7 @@ pub fn spawn_window(args: &[String]) -> Result<(), String> {
         &format!("window {}", args.join(" ")),
         || {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            std::process::Command::new(exe).args(args).spawn().map(|_| ()).map_err(|e| e.to_string())
+            crate::sys::command(exe).args(args).spawn().map(|_| ()).map_err(|e| e.to_string())
         },
         || Ok(()),
     )
@@ -297,6 +295,8 @@ pub struct Shell {
     room: Option<PathBuf>,
     agent: AgentForm,
     copied: Option<(String, f64)>,
+    /// Why the Claude usage setup could not be copied, if it could not.
+    status_line: Option<String>,
     dark: Option<bool>,
     titled: bool,
     /// Opened to add agents to a room already open elsewhere: the guide is that one step, and
@@ -335,6 +335,7 @@ impl Shell {
                 log: Vec::new(),
             },
             copied: None,
+            status_line: None,
             dark: None,
             titled: false,
             only_agents: false,
@@ -948,11 +949,19 @@ impl Shell {
                     if quiet(ui, t, if c1 { "Copied" } else { "Copy the Claude Code plugin commands" }).on_hover_text("/plugin marketplace add SanjithTammana/trio\n/plugin install trio@trio").clicked() {
                         self.copy(&ctx, "plugin", "/plugin marketplace add SanjithTammana/trio\n/plugin install trio@trio".into());
                     }
-                    if quiet(ui, t, if c3 { "Copied" } else { "Copy the Claude Code status line" })
-                        .on_hover_text("trio statusline: set it as Claude Code's statusLine command so Trio sees your usage limits")
+                    // Trio never edits Claude Code's settings: Claude Code does, from this one line.
+                    if quiet(ui, t, if c3 { "Copied: paste it into Claude Code" } else { "Copy the Claude usage setup" })
+                        .on_hover_text("A /statusline line for Claude Code: it sets Trio as its status line, keeping yours, so rooms see your 5-hour and weekly limits.")
                         .clicked()
                     {
-                        self.copy(&ctx, "status", "trio statusline".into());
+                        match run_trio(&["statusline".to_string(), "setup".to_string()]) {
+                            Ok(text) => {
+                                let line = text.lines().rev().find(|l| l.starts_with("/statusline")).unwrap_or_default().to_string();
+                                self.copy(&ctx, "status", line);
+                                self.status_line = None;
+                            }
+                            Err(e) => self.status_line = Some(e),
+                        }
                     }
                 }
                 if harnesses.iter().any(|h| h.name == "codex" && h.attach)
@@ -961,6 +970,9 @@ impl Shell {
                     self.copy(&ctx, "codex", codex_hooks(&absolute_trio()));
                 }
             });
+            if let Some(e) = &self.status_line {
+                indent(ui, t.accent, e);
+            }
         }
         ui.add_space(26.0);
         let running = self.agent.running.is_some();

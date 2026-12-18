@@ -39,7 +39,7 @@ pub fn cmd_setup(args: &[String]) -> Result<(), String> {
          - Claude Code:/plugin marketplace add SanjithTammana/trio, then /plugin install trio@trio\n\
          - Codex: add the two hooks in adapters/codex/hooks.json (see docs/codex.md), then review them in Settings > Hooks\n\
          - Usage-aware routing for Claude: set Claude Code's statusLine command to `trio statusline`\n   \
-           (or `trio statusline -- \"<your current command>\"` to keep yours); Codex is read from its session logs\n\
+           (`trio statusline setup` gives the line to paste into its /statusline, keeping yours); Codex is read from its session logs\n\
          - A room: trio open <project-dir> (any folder; it picks up the repo, its GitHub pull requests and *-posts.md files)\n\
          - More repos in one project: trio link <project-dir> <other-repo-folder | owner/name>; in a session, type: trio"
     );
@@ -83,7 +83,7 @@ pub fn install(exe: &Path, bin: &Path) -> Result<Vec<PathBuf>, String> {
         if std::fs::copy(&src, &dest).is_err() && dest.exists() {
             // Most likely running: move it aside, then copy. Old copies are swept next time.
             let aside = bin.join(format!("{name}.old-{}", std::process::id()));
-            std::fs::rename(&dest, &aside).map_err(|e| format!("{}: in use and cannot be moved aside: {e}", dest.display()))?;
+            crate::sys::move_aside(&dest, &aside).map_err(|e| format!("{}: in use and cannot be moved aside: {e}", dest.display()))?;
             std::fs::copy(&src, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         } else if !dest.is_file() {
             return Err(format!("{}: copy failed", dest.display()));
@@ -157,7 +157,7 @@ fn ensure_on_path(bin: &Path) -> Result<String, String> {
 
 #[cfg(windows)]
 fn powershell(script: &str, env: &[(&str, &str)]) -> Result<String, String> {
-    let mut cmd = std::process::Command::new("powershell");
+    let mut cmd = crate::sys::command("powershell");
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
     for (k, v) in env {
         cmd.env(k, v);

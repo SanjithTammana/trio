@@ -962,14 +962,8 @@ pub fn trio_exe() -> PathBuf {
 
 /// A `trio` command with no stdin and, on Windows, no console window.
 pub fn trio_command() -> std::process::Command {
-    let mut cmd = std::process::Command::new(trio_exe());
+    let mut cmd = crate::sys::hidden(trio_exe());
     cmd.stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
     cmd
 }
 

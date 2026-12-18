@@ -34,7 +34,10 @@ const STARTED = Date.now();
 const results = [];
 function run(name, cmd, cmdArgs, opts = {}) {
   const t0 = Date.now();
-  const r = spawnSync(cmd, cmdArgs, { encoding: 'utf8', env, shell: process.platform === 'win32', maxBuffer: 64 << 20, ...opts });
+  // No shell: it re-reads arguments (and on Windows found Git's tools first). npm and npx are
+  // .cmd files on Windows, which only a shell can start: they alone get one.
+  const shell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'npx');
+  const r = spawnSync(cmd, cmdArgs, { encoding: 'utf8', env, shell, maxBuffer: 64 << 20, ...opts });
   const secs = (Date.now() - t0) / 1000;
   const ok = r.status === 0;
   results.push({ name, ok, secs });
@@ -75,7 +78,7 @@ if (rust.length) {
     }
     crawlStart = Date.now();
     crawl = new Promise((resolve) => {
-      const c = spawn('cargo', ['test', '--release', '-p', 'trio-app', 'crawl::', '--', '--nocapture'], { env, shell: process.platform === 'win32' });
+      const c = spawn('cargo', ['test', '--release', '-p', 'trio-app', 'crawl::', '--', '--nocapture'], { env });
       let out = '';
       c.stdout.on('data', (d) => (out += d));
       c.stderr.on('data', (d) => (out += d));

@@ -1,0 +1,9 @@
+# Starting programs and replacing files go through src/sys.rs, the one place they are done
+# safely (no shell, no shared temp files, symlinks and permissions kept). Clippy refuses them
+# anywhere else, in the editor and in `node scripts/check.mjs`, before CI ever runs.
+disallowed-methods = [
+  { path = "std::process::Command::new", reason = "use sys::command / sys::hidden (src/sys.rs)" },
+  { path = "tokio::process::Command::new", reason = "use tokio::process::Command::from(sys::command(..))" },
+  { path = "std::fs::rename", reason = "use sys::write_atomic, or sys::replace for a file written in pieces" },
+  { path = "tokio::fs::rename", reason = "use sys::write_atomic (src/sys.rs)" },
+]

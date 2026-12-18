@@ -6,8 +6,11 @@
 //!   the reading is as fresh as the last one; its age is shown with it.
 //! - Codex: `token_count` events in its session logs (`rate_limits.primary` / `secondary`, each
 //!   with `used_percent`, `window_minutes` and `resets_at`). Observed, not documented.
-//! - A run that fails on a usage limit: out until the reset its message names, else for a
-//!   cooldown (Codex's limit text is not documented).
+//! - A run that fails on a usage limit: out until the reset it reports. When the user runs Claude
+//!   with its retry watchdog on, a limit comes as a `system`/`api_retry` event with
+//!   `usage_limit.resets_at` and `rate_limit_type`; otherwise the reset its message names, else
+//!   a cooldown. Trio does not turn the watchdog on: it changes how a run waits, and on a limit
+//!   further off than its cap the run fails without the event anyway.
 //! - Spend per run: Claude's `total_cost_usd` (`--output-format json`), and Codex's
 //!   `turn.completed.usage` tokens times the published per-token rate (an estimate). The room's
 //!   `[budget]` caps a day.
@@ -278,6 +281,35 @@ pub struct RunOut {
     pub error: bool,
     /// Error text the output carried, for limit detection.
     pub error_text: String,
+    /// A usage limit the run reported in structured form: (resets at, epoch seconds; which window).
+    pub limit: Option<(i64, Option<String>)>,
+}
+
+/// The usage limit a Claude stream-json run was stopped by: `{"type":"system","subtype":"api_retry",
+/// "usage_limit":{"resets_at":<epoch s>,"rate_limit_type":"seven_day"}}` (documented, v2.1.348+),
+/// counted only when nothing but the result came after it: a run that waited, recovered and then
+/// failed for another reason was not stopped by the limit.
+pub fn claude_limit(lines: &[serde_json::Value]) -> Option<(i64, Option<String>)> {
+    let last = lines.iter().rev().find(|v| v.get("type").and_then(|t| t.as_str()) != Some("result"))?;
+    std::iter::once(last).find_map(|v| {
+        if v.get("type")?.as_str()? != "system" || v.get("subtype")?.as_str()? != "api_retry" {
+            return None;
+        }
+        let u = v.get("usage_limit")?;
+        let at = u.get("resets_at")?.as_i64().or_else(|| u.get("resets_at")?.as_f64().map(|f| f as i64))?;
+        Some((at, u.get("rate_limit_type").and_then(|t| t.as_str()).map(str::to_string)))
+    })
+}
+
+/// A structured limit as a stop: "Claude's seven-day limit" until its reset.
+pub fn stop_from_limit((until, kind): (i64, Option<String>)) -> Stop {
+    let window = match kind.as_deref() {
+        Some("five_hour") => "5-hour limit".to_string(),
+        Some("seven_day") => "weekly limit".to_string(),
+        Some(k) => format!("{} limit", k.replace('_', "-")),
+        None => "usage limit".to_string(),
+    };
+    Stop { until, reason: format!("hit its {window}; resets {}", clock(until)) }
 }
 
 /// Dollars per million tokens: (input, cached input, output), from the published price list.
@@ -315,7 +347,7 @@ pub fn parse_output(stdout: &str, rates: Option<(f64, f64, f64)>) -> RunOut {
         } else {
             String::new()
         };
-        return RunOut { structured: true, reply: response.filter(|r| !error && !r.trim().is_empty()), cost: None, error, error_text };
+        return RunOut { structured: true, reply: response.filter(|r| !error && !r.trim().is_empty()), cost: None, error, error_text, limit: None };
     }
     // Claude: one JSON object (JSON lines fail to parse as one value and fall through).
     if t.starts_with('{')
@@ -324,12 +356,18 @@ pub fn parse_output(stdout: &str, rates: Option<(f64, f64, f64)>) -> RunOut {
     {
         return claude_result(&v);
     }
-    // Claude stream-json: the last `result` line is the outcome.
+    // Claude stream-json: the last `result` line is the outcome; a usage limit may come before it,
+    // or end the run with no result at all.
     let lines: Vec<serde_json::Value> = t.lines().filter(|l| !l.trim().is_empty()).map_while(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok()).collect();
-    if !lines.is_empty() && lines.len() == t.lines().filter(|l| !l.trim().is_empty()).count()
-        && let Some(v) = lines.iter().rev().find(|v| v.get("type").and_then(|x| x.as_str()) == Some("result"))
-    {
-        return claude_result(v);
+    if !lines.is_empty() && lines.len() == t.lines().filter(|l| !l.trim().is_empty()).count() {
+        let limit = claude_limit(&lines);
+        if let Some(v) = lines.iter().rev().find(|v| v.get("type").and_then(|x| x.as_str()) == Some("result")) {
+            return RunOut { limit, ..claude_result(v) };
+        }
+        // Ended while waiting on a limit, with no result: an error only if the exit code says so.
+        if limit.is_some() {
+            return RunOut { structured: true, limit, ..RunOut::default() };
+        }
     }
     codex_lines(t, rates)
 }
@@ -352,6 +390,7 @@ fn claude_result(v: &serde_json::Value) -> RunOut {
         reply: result.filter(|_| !error),
         cost: v.get("total_cost_usd").and_then(serde_json::Value::as_f64),
         error,
+        limit: None,
     }
 }
 
@@ -591,4 +630,32 @@ mod tests {
         assert!(!plain.structured && plain.reply.is_none());
         assert_eq!(model_of(&["@codex".into(), "exec".into(), "-m".into(), "gpt-6.2-sol".into()]).as_deref(), Some("gpt-6.2-sol"));
     }
+
+    #[test]
+    fn a_claude_limit_event_names_its_window_and_reset() {
+        // The documented system/api_retry shape (headless docs), then a failed result.
+        let run = concat!(
+            r#"{"type":"system","subtype":"init","session_id":"s"}"#, "\n",
+            r#"{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":60000,"error_status":429,"error":"rate_limit","usage_limit":{"resets_at":1797600000,"rate_limit_type":"seven_day"},"uuid":"u","session_id":"s"}"#, "\n",
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error: usage limit","session_id":"s"}"#, "\n",
+        );
+        let out = parse_output(run, None);
+        assert!(out.error);
+        assert_eq!(out.limit, Some((1_797_600_000, Some("seven_day".into()))));
+        let stop = stop_from_limit(out.limit.unwrap());
+        assert_eq!(stop.until, 1_797_600_000);
+        assert!(stop.reason.starts_with("hit its weekly limit; resets "), "{}", stop.reason);
+        // A watchdog that gave up before any result line still reports the limit; the exit code,
+        // not the parser, says whether the run failed.
+        let cut = parse_output(&run.lines().take(2).collect::<Vec<_>>().join("\n"), None);
+        assert!(!cut.error && cut.limit.is_some());
+        // A wait the run recovered from is history, not the reason it stopped.
+        let recovered = format!("{}\n{}\n{}", run.lines().nth(1).unwrap(), r#"{"type":"assistant","message":{}}"#, r#"{"type":"result","is_error":true,"result":"API Error: 500"}"#);
+        assert_eq!(parse_output(&recovered, None).limit, None);
+        // An ordinary run has none, and a retry on an overloaded server is not a usage limit.
+        let busy = r#"{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":500,"error_status":529,"error":"overloaded"}"#;
+        assert_eq!(parse_output(&format!("{busy}\n{}", r#"{"type":"result","is_error":false,"result":"ok"}"#), None).limit, None);
+        assert_eq!(stop_from_limit((5, Some("five_hour".into()))).reason.split(';').next(), Some("hit its 5-hour limit"));
+    }
+
 }

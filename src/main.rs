@@ -15,6 +15,8 @@
 
 mod acp;
 mod attach;
+mod sys;
+mod claude_status;
 mod agent;
 mod argv;
 mod doctor;
@@ -62,6 +64,7 @@ fn main() {
         Some("agent") => switch::cmd(&args[1..]),
         Some("acp-run") => acp::cmd_run(&args[1..]),
         // Claude Code's status line: never fail it, whatever happens.
+        Some("statusline") if matches!(args.get(1).map(String::as_str), Some("setup")) => claude_status::cmd_setup(),
         Some("statusline") => {
             cmd_statusline(&args[1..]);
             Ok(())
@@ -95,27 +98,14 @@ fn cmd_statusline(args: &[String]) {
     if let (Some(rate_limits), Some(path)) = (limits.clone(), usage::claude_file()) {
         let copy = usage::ClaudeCopy { at: usage::epoch_now(), rate_limits };
         if let (Some(dir), Ok(bytes)) = (path.parent(), serde_json::to_vec(&copy)) {
-            let tmp = path.with_extension("json.tmp");
-            let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&tmp, bytes)).and_then(|_| std::fs::rename(&tmp, &path));
+            let _ = std::fs::create_dir_all(dir).and_then(|_| crate::sys::write_atomic(&path, &bytes));
         }
     }
-    if let Some(cmd) = args.iter().position(|a| a == "--").and_then(|i| args.get(i + 1..)).filter(|c| !c.is_empty()) {
-        let line = cmd.join(" ");
-        #[cfg(windows)]
-        let mut c = std::process::Command::new("cmd");
-        #[cfg(windows)]
-        c.args(["/C", &line]);
-        #[cfg(not(windows))]
-        let mut c = std::process::Command::new("sh");
-        #[cfg(not(windows))]
-        c.args(["-c", &line]);
-        if let Ok(mut child) = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() {
-            if let Some(mut si) = child.stdin.take() {
-                let _ = si.write_all(input.as_bytes());
-            }
-            if let Ok(out) = child.wait_with_output() {
-                let _ = std::io::stdout().write_all(&out.stdout);
-            }
+    // The status line to show after reading: given after `--`, or the one `install` kept.
+    let chained = args.iter().position(|a| a == "--").and_then(|i| args.get(i + 1..)).filter(|c| !c.is_empty()).map(|c| c.join(" "));
+    if let Some(line) = chained {
+        if let Some(out) = claude_status::run_chained(&line, input.as_bytes()) {
+            let _ = std::io::stdout().write_all(&out);
         }
         return;
     }
@@ -249,13 +239,8 @@ fn init_room(dir: &std::path::Path) -> Result<(), String> {
 }
 
 fn gh_signed_in() -> bool {
-    let mut cmd = std::process::Command::new("gh");
+    let mut cmd = crate::sys::hidden("gh");
     cmd.args(["auth", "status"]).stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     cmd.output().is_ok_and(|o| o.status.success())
 }
 
@@ -564,12 +549,7 @@ fn set_agent(path: &std::path::Path, agent: &str, session: &str, cwd: &str, wake
     let _lock = oslock::hold(&path.with_extension("toml.lock"), Duration::from_secs(5))?;
     let before = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let after = with_agent(&before, agent, session, cwd, wake, extra).map_err(|e| format!("{}: {e}", path.display()))?;
-    let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, after).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })
+    crate::sys::write_atomic(path, after.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn with_agent(text: &str, agent: &str, session: &str, cwd: &str, wake: &[String], extra: &AgentExtra) -> Result<String, String> {
@@ -602,7 +582,7 @@ fn with_agent(text: &str, agent: &str, session: &str, cwd: &str, wake: &[String]
 fn open_app(room: &std::path::Path) -> bool {
     let name = format!("trio-app{}", std::env::consts::EXE_SUFFIX);
     let Some(app) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(&name))).filter(|p| p.is_file()) else { return false };
-    std::process::Command::new(app)
+    crate::sys::command(app)
         .arg(room)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -623,16 +603,7 @@ fn running_url(root: &std::path::Path) -> Option<String> {
 
 /// Open `url` in the default browser. Best effort.
 fn open_browser(url: &str) {
-    let mut cmd = if cfg!(windows) {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", ""]);
-        c
-    } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
-    } else {
-        std::process::Command::new("xdg-open")
-    };
-    let _ = cmd.arg(url).spawn();
+    let _ = crate::sys::open_url(url);
 }
 
 /// Remember the room so `trio <name>` finds it from any session. Best effort.

@@ -53,10 +53,8 @@ pub fn path(root: &Path) -> PathBuf {
 /// Write through a temporary file, so a crash never leaves half a mark.
 pub fn save(root: &Path, s: &Seen) -> std::io::Result<()> {
     let p = path(root);
-    let tmp = p.with_extension("json.tmp");
     std::fs::create_dir_all(root.join(".trio"))?;
-    std::fs::write(&tmp, serde_json::to_vec(s).map_err(std::io::Error::other)?)?;
-    std::fs::rename(tmp, p)
+    crate::sys::write_atomic(&p, &serde_json::to_vec(s).map_err(std::io::Error::other)?)
 }
 
 pub fn mark(at: &str, position: u64, work: &HashMap<String, Work>, ledger: u64, prints: BTreeMap<String, u64>) -> Seen {

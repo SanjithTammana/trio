@@ -7,10 +7,10 @@
 
 use std::fs::OpenOptions;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[path = "../sys.rs"]
+mod sys;
 
 fn main() {
     let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from) else { return };
@@ -26,13 +26,8 @@ fn main() {
         next_port = port.saturating_add(1);
         let Ok(log) = OpenOptions::new().create(true).append(true).open(base.join("trio.log")) else { return };
         let Ok(err) = log.try_clone() else { return };
-        let mut cmd = Command::new(&exe);
+        let mut cmd = sys::hidden(&exe);
         cmd.args(["open", dir, "--no-browser", "--port", &port.to_string()]).stdin(Stdio::null()).stdout(log).stderr(err);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
         let _ = cmd.spawn();
     }
 }

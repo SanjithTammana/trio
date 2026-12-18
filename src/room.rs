@@ -1528,9 +1528,8 @@ impl Room {
     /// leaves the previous gates rather than a truncated file.
     fn save_gates(&self) {
         let path = crate::paths::RoomDir::of(&self.root).dir().join("gates.json");
-        let tmp = path.with_extension("json.tmp");
         let json = serde_json::to_string_pretty(&self.gates).unwrap_or_default();
-        if let Err(e) = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)) {
+        if let Err(e) = crate::sys::write_atomic(&path, json.as_bytes()) {
             eprintln!("trio: could not save {}: {e}", path.display());
         }
     }
@@ -1657,8 +1656,7 @@ impl Room {
             let _ = std::fs::remove_file(&path);
             return;
         }
-        let tmp = path.with_extension("json.tmp");
-        let ok = serde_json::to_vec(&self.held).ok().is_some_and(|b| std::fs::write(&tmp, b).is_ok()) && std::fs::rename(&tmp, &path).is_ok();
+        let ok = serde_json::to_vec(&self.held).ok().is_some_and(|b| crate::sys::write_atomic(&path, &b).is_ok());
         if !ok {
             eprintln!("trio: could not save held wakes");
         }
@@ -2803,7 +2801,7 @@ mod tests {
     fn a_first_sight_merge_is_durable_through_deletion_and_restart() {
         let root = git_room("first-merge");
         git(&root, &["checkout", "-qb", "claude/x"]);
-        let output = std::process::Command::new("git").arg("-C").arg(&root)
+        let output = crate::sys::command("git").arg("-C").arg(&root)
             .env("GIT_COMMITTER_DATE", "2026-01-02T12:00:00+00:00")
             .args(["commit", "--allow-empty", "-qm", "XF1 implemented"]).output().unwrap();
         assert!(output.status.success());

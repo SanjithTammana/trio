@@ -302,7 +302,7 @@ fn bind_acp(b: &Bind) -> Result<(String, Vec<String>), String> {
 pub fn run(argv: &[String], cwd: &Path, stdin: Option<&str>) -> Result<String, String> {
     use std::io::Write;
     let bin = crate::agent::resolve_bin(&argv[0])?;
-    let mut child = std::process::Command::new(&bin)
+    let mut child = crate::sys::command(&bin)
         .args(&argv[1..])
         .current_dir(cwd)
         .stdin(if stdin.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })

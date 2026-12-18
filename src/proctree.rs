@@ -20,10 +20,23 @@ pub struct Tree {
 
 /// Spawn `cmd` as the root of an owned process tree.
 pub fn spawn(cmd: &mut tokio::process::Command) -> std::io::Result<(tokio::process::Child, Tree)> {
+    spawn_with(cmd, false)
+}
+
+/// `spawn`, with no console window on Windows (a background helper, such as a file converter).
+/// Agent wakes use `spawn`: a custom wake may need the console it inherits.
+pub fn spawn_hidden(cmd: &mut tokio::process::Command) -> std::io::Result<(tokio::process::Child, Tree)> {
+    spawn_with(cmd, true)
+}
+
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn spawn_with(cmd: &mut tokio::process::Command, hidden: bool) -> std::io::Result<(tokio::process::Child, Tree)> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
-        cmd.creation_flags(CREATE_SUSPENDED);
+        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+        // All flags are set here, once: `creation_flags` replaces whatever a caller set earlier
+        // (a caller's no-window flag used to be silently lost this way).
+        cmd.creation_flags(if hidden { CREATE_SUSPENDED | CREATE_NO_WINDOW } else { CREATE_SUSPENDED });
         let mut child = cmd.spawn()?;
         let owned = job::Job::new().filter(|j| child.raw_handle().is_some_and(|h| j.assign(h)) && child.id().is_some_and(job::resume));
         match owned {
@@ -54,7 +67,7 @@ impl Tree {
         self.job.terminate();
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            let _ = std::process::Command::new("kill")
+            let _ = crate::sys::command("kill")
                 .args(["-KILL", &format!("-{pid}")])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -177,14 +190,14 @@ mod tests {
         let fs = f.display().to_string();
         #[cfg(windows)]
         let mut cmd = {
-            let mut c = tokio::process::Command::new("cmd");
+            let mut c = tokio::process::Command::from(crate::sys::command("cmd"));
             let loop_ps = format!("while($true){{Add-Content -LiteralPath '{fs}' x; Start-Sleep -Milliseconds 100}}");
             c.args(["/C", "start", "", "/B", "powershell", "-NoProfile", "-Command", &loop_ps]);
             c
         };
         #[cfg(unix)]
         let mut cmd = {
-            let mut c = tokio::process::Command::new("sh");
+            let mut c = tokio::process::Command::from(crate::sys::command("sh"));
             c.args(["-c", &format!("(while :; do echo x >> '{fs}'; sleep 0.1; done) & exit 0")]);
             c
         };

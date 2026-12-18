@@ -533,9 +533,7 @@ fn holds(b: &Binding, h: &HookIn) -> Result<bool, String> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    crate::sys::write_atomic(path, bytes)
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

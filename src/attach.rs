@@ -262,11 +262,9 @@ pub async fn save(root: &Path, cfg: &AttachCfg, name: &str, data: &[u8]) -> Resu
 async fn convert(argv: &[String], file: &Path, out: &Path) -> Result<(), String> {
     let fill = |a: &String| a.replace("{file}", &file.display().to_string()).replace("{out}", &out.display().to_string());
     let args: Vec<String> = argv.iter().map(fill).collect();
-    let mut cmd = tokio::process::Command::new(&args[0]);
+    let mut cmd = tokio::process::Command::from(crate::sys::command(&args[0]));
     cmd.args(&args[1..]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let (mut child, mut tree) = crate::proctree::spawn(&mut cmd).map_err(|e| format!("{}: {e}", args[0]))?;
+    let (mut child, mut tree) = crate::proctree::spawn_hidden(&mut cmd).map_err(|e| format!("{}: {e}", args[0]))?;
     let r = match tokio::time::timeout(CONVERT_LIMIT, child.wait()).await {
         Ok(Ok(status)) if status.success() => Ok(()),
         Ok(Ok(status)) => Err(format!("the converter exited {}", status.code().unwrap_or(-1))),
@@ -299,7 +297,7 @@ pub fn set_enabled(root: &Path, enabled: bool) -> Result<(), String> {
         return Err(e.to_string());
     }
     drop(f);
-    std::fs::rename(&tmp, &path).map_err(|e| {
+    crate::sys::replace(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
     })
@@ -394,7 +392,7 @@ mod tests {
         std::fs::create_dir(&outside).unwrap();
         let link = r.join(".trio").join(DIR);
         #[cfg(windows)]
-        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&outside).output().is_ok_and(|o| o.status.success());
+        let made = crate::sys::command("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&outside).output().is_ok_and(|o| o.status.success());
         #[cfg(unix)]
         let made = std::os::unix::fs::symlink(&outside, &link).is_ok();
         assert!(made, "could not make the link");

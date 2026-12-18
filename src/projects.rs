@@ -73,17 +73,12 @@ pub fn open(root: &Path, web: bool) -> Result<Option<String>, String> {
         return Ok(Some(format!("http://127.0.0.1:{port}/")));
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = crate::sys::hidden(exe);
     cmd.arg("open").arg(root);
     if web {
         cmd.arg("--no-browser");
     }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     cmd.spawn().map_err(|e| e.to_string())?;
     if !web {
         return Ok(None);

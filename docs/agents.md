@@ -129,7 +129,7 @@ Limits:
 
 | Harness | CLI | Default model | Usage limits read from | Attach (hooks) |
 |---|---|---|---|---|
-| `claude` | `claude -p` | opus | the status line: set Claude Code's `statusLine` to `trio statusline` | yes |
+| `claude` | `claude -p` | opus | its status line (`trio statusline setup`) | yes |
 | `codex` | `codex exec` | gpt-6.2-sol | Codex's session logs | yes |
 | `antigravity` | `agy -p --output-format json --mode plan` | gemini-4-hydrogen-high | its error replies only | no |
 | `acp` | any [ACP](https://agentclientprotocol.com) agent, through `trio acp-run` | the agent's | its error replies only | no |

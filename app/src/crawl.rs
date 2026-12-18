@@ -88,14 +88,7 @@ impl Drop for Server {
 /// A command that opens no console window of its own (on Windows a process started from one
 /// without a console otherwise gets a new terminal window for every worker and server).
 fn hidden(program: &Path) -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    cmd
+    crate::sys::hidden(program)
 }
 
 fn room(home: &Path, tag: &str, toml: &str, ledger: &[serde_json::Value]) -> (PathBuf, Server) {

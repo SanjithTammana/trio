@@ -25,6 +25,8 @@ mod net;
 mod paint;
 mod panel;
 mod speech;
+#[path = "../../src/sys.rs"]
+mod sys;
 // The server's own room-identity code, so both sides hash a room path alike.
 #[path = "../../src/roomid.rs"]
 mod roomid;

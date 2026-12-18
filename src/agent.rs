@@ -353,7 +353,8 @@ impl CliAgent {
         r.live = run.live.lock().map(|l| l.clone()).unwrap_or_default();
         if code != 0 {
             let plain = if parsed.structured { "" } else { text.as_str() };
-            r.stop = crate::usage::limit_stop(&format!("{}\n{err}\n{plain}", parsed.error_text), chrono::Local::now());
+            // A structured report (Claude's watchdog) names the window and exact reset; else the text.
+            r.stop = parsed.limit.clone().map(crate::usage::stop_from_limit).or_else(|| crate::usage::limit_stop(&format!("{}\n{err}\n{plain}", parsed.error_text), chrono::Local::now()));
         }
         Some(r)
     }
@@ -427,7 +428,7 @@ impl Agent for CliAgent {
             .collect();
         let (bin, args) = argv.split_first().ok_or("no wake command configured")?;
         let bin = resolve_bin(bin)?;
-        let mut cmd = tokio::process::Command::new(&bin);
+        let mut cmd = tokio::process::Command::from(crate::sys::command(&bin));
         cmd.args(args)
             .stdin(if prompt_arg { Stdio::null() } else { Stdio::piped() })
             .stdout(Stdio::piped())

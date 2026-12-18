@@ -223,13 +223,8 @@ pub fn repo_of_clone(dir: &std::path::Path) -> Option<String> {
 }
 
 fn gh(args: &[&str]) -> Option<String> {
-    let mut cmd = std::process::Command::new("gh");
+    let mut cmd = crate::sys::hidden("gh");
     cmd.args(args).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash from the server
-    }
     let out = cmd.output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }

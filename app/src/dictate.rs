@@ -250,7 +250,7 @@ fn fetch(dir: &Path, m: &Model, stop: &AtomicBool) -> Result<bool, String> {
         let _ = std::fs::remove_file(&part);
         Err(msg)
     };
-    let mut cmd = std::process::Command::new("curl");
+    let mut cmd = crate::sys::hidden("curl");
     // -q: no ~/.curlrc; --fail: an HTTP error is an error, not a saved error page; HTTPS only, and
     // a transfer that stalls (under 1 KB/s for 30 s) or runs past 10 minutes gives up.
     cmd.args(["-q", "-sS", "-L", "--fail", "--proto", "=https", "--proto-redir", "=https", "--speed-limit", "1024", "--speed-time", "30", "--max-time", "600", "-o"])
@@ -259,11 +259,6 @@ fn fetch(dir: &Path, m: &Model, stop: &AtomicBool) -> Result<bool, String> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     let mut child = cmd.spawn().map_err(|e| format!("Could not run curl to fetch the speech model: {e}"))?;
     let status = loop {
         if stop.load(Ordering::Relaxed) {
@@ -289,7 +284,7 @@ fn fetch(dir: &Path, m: &Model, stop: &AtomicBool) -> Result<bool, String> {
         return fail("The downloaded speech model did not match its published checksum; it was deleted".into());
     }
     let dest = dir.join(m.file);
-    match std::fs::rename(&part, &dest) {
+    match crate::sys::replace(&part, &dest) {
         Ok(()) => Ok(true),
         // Another window finished the same download first: theirs is as good, if it checks out.
         Err(_) if checked(&dest, m).is_ok() => {

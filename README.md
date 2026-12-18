@@ -85,7 +85,7 @@ The room has two views.
 
 Come back after working elsewhere, and a strip at the top says what moved since you last looked.
 
-Every agent is ok, low or out of its usage limits or daily budget. A message for an agent that is out goes to an available agent that shares one of its roles, with a handoff note. A review of an agent's own work never goes to that agent. Claude's limits come from its status line: set Claude Code's `statusLine` command to `trio statusline`, or `trio statusline -- "<your command>"` to keep your own. Codex's limits come from its session logs.
+Every agent is ok, low or out of its usage limits or daily budget. A message for an agent that is out goes to an available agent that shares one of its roles, with a handoff note. A review of an agent's own work never goes to that agent. Claude's windows come from its status line: **Copy the Claude usage setup** in the app (or `trio statusline setup`) gives one line to paste into Claude Code, which sets Trio as its status line and keeps yours showing. Trio never edits Claude Code's settings itself. Codex's limits come from its session logs, and ACP agents report spend as they run.
 
 Keys: `/` message, `c` chat, `g` map, `Esc` close.
 

@@ -225,7 +225,7 @@ fn clip(s: &str) -> String {
 pub(crate) fn probe(argv: &[&str], stdin: &str) -> Result<String, String> {
     use std::sync::mpsc::RecvTimeoutError;
     let bin = crate::agent::resolve_bin(argv[0])?;
-    let mut cmd = std::process::Command::new(&bin);
+    let mut cmd = crate::sys::command(&bin);
     cmd.args(&argv[1..]).current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // A probe from inside a Claude Code session must not be taken for a nested session.
     for k in ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"] {
@@ -322,10 +322,7 @@ fn save(c: &Catalog) {
     }
     let mut all = read_cache();
     all.insert(c.harness.clone(), c.clone());
-    let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, serde_json::to_string_pretty(&all).unwrap_or_default()).is_ok() && std::fs::rename(&tmp, &p).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let _ = crate::sys::write_atomic(&p, serde_json::to_string_pretty(&all).unwrap_or_default().as_bytes());
 }
 
 /// The cached catalog, however old, without asking the CLI: for the room server, which must
