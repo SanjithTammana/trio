@@ -18,6 +18,7 @@ const MAX_DISABLED_TOOLS: usize = 64;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SafeConfig {
+    pub me: String,
     pub shared_cache: bool,
     pub eco_mode: bool,
     pub hop_budget: u32,
@@ -25,6 +26,7 @@ pub struct SafeConfig {
     pub local_keep_alive: String,
     pub disabled_tools: Vec<String>,
     pub toolchains: crate::toolchains::ToolchainCfg,
+    pub orchestration: crate::room::OrchestrationCfg,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -35,6 +37,7 @@ pub struct ToggleTool {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SafeConfigPatch {
+    pub me: Option<String>,
     pub shared_cache: Option<bool>,
     pub eco_mode: Option<bool>,
     pub hop_budget: Option<u32>,
@@ -43,6 +46,7 @@ pub struct SafeConfigPatch {
     pub disabled_tools: Option<Vec<String>>,
     pub toggle_tool: Option<ToggleTool>,
     pub toolchains: Option<crate::toolchains::ToolchainCfg>,
+    pub orchestration: Option<crate::room::OrchestrationCfg>,
 }
 
 /// Read only safe Harness settings from `.trio/room.toml` (redacting TOML parse errors).
@@ -54,6 +58,7 @@ pub fn read_safe(room_root: &Path) -> Result<SafeConfig, String> {
 
 fn safe_from_cfg(cfg: &RoomCfg) -> SafeConfig {
     SafeConfig {
+        me: cfg.me.clone(),
         shared_cache: cfg.shared_cache.unwrap_or(true),
         eco_mode: cfg.eco_mode.unwrap_or(false),
         hop_budget: cfg.hop_budget,
@@ -73,6 +78,7 @@ fn safe_from_cfg(cfg: &RoomCfg) -> SafeConfig {
             .to_string(),
         disabled_tools: cfg.disabled_tools.clone(),
         toolchains: cfg.toolchains.clone(),
+        orchestration: cfg.orchestration.clone(),
     }
 }
 
@@ -168,8 +174,50 @@ pub fn update_safe(room_root: &Path, patch: SafeConfigPatch) -> Result<SafeConfi
         toml::from_str(&raw).map_err(|_| "existing room.toml failed schema validation".to_string())?
     };
 
+    if let Some(raw_me) = patch.me {
+        let m = raw_me.trim();
+        if m.is_empty()
+            || m.len() > 32
+            || !m.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("me handle must be 1..=32 ASCII letters, digits, '-' or '_'".into());
+        }
+        set_preserving_decor(&mut doc, "me", Value::from(m));
+    }
     if let Some(sc) = patch.shared_cache {
         set_preserving_decor(&mut doc, "shared_cache", Value::from(sc));
+    }
+    if let Some(orch) = patch.orchestration {
+        let valid_recipe = match orch.recipe.as_str() {
+            "free" | "plan-review" | "proposer-critic" | "parallel-worktrees" | "security-gate" => {
+                orch.recipe.clone()
+            }
+            _ => return Err("unknown orchestration recipe".into()),
+        };
+        if !(1..=8).contains(&orch.max_concurrent_agents) {
+            return Err("max_concurrent_agents must be between 1 and 8".into());
+        }
+        if orch.max_subagents > 16 {
+            return Err("max_subagents must be between 0 and 16".into());
+        }
+        let mut tbl = toml_edit::Table::new();
+        tbl["recipe"] = Item::Value(Value::from(valid_recipe));
+        tbl["max_concurrent_agents"] = Item::Value(Value::from(i64::from(orch.max_concurrent_agents)));
+        tbl["max_subagents"] = Item::Value(Value::from(i64::from(orch.max_subagents)));
+        tbl["count_human_wake"] = Item::Value(Value::from(orch.count_human_wake));
+        if !orch.allow_orchestrate.is_empty() {
+            let mut allow_tbl = toml_edit::Table::new();
+            for (src, targets) in orch.allow_orchestrate {
+                let src_ok = validate_tool_name(&src)?;
+                let mut arr = Array::new();
+                for t in targets {
+                    arr.push(validate_tool_name(&t)?);
+                }
+                allow_tbl[&src_ok] = Item::Value(Value::Array(arr));
+            }
+            tbl["allow_orchestrate"] = Item::Table(allow_tbl);
+        }
+        doc["orchestration"] = Item::Table(tbl);
     }
     if let Some(em) = patch.eco_mode {
         set_preserving_decor(&mut doc, "eco_mode", Value::from(em));

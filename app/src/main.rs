@@ -32,6 +32,7 @@ use wry::WebViewBuilder;
 
 #[derive(RustEmbed)]
 #[folder = "../web/dist"]
+#[allow_missing = true]
 struct WebAssets;
 
 enum UserEvent {

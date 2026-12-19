@@ -168,7 +168,7 @@ async fn guard(State(app): State<Arc<App>>, req: Request<Body>, next: Next) -> R
     res
 }
 
-static REPORT_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static REPORT_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 static CONFIG_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 async fn spend_api(State(app): State<Arc<App>>) -> Response {

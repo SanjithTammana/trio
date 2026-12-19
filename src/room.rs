@@ -113,6 +113,46 @@ pub struct RoomCfg {
     /// Per-room interpreter, compiler, and runtime selections propagated to terminal and LSP.
     #[serde(default)]
     pub toolchains: crate::toolchains::ToolchainCfg,
+    /// Declarative multi-agent orchestration policy and subagent limits.
+    #[serde(default)]
+    pub orchestration: OrchestrationCfg,
+}
+
+fn default_recipe() -> String {
+    "free".into()
+}
+fn default_max_concurrent() -> u32 {
+    2
+}
+fn default_max_subagents() -> u32 {
+    4
+}
+
+/// Model orchestration recipe, concurrency/subagent caps, and agent-to-agent delegation matrix.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrchestrationCfg {
+    #[serde(default = "default_recipe")]
+    pub recipe: String,
+    #[serde(default = "default_max_concurrent")]
+    pub max_concurrent_agents: u32,
+    #[serde(default = "default_max_subagents")]
+    pub max_subagents: u32,
+    #[serde(default)]
+    pub count_human_wake: bool,
+    #[serde(default)]
+    pub allow_orchestrate: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl Default for OrchestrationCfg {
+    fn default() -> Self {
+        Self {
+            recipe: default_recipe(),
+            max_concurrent_agents: default_max_concurrent(),
+            max_subagents: default_max_subagents(),
+            count_human_wake: false,
+            allow_orchestrate: std::collections::BTreeMap::new(),
+        }
+    }
 }
 
 /// A named subproject/folder group inside a Trio room for organizing multi-folder chats.

@@ -177,15 +177,9 @@ impl Dictation {
                 let _ = tx.send(Err("No home folder to keep the speech model in".into()));
                 return;
             };
-            crate::effects::outside(
-                "dictate",
-                move || {
-                    std::thread::spawn(move || {
-                        let _ = tx.send(run(&dir, model(), &words, &s));
-                    });
-                },
-                || {},
-            );
+            std::thread::spawn(move || {
+                let _ = tx.send(run(&dir, model(), &words, &s));
+            });
         });
     }
 

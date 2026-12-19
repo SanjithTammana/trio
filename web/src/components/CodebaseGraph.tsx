@@ -365,58 +365,61 @@ export function CodebaseGraph({ room, onOpenFile }: { room: string; onOpenFile?:
   };
 
   return (
-    <div className="cb-graph-wrap" ref={wrapRef}>
-      <canvas ref={canvasRef} className="cb-graph-canvas" aria-label="Interactive codebase graph" />
-
-      <div className="cb-graph-hud-top">
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Filter files or folders…"
-          aria-label="Filter graph"
-        />
-        <span className="harness-badge">
-          {data ? `${data.total_files} files · ${data.edges?.length ?? 0} edges · ${data.total_symbols} symbols` : 'Indexing…'}
-        </span>
-        <div className="cb-graph-zoom">
-          <button type="button" onClick={() => zoomBy(1.2)} aria-label="Zoom in">+</button>
-          <button type="button" onClick={() => zoomBy(0.82)} aria-label="Zoom out">−</button>
-          <button type="button" onClick={resetView}>Reset</button>
+    <div className="cb-graph-wrap">
+      <div className="cb-graph-bar">
+        <div className="cb-graph-hud-top">
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter files or folders…"
+            aria-label="Filter graph"
+          />
+          <span className="harness-badge">
+            {data ? `${data.total_files} files · ${data.edges?.length ?? 0} edges · ${data.total_symbols} symbols` : 'Indexing…'}
+          </span>
+          <div className="cb-graph-zoom">
+            <button type="button" onClick={() => zoomBy(1.2)} aria-label="Zoom in">+</button>
+            <button type="button" onClick={() => zoomBy(0.82)} aria-label="Zoom out">−</button>
+            <button type="button" onClick={resetView}>Reset</button>
+          </div>
         </div>
+        {groups.length > 0 && (
+          <div className="cb-graph-legend">
+            {groups.slice(0, 7).map(([g, count]) => (
+              <button key={g} type="button" onClick={() => setQuery(query === g ? '' : g)}>
+                <i style={{ background: colorOf(g) }} aria-hidden />
+                <span>{g} ({count})</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {groups.length > 0 && (
-        <div className="cb-graph-legend">
-          {groups.slice(0, 7).map(([g, count]) => (
-            <button key={g} type="button" onClick={() => setQuery(query === g ? '' : g)}>
-              <i style={{ background: colorOf(g) }} aria-hidden />
-              <span>{g} ({count})</span>
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="cb-graph-stage" ref={wrapRef}>
+        <canvas ref={canvasRef} className="cb-graph-canvas" aria-label="Interactive codebase graph" />
 
-      {selected && (
-        <div className="cb-graph-inspector">
-          <div className="harness-row">
-            <strong>{selected.label}</strong>
-            <button type="button" className="harness-badge harness-toggle" onClick={() => setSelected(null)}>×</button>
+        {selected && (
+          <div className="cb-graph-inspector">
+            <div className="harness-row">
+              <strong>{selected.label}</strong>
+              <button type="button" className="harness-badge harness-toggle" onClick={() => setSelected(null)}>×</button>
+            </div>
+            <code className="harness-muted">{selected.id}</code>
+            <div className="harness-muted">{selected.lang} · {selected.symbols} symbols · {selected.degree} links</div>
+            {onOpenFile && (
+              <button type="button" className="harness-btn" onClick={() => onOpenFile(selected.id)}>
+                Open in IDE →
+              </button>
+            )}
           </div>
-          <code className="harness-muted">{selected.id}</code>
-          <div className="harness-muted">{selected.lang} · {selected.symbols} symbols · {selected.degree} links</div>
-          {onOpenFile && (
-            <button type="button" className="harness-btn" onClick={() => onOpenFile(selected.id)}>
-              Open in IDE →
-            </button>
-          )}
-        </div>
-      )}
+        )}
 
-      {error && <div className="cb-graph-empty harness-err">{error}</div>}
-      {data && (data.nodes?.length ?? 0) === 0 && (
-        <div className="cb-graph-empty harness-muted">No source files indexed in this folder yet.</div>
-      )}
+        {error && <div className="cb-graph-empty harness-err">{error}</div>}
+        {data && (data.nodes?.length ?? 0) === 0 && (
+          <div className="cb-graph-empty harness-muted">No source files indexed in this folder yet.</div>
+        )}
+      </div>
     </div>
   );
 }

@@ -168,13 +168,15 @@ export function Graph({ snap, selected, onSelect, onOpenFile }: { snap: Snapshot
       <div className="map-bar">
         <div className="lens-row">
           <Segmented label="Lens" value={lens} segments={LENSES} onChange={setLens} />
-          <div className="scope" role="tablist" aria-label="Scope">
-            {(['active', 'all'] as const).map((s) => (
-              <button key={s} role="tab" aria-selected={scope === s} onClick={() => setScope(s)}>
-                {s === 'active' ? 'In flight' : 'Everything'}
-              </button>
-            ))}
-          </div>
+          {(lens === 'work' || lens === 'code') && (
+            <div className="scope" role="tablist" aria-label="Scope">
+              {(['active', 'all'] as const).map((s) => (
+                <button key={s} role="tab" aria-selected={scope === s} onClick={() => setScope(s)}>
+                  {s === 'active' ? 'In flight' : 'Everything'}
+                </button>
+              ))}
+            </div>
+          )}
           <button className={`explain-toggle ${explain ? 'on' : ''}`} aria-pressed={explain} onClick={toggleExplain} title="Explain every column, glyph and the strip (?)">
             <kbd>?</kbd>Explain
           </button>

@@ -438,7 +438,16 @@ export const fetchAutomate = (signal?: AbortSignal) => fetchJson<AutomateReport>
 export const fetchContext = (query: string, budget = 4000, signal?: AbortSignal) =>
   fetchJson<ContextSlice>(`/api/context?q=${encodeURIComponent(query)}&budget=${encodeURIComponent(String(budget))}`, signal);
 
+export interface OrchestrationCfg {
+  recipe: string;
+  max_concurrent_agents: number;
+  max_subagents: number;
+  count_human_wake: boolean;
+  allow_orchestrate: Record<string, string[]>;
+}
+
 export interface SafeConfig {
+  me?: string;
   shared_cache: boolean;
   eco_mode?: boolean;
   hop_budget: number;
@@ -446,9 +455,11 @@ export interface SafeConfig {
   local_keep_alive: string;
   disabled_tools: string[];
   toolchains?: ToolchainCfg;
+  orchestration?: OrchestrationCfg;
 }
 
 export interface SafeConfigPatch {
+  me?: string;
   shared_cache?: boolean;
   eco_mode?: boolean;
   hop_budget?: number;
@@ -457,6 +468,7 @@ export interface SafeConfigPatch {
   disabled_tools?: string[];
   toggle_tool?: { name: string; enabled: boolean };
   toolchains?: ToolchainCfg;
+  orchestration?: OrchestrationCfg;
 }
 
 export const fetchConfig = (signal?: AbortSignal) => fetchJson<SafeConfig>('/api/config', signal);

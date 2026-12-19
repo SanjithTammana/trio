@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  agentNames,
   fetchConfig,
   fetchExtensions,
   fetchGroups,
@@ -12,6 +13,7 @@ import {
   type DetectedToolchain,
   type GroupCfg,
   type ImportedTheme,
+  type OrchestrationCfg,
   type SafeConfig,
   type SafeConfigPatch,
   type ToolchainCfg,
@@ -38,6 +40,7 @@ export function SettingsPage({ room, token }: { room: string; token: string }) {
   const [themeName, setThemeName] = useState('');
   const [themeContent, setThemeContent] = useState('');
   const [themeMsg, setThemeMsg] = useState<string | null>(null);
+  const [meDraft, setMeDraft] = useState('');
   const loadAcRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
@@ -55,6 +58,10 @@ export function SettingsPage({ room, token }: { room: string; token: string }) {
       fetchExtensions(ac.signal).then((r) => setThemes(r.themes)).catch(() => {}),
     ]);
   }, []);
+
+  useEffect(() => {
+    if (config.data?.me !== undefined) setMeDraft(config.data.me);
+  }, [config.data?.me]);
 
   useEffect(() => {
     void load();
@@ -126,6 +133,27 @@ export function SettingsPage({ room, token }: { room: string; token: string }) {
           {config.error && <p className="harness-err" role="alert">{config.error}</p>}
           {config.data ? (
             <div className="harness-settings">
+              <label className="harness-setting-row">
+                <span>Your handle (<code>me</code>)</span>
+                <span style={{ display: 'inline-flex', gap: 6 }}>
+                  <input
+                    type="text"
+                    value={meDraft}
+                    onChange={(e) => setMeDraft(e.target.value)}
+                    placeholder="e.g. sanjith"
+                    aria-label="Your handle"
+                    style={{ width: 120, padding: '3px 7px', borderRadius: 6, border: '1px solid var(--line-2)', background: 'var(--bg)', color: 'var(--ink)', font: 'inherit', fontSize: 12.5 }}
+                  />
+                  <button
+                    type="button"
+                    className="harness-badge harness-toggle is-on"
+                    disabled={saving || !meDraft.trim()}
+                    onClick={() => void applyPatch({ me: meDraft.trim() })}
+                  >
+                    Save
+                  </button>
+                </span>
+              </label>
               <label className="harness-setting-row">
                 <span>Shared worktree cache</span>
                 <button
@@ -300,6 +328,99 @@ export function SettingsPage({ room, token }: { room: string; token: string }) {
               </p>
             )}
           </div>
+        </article>
+
+        <article className="harness-card harness-wide">
+          <h3>Model Orchestration &amp; Subagent Limits</h3>
+          <p className="harness-muted" style={{ marginTop: 0 }}>
+            Control how agents delegate to each other, cap concurrency/subagents, and keep human-initiated wakes from burning the hop budget.
+          </p>
+          {(() => {
+            const orch: OrchestrationCfg = config.data?.orchestration ?? {
+              recipe: 'free',
+              max_concurrent_agents: 2,
+              max_subagents: 4,
+              count_human_wake: false,
+              allow_orchestrate: {},
+            };
+            const updateOrch = (patch: Partial<OrchestrationCfg>) =>
+              void applyPatch({ orchestration: { ...orch, ...patch } });
+            const agents = agentNames();
+            return (
+              <div className="harness-settings">
+                <div className="harness-grid">
+                  <label className="harness-setting-row">
+                    <span>Orchestration recipe</span>
+                    <select value={orch.recipe} disabled={saving} aria-label="Orchestration recipe" onChange={(e) => updateOrch({ recipe: e.target.value })}>
+                      <option value="free">Free chat (any mention)</option>
+                      <option value="plan-review">Plan → Review</option>
+                      <option value="proposer-critic">Proposer → Critic</option>
+                      <option value="parallel-worktrees">Parallel Worktrees</option>
+                      <option value="security-gate">Security Gate</option>
+                    </select>
+                  </label>
+                  <label className="harness-setting-row">
+                    <span>Max concurrent agents</span>
+                    <select value={orch.max_concurrent_agents} disabled={saving} aria-label="Max concurrent agents" onChange={(e) => updateOrch({ max_concurrent_agents: Number(e.target.value) })}>
+                      {[1, 2, 3, 4, 6, 8].map((n) => <option key={n} value={n}>{n} concurrent</option>)}
+                    </select>
+                  </label>
+                  <label className="harness-setting-row">
+                    <span>Max subagents per task</span>
+                    <select value={orch.max_subagents} disabled={saving} aria-label="Max subagents per task" onChange={(e) => updateOrch({ max_subagents: Number(e.target.value) })}>
+                      {[0, 1, 2, 4, 8, 16].map((n) => <option key={n} value={n}>{n} subagents</option>)}
+                    </select>
+                  </label>
+                  <label className="harness-setting-row">
+                    <span>Count human wake in hop budget</span>
+                    <button type="button" className="harness-btn" disabled={saving} onClick={() => updateOrch({ count_human_wake: !orch.count_human_wake })}>
+                      {orch.count_human_wake ? 'Yes (counts)' : 'No (agent hops only)'}
+                    </button>
+                  </label>
+                </div>
+                {agents.length > 1 && (
+                  <div style={{ marginTop: 8 }}>
+                    <div className="harness-muted" style={{ fontSize: 12, marginBottom: 6 }}>
+                      Who can orchestrate whom (toggle allowed delegations):
+                    </div>
+                    <div style={{ display: 'grid', gap: 6 }}>
+                      {agents.map((src) => {
+                        const allowedList = orch.allow_orchestrate[src] ?? [];
+                        return (
+                          <div key={src} className="harness-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                            <span><strong>@{src}</strong> can wake →</span>
+                            <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+                              {agents.filter((t) => t !== src).map((target) => {
+                                const on = allowedList.includes(target);
+                                return (
+                                  <button
+                                    key={target}
+                                    type="button"
+                                    disabled={saving}
+                                    className={`harness-badge harness-toggle ${on ? 'is-on' : ''}`}
+                                    onClick={() => {
+                                      const nextList = on
+                                        ? allowedList.filter((x) => x !== target)
+                                        : [...allowedList, target];
+                                      updateOrch({
+                                        allow_orchestrate: { ...orch.allow_orchestrate, [src]: nextList },
+                                      });
+                                    }}
+                                  >
+                                    @{target} {on ? '✓' : '+'}
+                                  </button>
+                                );
+                              })}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </article>
 
         <article className="harness-card harness-wide">

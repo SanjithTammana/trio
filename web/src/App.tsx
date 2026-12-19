@@ -128,11 +128,11 @@ export default function App() {
             {maxCtxUsed > 0 && (
               <button
                 type="button"
-                className={`top-pill ${maxCtxUsed >= 0.75 ? 'paused' : ''}`}
+                className={`top-pill ${maxCtxUsed >= 75 ? 'paused' : ''}`}
                 title="Peak context / limit window usage — click for Metrics"
                 onClick={() => setView('metrics')}
               >
-                ctx {Math.round(maxCtxUsed * 100)}%
+                ctx {Math.round(maxCtxUsed)}%
               </button>
             )}
             <button

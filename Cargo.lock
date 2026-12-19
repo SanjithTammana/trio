@@ -3206,7 +3206,7 @@ dependencies = [
 
 [[package]]
 name = "trio"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "axum",
  "chrono",
@@ -3226,7 +3226,7 @@ dependencies = [
 
 [[package]]
 name = "trio-app"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "cpal",
  "mime_guess",
