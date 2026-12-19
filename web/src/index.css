@@ -598,14 +598,15 @@ button.bar:hover .lbl { text-decoration: underline; text-decoration-color: var(-
   min-width: 0;
 }
 .files-list {
-  display: grid;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: 2px;
   max-height: 560px;
   overflow-y: auto;
   min-width: 0;
 }
 .files-list button {
+  flex: none;
   text-align: left;
   font-family: var(--mono);
   font-size: 12px;
