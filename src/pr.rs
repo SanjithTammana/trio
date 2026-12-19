@@ -276,7 +276,13 @@ pub fn status(root: &Path) -> Result<PrStatus, String> {
     )?;
     if !ok {
         let low = err.to_ascii_lowercase();
-        if low.contains("no pull requests found") || low.contains("could not find pull request") {
+        if low.contains("no pull requests found")
+            || low.contains("could not find pull request")
+            || low.contains("no git remotes")
+            || low.contains("none of the git remotes")
+            || low.contains("not a git repository")
+            || low.contains("no remote")
+        {
             return Ok(PrStatus {
                 open: false,
                 branch,

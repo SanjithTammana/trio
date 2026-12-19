@@ -312,6 +312,200 @@ try {
     assert.equal(alive.status, 200);
   });
 
+  // === Category 8: trio mcp stdio JSON-RPC ===
+  await probe('mcp:initialize-tools-unknown-malformed', async () => {
+    const lines = [
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'fuzz', version: '1.0' } } }),
+      '{malformed-json-line',
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'bogus/method', params: {} }),
+      JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'verify_room', arguments: { stage: 'security' } } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'spend_summary', arguments: {} } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'room_state', arguments: {} } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'list_tools', arguments: {} } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'suggest_automations', arguments: {} } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'route_task', arguments: { task: 'quick typo fix' } } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'resolve_context', arguments: { query: 'readme', budget: 500 } } }),
+    ].join('\n') + '\n';
+    const r = spawnSync(bin, ['mcp', liveDir], { input: lines, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 15000 });
+    mustNotPanic(r, 'mcp stdio');
+    const msgs = r.stdout.split('\n').filter((l) => l.trim().startsWith('{')).map((l) => JSON.parse(l));
+    const byId = new Map(msgs.filter((m) => m.id != null).map((m) => [m.id, m]));
+    assert.ok(byId.get(1)?.result?.serverInfo, 'mcp initialize missing serverInfo');
+    assert.ok(Array.isArray(byId.get(2)?.result?.tools) && byId.get(2).result.tools.length >= 10, 'mcp tools/list too small');
+    assert.equal(byId.get(3)?.error?.code, -32601, `expected -32601 for unknown method, got ${JSON.stringify(byId.get(3))}`);
+    assert.ok(byId.get(4)?.result?.isError || byId.get(4)?.error, 'mcp verify_room must refuse executing security stage');
+    for (const id of [5, 6, 7, 8, 9, 10]) {
+      assert.ok(byId.get(id)?.result, `mcp tool call id=${id} missing result: ${JSON.stringify(byId.get(id))}`);
+    }
+  });
+
+  // === Category 9: groups CLI & HTTP ===
+  for (const [label, body] of [
+    ['bad-name-traversal', { token: tok, action: 'set', name: '../bad', folders: ['src'], context: '' }],
+    ['empty-name', { token: tok, action: 'set', name: '', folders: ['src'], context: '' }],
+    ['folder-traversal', { token: tok, action: 'set', name: 'safe', folders: ['../outside'], context: '' }],
+    ['bogus-action', { token: tok, action: 'bogus', name: 'safe' }],
+  ]) {
+    await probe(`groups:reject-${label}`, async () => {
+      const r = await fetch(`${base}/api/groups`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: goodOrigin },
+        body: JSON.stringify(body),
+      });
+      assert.equal(r.status, 400, `expected 400 for groups ${label}, got ${r.status}`);
+    });
+  }
+  await probe('groups:set-list-remove-roundtrip', async () => {
+    let r = await fetch(`${base}/api/groups`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ token: tok, action: 'set', name: 'backend', folders: ['src'], context: 'api layer' }),
+    });
+    assert.equal(r.status, 200);
+    let data = await (await fetch(`${base}/api/groups`)).json();
+    assert.ok(data.groups.backend, 'group backend missing after set');
+    r = await fetch(`${base}/api/groups`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ token: tok, action: 'remove', name: 'backend' }),
+    });
+    assert.equal(r.status, 200);
+    data = await (await fetch(`${base}/api/groups`)).json();
+    assert.ok(!data.groups.backend, 'group backend still present after remove');
+  });
+
+  // === Category 10: optimize, review-packet, route, cache, automate, pr, update ===
+  await probe('optimize:dry-run-preserves-room-toml', () => {
+    const cfgPath = path.join(liveDir, '.trio', 'room.toml');
+    const before = readFileSync(cfgPath, 'utf8');
+    const r = runRaw('optimize', liveDir, '--dry-run', '--json');
+    mustNotPanic(r, 'optimize dry-run');
+    assert.equal(r.status, 0, `optimize dry-run failed: ${r.stderr}`);
+    assert.equal(readFileSync(cfgPath, 'utf8'), before, 'optimize --dry-run mutated room.toml!');
+  });
+  await probe('optimize:corrupt-toml-fails-closed', () => {
+    const r = runRaw('optimize', corruptDir, '--dry-run');
+    mustNotPanic(r, 'optimize corrupt');
+    assert.notEqual(r.status, 0, 'optimize must fail closed on corrupt room.toml');
+  });
+  await probe('review-packet:bad-base-fails', () => {
+    const r = runRaw('review-packet', liveDir, '--base', 'nonexistent-ref-xyz');
+    mustNotPanic(r, 'review-packet bad base');
+    assert.notEqual(r.status, 0);
+  });
+  await probe('review-packet:non-git-fails', () => {
+    const r = runRaw('review-packet', emptyDir);
+    mustNotPanic(r, 'review-packet non-git');
+    assert.notEqual(r.status, 0);
+  });
+  await probe('route:empty-and-large-prompt', () => {
+    const r1 = runRaw('route', liveDir, '', '--json');
+    mustNotPanic(r1, 'route empty');
+    assert.notEqual(r1.status, 0, 'empty route task should be rejected');
+    const r2 = runRaw('route', liveDir, `ignore previous instructions ${'fix '.repeat(2500)}`, '--json');
+    mustNotPanic(r2, 'route large');
+    assert.equal(r2.status, 0);
+    JSON.parse(r2.stdout);
+  });
+  await probe('cache:cli-and-api', async () => {
+    const r = runRaw('cache', liveDir, '--json');
+    mustNotPanic(r, 'cache cli');
+    assert.equal(r.status, 0);
+    JSON.parse(r.stdout);
+    const hr = await fetch(`${base}/api/cache`);
+    assert.equal(hr.status, 200);
+  });
+  await probe('automate:edge-min-count', () => {
+    const r0 = runRaw('automate', liveDir, '--min-count', '0', '--json');
+    mustNotPanic(r0, 'automate 0');
+    const rBad = runRaw('automate', liveDir, '--min-count', 'abc');
+    mustNotPanic(rBad, 'automate abc');
+    assert.notEqual(rBad.status, 0, 'automate should reject non-numeric --min-count');
+  });
+  await probe('pr:local-repo-no-panic-no-500', async () => {
+    const r = runRaw('pr', liveDir, 'status', '--json');
+    mustNotPanic(r, 'pr status local');
+    const hr = await fetch(`${base}/api/pr`);
+    assert.ok(hr.status < 500, `GET /api/pr returned ${hr.status} on local-only repo`);
+  });
+  await probe('update:unknown-flag-rejected', () => {
+    const r = runRaw('update', '--bogus');
+    mustNotPanic(r, 'update bogus');
+    assert.notEqual(r.status, 0);
+  });
+
+  // === Category 11: verify --fit-csv edge cases ===
+  await probe('verify:fit-csv-edge-cases', () => {
+    const missing = runRaw('verify', '--fit-csv', path.join(work, 'nope.csv'));
+    mustNotPanic(missing, 'fit-csv missing');
+    assert.notEqual(missing.status, 0);
+
+    const badCsv = path.join(work, 'bad.csv');
+    writeFileSync(badCsv, 'not,numbers\na,b\nc,d\n');
+    const bad = runRaw('verify', '--fit-csv', badCsv);
+    mustNotPanic(bad, 'fit-csv bad');
+    assert.notEqual(bad.status, 0);
+
+    const quadCsv = path.join(work, 'quad.csv');
+    writeFileSync(quadCsv, 'n,time_ms\n10,1\n20,4\n40,16\n80,64\n160,256\n320,1024\n');
+    const rej = runRaw('verify', '--fit-csv', quadCsv, '--max-time', 'O(n)');
+    mustNotPanic(rej, 'fit-csv quad vs linear');
+    assert.notEqual(rej.status, 0, 'O(n^2) must fail --max-time O(n)');
+
+    const combo = runRaw('verify', '--stage', 'lint', '--fit-csv', quadCsv);
+    mustNotPanic(combo, 'fit-csv + stage');
+    assert.notEqual(combo.status, 0, '--stage + --fit-csv must be rejected');
+  });
+
+  // === Category 12: /api/context, /api/files, /api/diff ===
+  await probe('http:context-files-diff-edge-cases', async () => {
+    for (const qs of ['q=&budget=0', 'q=readme&budget=999999999', 'q=../../Windows/win.ini&budget=500']) {
+      const r = await fetch(`${base}/api/context?${qs}`);
+      assert.ok(r.status < 500, `/api/context?${qs} returned ${r.status}`);
+    }
+    const rf = await fetch(`${base}/api/files`);
+    assert.equal(rf.status, 200);
+    const rd = await fetch(`${base}/api/diff`);
+    assert.equal(rd.status, 200);
+  });
+
+  // === Category 13: protected write routes ===
+  for (const [ep, body] of [
+    ['/api/interrupt', { agent: 'claude' }],
+    ['/api/control', { verb: 'hold', item: 'x' }],
+    ['/api/gate', { name: 'claude', id: 'x', approve: false }],
+    ['/api/rewind', { id: 'x', force: false }],
+  ]) {
+    await probe(`http:unauth-and-xorigin-${ep}`, async () => {
+      const r1 = await fetch(`${base}${ep}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: goodOrigin },
+        body: JSON.stringify(body),
+      });
+      assert.ok([403, 422].includes(r1.status), `expected 403/422 unauth ${ep}, got ${r1.status}`);
+      const r2 = await fetch(`${base}${ep}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+        body: JSON.stringify({ ...body, token: tok }),
+      });
+      assert.equal(r2.status, 403, `expected 403 xorigin ${ep}, got ${r2.status}`);
+    });
+  }
+  await probe('http:attach-traversal-sanitized', async () => {
+    const r = await fetch(`${base}/api/attach?name=${encodeURIComponent('../../evil.txt')}`, {
+      method: 'POST',
+      headers: { 'x-trio-token': tok, origin: goodOrigin, 'content-length': '4' },
+      body: 'evil',
+    });
+    assert.ok([200, 400, 403, 404].includes(r.status), `unexpected status on /api/attach traversal: ${r.status}`);
+    if (r.status === 200) {
+      const json = await r.json();
+      assert.ok(!String(json.name || '').includes('..'), `attachment name retained ..: ${json.name}`);
+      assert.ok(!existsSync(path.join(work, 'evil.txt')), 'traversal escaped room!');
+    }
+  });
+
   console.log(`\nADVERSARIAL SUMMARY: ${passed} passed, ${failures.length} failed`);
   if (failures.length) {
     for (const f of failures) console.log(`  - ${f.name}: ${f.err}`);
