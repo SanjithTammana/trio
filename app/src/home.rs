@@ -151,6 +151,7 @@ pub struct Agent {
     pub handle: String,
     pub harness: String,
     pub model: String,
+    pub effort: String,
     /// The `command` harness: the CLI line to run.
     pub wake: String,
     /// The `acp` harness: an ACP registry id or the agent's command.
@@ -171,6 +172,7 @@ pub fn bind_args(room: &Path, a: &Agent) -> Vec<String> {
         }
     };
     opt("--model", &a.model);
+    opt("--effort", &a.effort);
     opt("--wake", &a.wake);
     opt("--agent", &a.acp);
     for e in &a.env {
@@ -277,6 +279,7 @@ struct AgentForm {
     handle: String,
     harness: String,
     model: String,
+    effort: String,
     wake: String,
     acp: String,
     /// The environment a found agent needs, and the agent command it was found for: kept only
@@ -289,6 +292,9 @@ struct AgentForm {
     /// The agent CLIs on this computer (`trio doctor --json`), found with nothing to configure.
     found: Option<Vec<FoundAgent>>,
     finding: Option<Slot<Vec<FoundAgent>>>,
+    /// Model catalogs (`trio models --json`) for clickable model and effort pickers.
+    models: Option<crate::model::Catalogs>,
+    loading_models: Option<Slot<crate::model::Catalogs>>,
     running: Option<(String, Slot<Result<String, String>>)>,
     log: Vec<(bool, String)>,
 }
@@ -335,6 +341,7 @@ impl Shell {
                 handle: String::new(),
                 harness: "claude".into(),
                 model: String::new(),
+                effort: String::new(),
                 wake: String::new(),
                 acp: String::new(),
                 env: (String::new(), Vec::new()),
@@ -344,6 +351,8 @@ impl Shell {
                 loading: None,
                 found: None,
                 finding: None,
+                models: None,
+                loading_models: None,
                 running: None,
                 log: Vec::new(),
             },
@@ -762,13 +771,25 @@ impl Shell {
             net::background(find_agents, move |f| *d.lock().expect("slot") = Some(f));
             a.finding = Some(done);
         }
+        if a.models.is_none() && a.loading_models.is_none() {
+            let done = slot();
+            let d = done.clone();
+            net::background(load_models, move |m| *d.lock().expect("slot") = Some(m));
+            a.loading_models = Some(done);
+        }
+        if let Some(m) = &a.loading_models
+            && let Some(models) = take(m)
+        {
+            a.models = Some(models);
+            a.loading_models = None;
+        }
         if let Some(f) = &a.finding
             && let Some(found) = take(f)
         {
             a.found = Some(found);
             a.finding = None;
         }
-        if a.loading.is_some() || a.finding.is_some() {
+        if a.loading.is_some() || a.finding.is_some() || a.loading_models.is_some() {
             // Poll until the agent list arrives; nothing else would draw it.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
         }
@@ -830,6 +851,7 @@ impl Shell {
             a.env = (a.acp.clone(), f.env.clone());
             // A local model names its model; anything else starts from the harness default.
             a.model = f.model.clone().unwrap_or_default();
+            a.effort.clear();
             return;
         }
 
@@ -871,6 +893,7 @@ impl Shell {
                 a.handle = if harnesses.iter().any(|h| h.name == harness && !h.wake && !h.agent) { harness.clone() } else { String::new() };
             }
             a.model.clear();
+            a.effort.clear();
             a.harness = harness;
             return;
         }
@@ -901,10 +924,110 @@ impl Shell {
                 indent(ui, t.ink3, "An id from the ACP registry (agentclientprotocol.com) or the agent's own command, like opencode acp. npx agents need Node.js; downloaded ones must be installed. Sign in to the agent once in a terminal first.");
                 ui.add_space(6.0);
             }
-            line(ui, "Model", &mut |ui| {
-                let hint = current.model.clone().map(|m| format!("{m} (default)")).unwrap_or_else(|| "default".into());
-                field(ui, t, "Model", &mut a.model, &hint, field_w.min(260.0), false);
-            });
+            let catalog = a
+                .models
+                .as_ref()
+                .and_then(|c| c.get(&current.name))
+                .cloned()
+                .unwrap_or_default();
+            if !catalog.is_empty() {
+                line(ui, "Model", &mut |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        let is_default = a.model.trim().is_empty();
+                        if ui
+                            .selectable_label(is_default, RichText::new("Default").size(12.5))
+                            .clicked()
+                        {
+                            a.model.clear();
+                            a.effort.clear();
+                        }
+                        for m in catalog.iter().take(8) {
+                            let label = if m.label.is_empty() { m.id.as_str() } else { m.label.as_str() };
+                            let selected = a.model.trim() == m.id
+                                || (m.effort_in_id && a.model.trim().starts_with(&format!("{}-", m.id)));
+                            if ui
+                                .selectable_label(selected, RichText::new(label).size(12.5))
+                                .clicked()
+                            {
+                                a.model = m.id.clone();
+                                if m.effort_in_id {
+                                    a.effort.clear();
+                                }
+                            }
+                        }
+                    });
+                });
+                let hint = current.model.clone().map(|m| format!("{m} (or custom id)")).unwrap_or_else(|| "or type custom model id".into());
+                line(ui, "", &mut |ui| {
+                    field(ui, t, "Model", &mut a.model, &hint, field_w.min(260.0), false);
+                });
+            } else {
+                line(ui, "Model", &mut |ui| {
+                    let hint = current.model.clone().map(|m| format!("{m} (default)")).unwrap_or_else(|| "default".into());
+                    field(ui, t, "Model", &mut a.model, &hint, field_w.min(260.0), false);
+                });
+            }
+
+            let selected_info = if a.model.trim().is_empty() {
+                current
+                    .model
+                    .as_deref()
+                    .and_then(|d| crate::model::find_model(&catalog, d))
+                    .map(|i| &catalog[i])
+            } else {
+                crate::model::find_model(&catalog, a.model.trim()).map(|i| &catalog[i])
+            };
+            let effort_in_id = selected_info.is_some_and(|m| m.effort_in_id);
+            let efforts: Vec<String> = selected_info
+                .filter(|m| !m.efforts.is_empty())
+                .map(|m| m.efforts.clone())
+                .unwrap_or_else(|| match current.name.as_str() {
+                    "claude" => vec!["low".into(), "medium".into(), "high".into()],
+                    "codex" => vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+                    _ => Vec::new(),
+                });
+            if !efforts.is_empty() {
+                let base_id = selected_info.map(|m| m.id.clone()).unwrap_or_else(|| a.model.trim().to_string());
+                line(ui, "Effort", &mut |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        let is_default = if effort_in_id {
+                            a.model.trim().is_empty() || a.model.trim() == base_id
+                        } else {
+                            a.effort.trim().is_empty()
+                        };
+                        if ui
+                            .selectable_label(is_default, RichText::new("Default").size(12.5))
+                            .clicked()
+                        {
+                            if effort_in_id && !base_id.is_empty() {
+                                a.model = base_id.clone();
+                            }
+                            a.effort.clear();
+                        }
+                        for e in &efforts {
+                            let with_effort = format!("{base_id}-{e}");
+                            let selected = if effort_in_id {
+                                !base_id.is_empty() && a.model.trim() == with_effort
+                            } else {
+                                a.effort.trim() == e
+                            };
+                            if ui
+                                .selectable_label(selected, RichText::new(e).size(12.5))
+                                .clicked()
+                            {
+                                if effort_in_id && !base_id.is_empty() {
+                                    a.model = with_effort;
+                                    a.effort.clear();
+                                } else {
+                                    a.effort = e.clone();
+                                }
+                            }
+                        }
+                    });
+                });
+            }
         }
         line(ui, "Roles", &mut |ui| {
             field(ui, t, "Roles", &mut a.roles, "build, review", field_w.min(260.0), false);
@@ -919,6 +1042,7 @@ impl Shell {
             },
             harness: current.name.clone(),
             model: a.model.trim().to_string(),
+            effort: if current.wake { String::new() } else { a.effort.trim().to_string() },
             wake: if current.wake { a.wake.trim().to_string() } else { String::new() },
             acp: if current.agent { a.acp.trim().to_string() } else { String::new() },
             env: if current.agent && a.env.0 == a.acp { a.env.1.clone() } else { Vec::new() },
@@ -1066,6 +1190,18 @@ fn find_agents() -> Vec<FoundAgent> {
     run_trio(&["doctor".to_string(), "--json".to_string()]).ok().map(|s| found_in(&s)).unwrap_or_default()
 }
 
+fn load_models() -> crate::model::Catalogs {
+    #[cfg(test)]
+    if crate::effects::recording() {
+        return crate::model::Catalogs::new();
+    }
+    run_trio(&["models".to_string(), "--json".to_string()])
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .map(|v| crate::model::catalogs_from(&v))
+        .unwrap_or_default()
+}
+
 /// The agent rows of `trio doctor --json` worth showing, ready ones first.
 fn found_in(json: &str) -> Vec<FoundAgent> {
     let mut found: Vec<FoundAgent> = serde_json::from_str(json).unwrap_or_default();
@@ -1199,6 +1335,7 @@ mod tests {
             handle: handle.into(),
             harness: harness.into(),
             model: model.into(),
+            effort: String::new(),
             wake: wake.into(),
             acp: if harness == "acp" { "qwen-code".into() } else { String::new() },
             env: Vec::new(),
@@ -1209,6 +1346,9 @@ mod tests {
         assert_eq!(a, ["bind", "/r", "reviewer", "--harness", "codex", "--roles", "review,build"]);
         let a = bind_args(Path::new("/r"), &agent("oss", "antigravity", "gpt-oss-120b-medium", "", ""));
         assert_eq!(a, ["bind", "/r", "oss", "--harness", "antigravity", "--model", "gpt-oss-120b-medium"]);
+        let mut with_effort = agent("claude", "claude", "opus", "", "build");
+        with_effort.effort = "high".into();
+        assert_eq!(bind_args(Path::new("/r"), &with_effort), ["bind", "/r", "claude", "--harness", "claude", "--model", "opus", "--effort", "high", "--roles", "build"]);
         let a = bind_args(Path::new("/r"), &agent("local", "command", "", "ollama run llama4 {prompt}", "chores"));
         assert_eq!(a, ["bind", "/r", "local", "--harness", "command", "--wake", "ollama run llama4 {prompt}", "--roles", "chores"]);
         let a = bind_args(Path::new("/r"), &agent("qwen", "acp", "qwen3-coder", "", "review"));
