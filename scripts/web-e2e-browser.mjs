@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Live headless Chrome workflow E2E tests for Trio Web UI via `agent-browser`.
-// Tests real multi-step user workflows & responsive layout combinations:
-//   1. Draft persistence across Chat -> Map -> Harness -> Chat tab switches
-//   2. Sending a message updates the live log and clears only submitted draft
-//   3. Harness full load (no .harness-err), Workspace Group create -> verify -> remove combo
-//   4. Responsive reflow at 320x640 (no horizontal overflow, .room-name stays visible)
+// Live headless Chrome workflow E2E + ReDeCheck 9-width sweep for Trio's unified Web UI.
+//   1. Draft persistence across Chat -> Map -> Hygiene -> Chat
+//   2. Sending a message updates the live log and clears submitted draft
+//   3. Hygiene & Settings views load cleanly + Workspace Group create -> verify -> remove
+//   4. ReDeCheck 9-width sweep (320..1920px) across all 8 views:
+//      zero horizontal overflow, zero overlap, zero clipping, AND zero collapsed-container bugs.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -57,20 +57,21 @@ try {
   assert.ok(ready, `server did not start on ${base}`);
 
   ab(['open', base]);
-  await new Promise((r) => setTimeout(r, 1200));
+  ab(['set', 'viewport', '1280', '800']);
+  await new Promise((r) => setTimeout(r, 1000));
 
-  // Workflow 1: Draft persists across Chat -> Map -> Harness -> Chat
+  // Workflow 1: Draft persists across Chat -> Map -> Hygiene -> Chat
   const draftText = 'draft survives tab switch';
   evalJs(`(() => { const ta = document.querySelector('textarea'); const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; setter.call(ta, ${JSON.stringify(draftText)}); ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-  evalJs(`document.getElementById('tab-map').click()`);
+  evalJs(`location.hash = '#map';`);
+  await new Promise((r) => setTimeout(r, 250));
+  evalJs(`location.hash = '#hygiene';`);
   await new Promise((r) => setTimeout(r, 300));
-  evalJs(`document.getElementById('tab-harness').click()`);
-  await new Promise((r) => setTimeout(r, 400));
-  evalJs(`document.getElementById('tab-chat').click()`);
-  await new Promise((r) => setTimeout(r, 300));
+  evalJs(`location.hash = '#chat';`);
+  await new Promise((r) => setTimeout(r, 250));
   const kept = evalJs(`document.querySelector('textarea').value`);
-  assert.equal(kept, draftText, `draft lost after tab switch! got: ${JSON.stringify(kept)}`);
-  console.log('ok  workflow 1: Web Chat draft survives Chat -> Map -> Harness -> Chat');
+  assert.equal(kept, draftText, `draft lost after view switch! got: ${JSON.stringify(kept)}`);
+  console.log('ok  workflow 1: Web Chat draft survives Chat -> Map -> Hygiene -> Chat');
 
   // Workflow 2: Send updates live log & clears submitted draft
   evalJs(`document.querySelector('.composer .send').click()`);
@@ -85,15 +86,22 @@ try {
   assert.equal(cleared, '', `draft not cleared after send! got: ${JSON.stringify(cleared)}`);
   console.log('ok  workflow 2: Send posts to live log and clears submitted draft');
 
-  // Workflow 3: Harness cards load cleanly + Workspace Group create -> verify -> remove
-  evalJs(`document.getElementById('tab-harness').click()`);
+  // Workflow 3: Hygiene & Settings load cleanly + Workspace Group create -> verify -> remove
+  evalJs(`location.hash = '#hygiene';`);
   for (let i = 0; i < 25; i++) {
-    await new Promise((r) => setTimeout(r, 250));
-    const hasCard = evalJs(`document.body.innerText.includes('Codebase Hygiene') && document.body.innerText.includes('Copy handoff') && !document.querySelector('button.harness-btn[disabled]')`);
-    if (hasCard === true) break;
+    await new Promise((r) => setTimeout(r, 200));
+    const ok = evalJs(`document.body.innerText.includes('Codebase Hygiene') && document.body.innerText.includes('Copy handoff')`);
+    if (ok === true) break;
   }
-  const harnessErrs = evalJs(`Array.from(document.querySelectorAll('.harness-err')).map(e => e.innerText)`);
-  assert.deepEqual(harnessErrs, [], `unexpected Harness errors: ${JSON.stringify(harnessErrs)}`);
+  const hErrs = evalJs(`Array.from(document.querySelectorAll('.harness-err')).map(e => e.innerText)`);
+  assert.deepEqual(hErrs, [], `unexpected Hygiene errors: ${JSON.stringify(hErrs)}`);
+
+  evalJs(`location.hash = '#settings';`);
+  for (let i = 0; i < 25; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    const ok = evalJs(`Boolean(document.querySelector('input[aria-label="Group name"]')) && !document.querySelector('button[type="submit"][disabled]')`);
+    if (ok === true) break;
+  }
   evalJs(`(() => {
     const set = (sel, val) => { const el = document.querySelector(sel); const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; s.call(el, val); el.dispatchEvent(new Event('input', { bubbles: true })); };
     set('input[aria-label="Group name"]', 'core');
@@ -114,29 +122,37 @@ try {
     if (evalJs(`!document.body.innerText.includes('e2e combo')`) === true) { removed = true; break; }
   }
   assert.ok(removed, 'workspace group did not disappear after remove');
-  console.log('ok  workflow 3: Harness cards zero errors + Workspace Group create/verify/remove');
+  console.log('ok  workflow 3: Hygiene + Settings zero errors + Workspace Group create/verify/remove');
 
-  // Workflow 4: ReDeCheck-style 9-width geometric invariant sweep across Chat, Map, Harness, and #setup
+  // Workflow 4: ReDeCheck 9-width geometric + collapsed-container invariant sweep across all 8 views
   const WIDTHS = [320, 380, 420, 480, 640, 720, 760, 1280, 1920];
-  const sweepCheck = (label) => evalJs(`(() => {
+  const VIEWS = ['chat', 'map', 'files', 'tools', 'metrics', 'hygiene', 'settings', 'setup'];
+  const sweepCheck = () => evalJs(`(() => {
     const issues = [];
     const overflow = document.documentElement.scrollWidth - window.innerWidth;
     if (overflow > 1) issues.push('overflow:' + overflow + 'px');
+    const container = document.querySelector('section.view-pane, .chat, .map, .setup-card');
+    if (!container) {
+      issues.push('missing-container');
+    } else {
+      const cr = container.getBoundingClientRect();
+      const minW = Math.min(window.innerWidth - 40, 240);
+      if (cr.width < minW) issues.push('collapsed:' + Math.round(cr.width) + '<' + minW);
+    }
     const visible = (el) => {
       const s = getComputedStyle(el);
       if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return false;
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
     };
-    const controls = Array.from(document.querySelectorAll('.top button, .composer button, .composer textarea, .views button, .setup-card button, .setup-card input')).filter(visible);
+    const controls = Array.from(document.querySelectorAll('.top-slim button, .composer button, .composer textarea, .setup-card button, .setup-card input')).filter(visible);
     for (const el of controls) {
       const r = el.getBoundingClientRect();
       if (r.right > window.innerWidth + 1) issues.push('clipped:' + (el.textContent || el.getAttribute('aria-label') || el.tagName).trim().slice(0, 24) + '@' + Math.round(r.right) + '>' + window.innerWidth);
     }
-    const groups = ['.views', '.composer .tools', '.setup-pills'];
-    for (const g of groups) {
-      for (const container of document.querySelectorAll(g)) {
-        const items = Array.from(container.querySelectorAll(':scope > button')).filter(visible);
+    for (const g of ['.composer .tools', '.setup-pills']) {
+      for (const box of document.querySelectorAll(g)) {
+        const items = Array.from(box.querySelectorAll(':scope > button')).filter(visible);
         for (let i = 0; i < items.length; i++) {
           const a = items[i].getBoundingClientRect();
           for (let j = i + 1; j < items.length; j++) {
@@ -151,28 +167,16 @@ try {
     return issues;
   })()`);
 
-  const views = [
-    { name: 'chat', nav: () => evalJs(`location.hash='#chat';`) },
-    { name: 'map', nav: () => evalJs(`location.hash='#map';`) },
-    { name: 'harness', nav: () => evalJs(`location.hash='#harness';`) },
-    { name: 'setup', nav: () => evalJs(`location.hash='#setup';`) },
-  ];
   for (const w of WIDTHS) {
     ab(['set', 'viewport', String(w), '700']);
-    for (const v of views) {
-      v.nav();
-      await new Promise((r) => setTimeout(r, 120));
-      const issues = sweepCheck(`${v.name}@${w}`);
-      assert.deepEqual(issues, [], `ReDeCheck failure on ${v.name} @ ${w}px: ${JSON.stringify(issues)}`);
+    for (const v of VIEWS) {
+      evalJs(`location.hash = '#${v}';`);
+      await new Promise((r) => setTimeout(r, 90));
+      const issues = sweepCheck();
+      assert.deepEqual(issues, [], `ReDeCheck failure on ${v} @ ${w}px: ${JSON.stringify(issues)}`);
     }
   }
-  evalJs(`location.hash='#chat';`);
-  ab(['set', 'viewport', '900', '700']);
-  await new Promise((r) => setTimeout(r, 150));
-  const roomVisible = evalJs(`getComputedStyle(document.querySelector('.room-name')).display !== 'none'`);
-  assert.equal(roomVisible, true, '.room-name should be visible at 900px');
-  console.log('ok  workflow 4: ReDeCheck 9-width sweep (320..1920px x 4 views, zero overflow/overlap/clip)');
-
+  console.log('ok  workflow 4: ReDeCheck 9-width sweep (72 combos, zero overflow/overlap/clip/collapse)');
   console.log('WEB E2E BROWSER GREEN');
 } finally {
   try { ab(['close']); } catch {}

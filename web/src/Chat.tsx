@@ -34,6 +34,7 @@ export function Chat({ snap, onOpen, composerRef, draft, setDraft, error, setErr
   const stick = useRef(true);
   const me = snap.me;
   const rows = useMemo(() => snap.messages.filter((m) => !(m.kind === 'status' && m.from !== 'trio')), [snap.messages]);
+  const wideRoster = lanes(me).length > 3;
 
   // Follow the bottom unless the reader has scrolled up. Keyed on the newest row, not the count:
   // once the 400-row window is full, the count stops changing while new rows still arrive.
@@ -78,19 +79,22 @@ export function Chat({ snap, onOpen, composerRef, draft, setDraft, error, setErr
   return (
     <div className="chat" style={{ '--lanes': lanes(me).length } as React.CSSProperties}>
       <div className="log" ref={log} aria-live="polite">
-        <div className="lanes-head">
-          <div className="gut">
-            {lanes(me).map((l) => <span key={l} title={nameOf(l, me)}><Who who={l} me={me} title={nameOf(l, me)} /></span>)}
+        {!wideRoster && (
+          <div className="lanes-head">
+            <div className="gut">
+              {lanes(me).map((l) => <span key={l} title={nameOf(l, me)}><Who who={l} me={me} title={nameOf(l, me)} /></span>)}
+            </div>
+            <span>{rows.length === 0 ? '' : lanes(me).map((l) => nameOf(l, me)).join(' · ')}</span>
           </div>
-          <span>{rows.length === 0 ? '' : lanes(me).map((l) => nameOf(l, me)).join(' · ')}</span>
-        </div>
+        )}
         {rows.length === 0 && <p className="empty">Nothing yet. Say something, or type <code>trio</code> in a Claude Code or Codex session in this folder.</p>}
         {rows.map((m, i) => {
           const to = m.mentions ?? [];
+          const modelTag = m.from !== me ? snap.agents[m.from]?.model : undefined;
           if (m.kind !== 'message' || m.from === 'trio') {
             return (
-              <div key={m.id} className="sys">
-                <Gutter from={m.from} to={to} me={me} />
+              <div key={m.id} className={wideRoster ? 'msg-flat sys' : 'sys'}>
+                {!wideRoster && <Gutter from={m.from} to={to} me={me} />}
                 <div className="txt">{!m.summary.toLowerCase().startsWith(m.from) && <b>{nameOf(m.from, me)} </b>}{m.summary} · {timeLabel(m.at)}</div>
               </div>
             );
@@ -98,10 +102,16 @@ export function Chat({ snap, onOpen, composerRef, draft, setDraft, error, setErr
           const prev = rows[i - 1];
           const head = !prev || prev.from !== m.from || prev.kind !== 'message' || prev.at.slice(0, 15) !== m.at.slice(0, 15);
           return (
-            <div key={m.id} className={`msg ${head ? 'head' : ''} ${m.from === me ? 'mine' : ''}`}>
-              <Gutter from={m.from} to={to} me={me} />
+            <div key={m.id} className={wideRoster ? `msg-flat msg ${head ? 'head' : ''} ${m.from === me ? 'mine' : ''}` : `msg ${head ? 'head' : ''} ${m.from === me ? 'mine' : ''}`}>
+              {!wideRoster && <Gutter from={m.from} to={to} me={me} />}
               <div>
-                {head && <div className="hdr"><b>{nameOf(m.from, me)}</b><time>{timeLabel(m.at)}</time></div>}
+                {head && (
+                  <div className="hdr">
+                    <b>{nameOf(m.from, me)}</b>
+                    {modelTag && <span className="msg-model">{modelTag}</span>}
+                    <time>{timeLabel(m.at)}</time>
+                  </div>
+                )}
                 <button className="body" data-morph={m.id} onClick={open(m)} aria-label={`${nameOf(m.from, me)}: ${m.summary}. Open detail`}>
                   {m.summary}
                   {(m.items?.length ?? 0) > 0 && <span className="chips">{m.items!.slice(0, 4).map((it) => <span key={it} className="chip">{it}</span>)}</span>}

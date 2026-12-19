@@ -1,10 +1,15 @@
 {
   "$schema": "https://tr.designtokens.org/format/",
   "layout": {
+    "sidebarW": {
+      "$type": "clamp",
+      "$description": "Collapsible left navigation and multi-model roster sidebar width",
+      "$value": { "min": "210px", "preferred": "19vw", "max": "260px" }
+    },
     "chatCol": {
       "$type": "clamp",
       "$description": "Chat stream and composer inner column width",
-      "$value": { "min": "300px", "preferred": "88cqw", "max": "1040px" }
+      "$value": { "min": "300px", "preferred": "94cqw", "max": "1280px" }
     },
     "detailPanel": {
       "$type": "clamp",
