@@ -248,11 +248,13 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
     let mut max_space: Option<ComplexityClass> = None;
     let mut do_fault_check = false;
     let mut json_out = false;
+    let mut emit_bundle = false;
 
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json_out = true,
+            "--bundle" => emit_bundle = true,
             "--fault-check" => do_fault_check = true,
             "--stage" => {
                 i += 1;
@@ -346,8 +348,22 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
     };
     let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
     let report = run_stages(&root, stage_filter.as_deref())?;
+    let bundle_info = if emit_bundle {
+        Some(write_proof_bundle(&root, &report, None)?)
+    } else {
+        None
+    };
     if json_out {
-        let out = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        let out = if let Some((ref path, ref bundle)) = bundle_info {
+            serde_json::to_string_pretty(&serde_json::json!({
+                "report": report,
+                "bundle_path": path.display().to_string(),
+                "bundle": bundle,
+            }))
+            .map_err(|e| e.to_string())?
+        } else {
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        };
         println!("{out}");
     } else {
         println!(
@@ -359,6 +375,9 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         for s in &report.stages {
             println!("  [{}] {}: {} ({})", s.status, s.stage, s.tool, s.summary);
         }
+        if let Some((path, bundle)) = &bundle_info {
+            println!("  proof-bundle: {} (sha256: {})", path.display(), bundle.digest_sha256);
+        }
     }
     if report.passed {
         Ok(())
@@ -368,7 +387,75 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
 }
 
 fn usage() -> &'static str {
-    "usage: trio verify [room-dir] [--stage <lint|test|security|prove|complexity>] [--fit-csv <path> [--max-time <O(n)>] [--max-space <O(n)>]] [--fault-check] [--json]"
+    "usage: trio verify [room-dir] [--stage <lint|test|security|prove|complexity>] [--fit-csv <path> [--max-time <O(n)>] [--max-space <O(n)>]] [--fault-check] [--bundle] [--json]"
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProofBundle {
+    pub schema: &'static str,
+    pub generated_at: String,
+    pub git_sha: String,
+    pub tree_hash: String,
+    pub passed: bool,
+    pub stages: Vec<StageResult>,
+    pub digest_sha256: String,
+}
+
+fn git_rev(root: &Path, rev: &str) -> String {
+    let mut cmd = crate::sys::hidden("git");
+    cmd.args(["rev-parse", rev])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if s.is_empty() { "unknown".into() } else { s }
+        }
+        _ => "unknown".into(),
+    }
+}
+
+/// Write a tamper-evident SHA-256-digested proof bundle summarizing a verification run.
+pub fn write_proof_bundle(
+    room_root: &Path,
+    report: &VerifyReport,
+    out_path: Option<&Path>,
+) -> Result<(PathBuf, ProofBundle), String> {
+    let git_sha = git_rev(room_root, "HEAD");
+    let tree_hash = git_rev(room_root, "HEAD^{tree}");
+    let schema = "trio.proof-bundle/v1";
+    let canonical = serde_json::json!({
+        "schema": schema,
+        "git_sha": git_sha,
+        "tree_hash": tree_hash,
+        "passed": report.passed,
+        "stages": report.stages,
+    });
+    let canonical_bytes = serde_json::to_vec(&canonical).map_err(|e| e.to_string())?;
+    let digest_sha256 = crate::update::sha256_hex(&canonical_bytes);
+    let bundle = ProofBundle {
+        schema,
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        git_sha,
+        tree_hash,
+        passed: report.passed,
+        stages: report.stages.clone(),
+        digest_sha256,
+    };
+
+    let dest = match out_path {
+        Some(p) => p.to_path_buf(),
+        None => {
+            let trio_dir = room_root.join(".trio");
+            std::fs::create_dir_all(&trio_dir).map_err(|e| e.to_string())?;
+            trio_dir.join("proof-bundle.json")
+        }
+    };
+    let raw = serde_json::to_vec_pretty(&bundle).map_err(|e| e.to_string())?;
+    crate::sys::write_atomic(&dest, &raw).map_err(|e| e.to_string())?;
+    Ok((dest, bundle))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -919,6 +1006,31 @@ mod tests {
         let rep = fault_check().unwrap();
         assert!(rep.passed, "planted fault missed: {rep:?}");
         assert_eq!(rep.cases.len(), 3);
+    }
+
+    #[test]
+    fn proof_bundle_writes_valid_sha256_digest() {
+        let dir = std::env::temp_dir().join(format!("trio-bundle-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".trio")).expect("mkdir");
+        let rep = VerifyReport {
+            root: dir.display().to_string(),
+            ecosystem: "generic".into(),
+            passed: true,
+            stages: vec![StageResult {
+                stage: "lint".into(),
+                tool: "none".into(),
+                status: "skipped".into(),
+                summary: "ok".into(),
+                install_hint: None,
+            }],
+        };
+        let (path, bundle) = write_proof_bundle(&dir, &rep, None).expect("write bundle");
+        assert!(path.is_file());
+        assert_eq!(bundle.schema, "trio.proof-bundle/v1");
+        assert_eq!(bundle.digest_sha256.len(), 64);
+        assert!(bundle.digest_sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -179,6 +179,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -190,6 +192,11 @@ jobs:
         run: |
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: Attest build provenance (SLSA v1.0 via Sigstore)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/*'
       - uses: actions/upload-artifact@v4
         with:
           name: trio-release
@@ -199,4 +206,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --notes "Unsigned builds; verify with SHA256SUMS.txt. One line, any platform: see Install in the README (scripts/install.ps1 or install.sh download, verify and set up). Windows: run trio-$GITHUB_REF_NAME-x86_64-pc-windows-msvc-setup.exe, or the aarch64 one on Windows on Arm (no administrator rights needed). macOS and Linux: unpack the archive and run trio setup (see README)."
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --notes "Includes SLSA v1.0 build provenance attestations (verify with: gh attestation verify <file> -R $GITHUB_REPOSITORY --signer-workflow .github/workflows/release.yml) and SHA256SUMS.txt. One line, any platform: see Install in the README (scripts/install.ps1 or install.sh download, verify and set up). Windows: run trio-$GITHUB_REF_NAME-x86_64-pc-windows-msvc-setup.exe, or the aarch64 one on Windows on Arm (no administrator rights needed). macOS and Linux: unpack the archive and run trio setup (see README)."

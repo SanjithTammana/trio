@@ -26,6 +26,8 @@ pub struct UpdateStatus {
     pub applied: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attestation_verified: Option<bool>,
     pub message: String,
 }
 
@@ -243,6 +245,7 @@ pub fn check_update() -> Result<UpdateStatus, String> {
         release_url: url,
         applied: false,
         sha256: None,
+        attestation_verified: None,
         message: msg,
     })
 }
@@ -338,12 +341,56 @@ pub fn apply_update() -> Result<UpdateStatus, String> {
         return Err(format!("SHA-256 mismatch for {asset}: expected {expected}, got {actual}"));
     }
 
+    let attested = verify_attestation(&asset_path)?;
     install_verified_asset(&asset_path, tmp_dir)?;
 
     st.applied = true;
     st.sha256 = Some(actual);
-    st.message = format!("updated to {} (SHA-256 verified)", st.latest_tag);
+    st.attestation_verified = Some(attested);
+    st.message = if attested {
+        format!("updated to {} (SHA-256 + GitHub SLSA attestation verified)", st.latest_tag)
+    } else {
+        format!("updated to {} (SHA-256 verified; no attestation present)", st.latest_tag)
+    };
     Ok(st)
+}
+
+fn classify_attestation_result(ok: bool, stderr: &str) -> Result<bool, String> {
+    if ok {
+        return Ok(true);
+    }
+    let low = stderr.to_ascii_lowercase();
+    if low.contains("unknown command \"attestation\"")
+        || low.contains("no attestations found")
+        || low.contains("could not find any attestations")
+        || low.contains("404")
+    {
+        return Ok(false);
+    }
+    Err(format!(
+        "GitHub artifact attestation verification failed: {}",
+        stderr.trim()
+    ))
+}
+
+fn verify_attestation(asset_path: &Path) -> Result<bool, String> {
+    let Some(gh) = crate::tools::find_in_path("gh") else {
+        return Ok(false);
+    };
+    let (ok, _out, err) = run_bin(
+        &gh,
+        &[
+            "attestation",
+            "verify",
+            &asset_path.display().to_string(),
+            "-R",
+            REPO,
+            "--signer-workflow",
+            ".github/workflows/release.yml",
+        ],
+        None,
+    )?;
+    classify_attestation_result(ok, &err)
 }
 
 #[cfg(windows)]
@@ -472,5 +519,13 @@ mod tests {
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
         assert!(parse_sha256sums(sums, "other.zip").is_none());
+    }
+
+    #[test]
+    fn classify_attestation_handles_pass_fallback_and_mismatch() {
+        assert!(classify_attestation_result(true, "").unwrap());
+        assert!(!classify_attestation_result(false, "no attestations found for sha256:abc").unwrap());
+        assert!(!classify_attestation_result(false, "unknown command \"attestation\" for \"gh\"").unwrap());
+        assert!(classify_attestation_result(false, "failed to verify: signer workflow mismatch").is_err());
     }
 }
