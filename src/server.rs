@@ -105,8 +105,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/context", get(context_api))
         .route("/api/config", get(config_get).post(config_post))
         .route("/api/files", get(files_list_api))
-        .route("/api/file", get(file_read_api))
+        .route("/api/file", get(file_read_api).post(file_write_api))
         .route("/api/diff", get(diff_api))
+        .route("/api/worktrees", get(worktrees_get_api).post(worktrees_post_api))
         .route("/api/groups", get(groups_get).post(groups_post))
         .route("/api/pr", get(pr_api))
         .route("/api/version", get(version_api))
@@ -403,6 +404,93 @@ async fn file_read_api(State(app): State<Arc<App>>, Query(params): Query<HashMap
         Ok(Ok(view)) => Json(view).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not read file").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FileWriteReq {
+    token: String,
+    path: String,
+    content: String,
+}
+
+async fn file_write_api(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<FileWriteReq>) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(permit) = CONFIG_SEM.acquire().await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "config lock closed").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::files::write_source_file(&root, &r.path, &r.content)
+    })
+    .await;
+    match res {
+        Ok(Ok(view)) => Json(view).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not save file").into_response(),
+    }
+}
+
+async fn worktrees_get_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        let worktrees = crate::files::list_worktrees(&root);
+        let cache = crate::cache::status(&root).ok();
+        (worktrees, cache)
+    })
+    .await;
+    match res {
+        Ok((worktrees, cache)) => Json(serde_json::json!({
+            "worktrees": worktrees,
+            "cache": cache,
+        }))
+        .into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect worktrees").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct WorktreePostReq {
+    token: String,
+    action: String,
+    #[serde(default)]
+    name: String,
+}
+
+async fn worktrees_post_api(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<WorktreePostReq>) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(permit) = CONFIG_SEM.acquire().await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "config lock closed").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        match r.action.as_str() {
+            "create" => {
+                crate::files::create_thin_worktree(&root, &r.name)?;
+                Ok(crate::files::list_worktrees(&root))
+            }
+            "prune" => {
+                crate::files::prune_worktrees(&root)?;
+                Ok(crate::files::list_worktrees(&root))
+            }
+            _ => Err::<Vec<crate::files::WorktreeInfo>, String>("action must be `create` or `prune`".to_string()),
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(worktrees)) => Json(serde_json::json!({ "worktrees": worktrees })).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not update worktrees").into_response(),
     }
 }
 

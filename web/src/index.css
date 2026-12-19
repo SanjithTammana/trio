@@ -642,6 +642,56 @@ button.bar:hover .lbl { text-decoration: underline; text-decoration-color: var(-
 .cb-graph-empty {
   position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
 }
+
+/* ---------- JetBrains-style multi-tab CodeMirror 6 IDE ---------- */
+.ide-pane { padding: 0; max-width: none; overflow: hidden; display: flex; flex-direction: column; }
+.ide-shell { display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100%; min-height: 0; width: 100%; }
+.ide-main { display: grid; grid-template-columns: minmax(190px, 250px) minmax(0, 1fr); min-height: 0; min-width: 0; }
+.ide-tree {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px; border-right: 1px solid var(--line);
+  background: var(--surface); min-height: 0; min-width: 0;
+}
+.ide-tree-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.ide-files-list { flex: 1; min-height: 0; max-height: none; }
+.ide-editor-col { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-height: 0; min-width: 0; background: var(--bg); }
+.ide-tabs {
+  display: flex; align-items: center; gap: 2px; flex-wrap: nowrap;
+  overflow-x: auto; padding: 4px 8px;
+  border-bottom: 1px solid var(--line); background: var(--surface); min-height: 36px;
+}
+.ide-tab {
+  display: inline-flex; align-items: center; gap: 2px;
+  border: 1px solid transparent; border-radius: 6px;
+  padding: 2px 6px 2px 9px; font-family: var(--mono); font-size: 12px;
+  color: var(--ink-2); flex: none;
+}
+.ide-tab.on { background: var(--bg); border-color: var(--line-2); color: var(--ink); }
+.ide-tab-x { padding: 0 3px; color: var(--ink-3); font-size: 14px; line-height: 1; }
+.ide-tab-x:hover { color: var(--ink); }
+.ide-tabs-actions { margin-left: auto; display: inline-flex; gap: 6px; flex: none; padding-left: 8px; }
+.ide-banner { margin: 0; padding: 5px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.ide-editor-stage { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.ide-editor { flex: 1; min-height: 0; overflow: hidden; }
+.ide-editor .cm-editor { height: 100%; }
+.ide-md-preview { flex: 1; overflow: auto; padding: 16px 22px; }
+.ide-empty { margin: auto; text-align: center; padding: 24px; max-width: 480px; }
+.ide-bottom { border-top: 1px solid var(--line); background: var(--surface); display: grid; }
+.ide-bottom.open { max-height: 240px; grid-template-rows: auto minmax(0, 1fr); }
+.ide-tool-tabs {
+  display: flex; align-items: center; gap: 4px; padding: 4px 10px;
+  border-bottom: 1px solid var(--line); flex-wrap: wrap;
+}
+.ide-tool-tabs button {
+  padding: 3px 9px; border-radius: 6px; font-size: 12px; color: var(--ink-2);
+}
+.ide-tool-tabs button.on { background: var(--sunk); color: var(--ink); font-weight: 600; }
+.ide-tool-toggle { margin-left: auto; font-family: var(--mono); }
+.ide-tool-body { padding: 10px 12px; overflow: auto; min-height: 0; }
+@media (max-width: 760px) {
+  .ide-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 140px minmax(0, 1fr); }
+  .ide-tree { border-right: 0; border-bottom: 1px solid var(--line); }
+}
 .files-sidebar { display: grid; align-content: start; gap: 8px; min-width: 0; border-right: 1px solid var(--line); padding-right: 10px; }
 .files-filter { width: 100%; padding: 6px 9px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--bg); color: var(--ink); font: inherit; font-size: 12.5px; }
 .files-body { min-width: 0; overflow-x: auto; }

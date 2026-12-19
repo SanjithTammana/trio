@@ -154,6 +154,184 @@ pub fn read_source_file(room_root: &Path, rel: &str) -> Result<FileView, String>
     read_checked(room_root, rel)
 }
 
+/// Atomically overwrite an existing viewable source file inside `room_root`, enforcing the exact
+/// same path, extension, symlink/reparse-point, containment, and byte-limit checks as reads.
+pub fn write_source_file(room_root: &Path, rel: &str, content: &str) -> Result<FileView, String> {
+    if rel.is_empty() || !is_viewable_source(Path::new(rel)) {
+        return Err("unsupported or empty file path".into());
+    }
+    if content.len() as u64 > MAX_FILE_BYTES {
+        return Err(format!("file exceeds {MAX_FILE_BYTES} byte limit"));
+    }
+    let p = Path::new(rel);
+    if p.is_absolute() {
+        return Err("path must be relative to the room root".into());
+    }
+    let root_canon = std::fs::canonicalize(room_root).map_err(|e| e.to_string())?;
+    let mut cur = room_root.to_path_buf();
+    for comp in p.components() {
+        match comp {
+            Component::Normal(part) => {
+                if part.to_str().is_none_or(is_forbidden_component) {
+                    return Err("forbidden path component".into());
+                }
+                cur.push(part);
+            }
+            _ => return Err("invalid path component".into()),
+        }
+        let meta = std::fs::symlink_metadata(&cur).map_err(|e| e.to_string())?;
+        if is_reparse_or_symlink(&meta) {
+            return Err("symlinks are not allowed".into());
+        }
+    }
+    let canon = std::fs::canonicalize(&cur).map_err(|e| e.to_string())?;
+    if !canon.starts_with(&root_canon) {
+        return Err("path escapes room root".into());
+    }
+    let post_meta = std::fs::symlink_metadata(&canon).map_err(|e| e.to_string())?;
+    if is_reparse_or_symlink(&post_meta) || !post_meta.is_file() {
+        return Err("target must be an existing regular file".into());
+    }
+    crate::sys::write_atomic(&canon, content.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(FileView {
+        path: rel.replace('\\', "/"),
+        bytes: content.len(),
+        content: content.to_string(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorktreeInfo {
+    pub path: String,
+    pub branch: String,
+    pub head: String,
+    pub is_main: bool,
+}
+
+fn run_git_bounded(room_root: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = crate::sys::hidden("git");
+    cmd.current_dir(room_root)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let out_h = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = out_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_h = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = err_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("git command timed out".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => break Err(e.to_string()),
+        }
+    }?;
+    let out = String::from_utf8_lossy(&out_h.join().unwrap_or_default()).into_owned();
+    let err = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).trim().to_string();
+    if status.success() {
+        Ok(out)
+    } else {
+        Err(if err.is_empty() { format!("git exited with {status}") } else { err })
+    }
+}
+
+/// Lists active git worktrees (returns empty vec on non-git folders).
+pub fn list_worktrees(room_root: &Path) -> Vec<WorktreeInfo> {
+    let Ok(out) = run_git_bounded(room_root, &["worktree", "list", "--porcelain"]) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    let mut cur_path = String::new();
+    let mut cur_head = String::new();
+    let mut cur_branch = String::new();
+    let flush = |items: &mut Vec<WorktreeInfo>, p: &mut String, h: &mut String, b: &mut String| {
+        if !p.is_empty() {
+            let is_main = items.is_empty();
+            let short_head = h.chars().take(8).collect::<String>();
+            let branch = b.strip_prefix("refs/heads/").unwrap_or(b).to_string();
+            items.push(WorktreeInfo {
+                path: p.replace('\\', "/"),
+                branch: if branch.is_empty() { "(detached)".into() } else { branch },
+                head: short_head,
+                is_main,
+            });
+            p.clear();
+            h.clear();
+            b.clear();
+        }
+    };
+    for line in out.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            flush(&mut items, &mut cur_path, &mut cur_head, &mut cur_branch);
+            cur_path = p.trim().to_string();
+        } else if let Some(h) = line.strip_prefix("HEAD ") {
+            cur_head = h.trim().to_string();
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            cur_branch = b.trim().to_string();
+        } else if line.trim().is_empty() {
+            flush(&mut items, &mut cur_path, &mut cur_head, &mut cur_branch);
+        }
+    }
+    flush(&mut items, &mut cur_path, &mut cur_head, &mut cur_branch);
+    items
+}
+
+/// Creates a thin worktree at `.trio/worktrees/<name>` on branch `trio-wt/<name>`.
+pub fn create_thin_worktree(room_root: &Path, name: &str) -> Result<WorktreeInfo, String> {
+    let clean = name.trim();
+    if clean.is_empty()
+        || clean.len() > 48
+        || !clean
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("worktree name must be 1-48 ASCII letters, digits, '-' or '_'".into());
+    }
+    let wt_dir = room_root.join(".trio").join("worktrees").join(clean);
+    if wt_dir.exists() {
+        return Err(format!("worktree '{clean}' already exists"));
+    }
+    if let Some(parent) = wt_dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let branch = format!("trio-wt/{clean}");
+    let wt_str = wt_dir.to_string_lossy().into_owned();
+    let res = run_git_bounded(room_root, &["worktree", "add", "-b", &branch, &wt_str]);
+    if res.is_err() {
+        // Branch may already exist; try attaching to it without -b.
+        run_git_bounded(room_root, &["worktree", "add", &wt_str, &branch])?;
+    }
+    Ok(WorktreeInfo {
+        path: wt_str.replace('\\', "/"),
+        branch,
+        head: String::new(),
+        is_main: false,
+    })
+}
+
+pub fn prune_worktrees(room_root: &Path) -> Result<String, String> {
+    run_git_bounded(room_root, &["worktree", "prune"])
+}
+
 fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
     crate::sys::is_reparse_meta(meta)
 }
@@ -407,6 +585,14 @@ mod tests {
         assert!(read_source_file(&root, ".env").is_err());
         assert!(read_source_file(&root, ".env.local").is_err());
         assert!(read_source_file(&root, "../outside.rs").is_err());
+
+        // Atomic write succeeds for valid source file and rejects forbidden/traversal targets.
+        let saved = write_source_file(&root, "src/main.rs", "fn main() { println!(\"ok\"); }\n").expect("write");
+        assert_eq!(saved.bytes, "fn main() { println!(\"ok\"); }\n".len());
+        assert_eq!(read_source_file(&root, "src/main.rs").unwrap().content, "fn main() { println!(\"ok\"); }\n");
+        assert!(write_source_file(&root, ".trio/room.toml", "x").is_err());
+        assert!(write_source_file(&root, ".env", "x").is_err());
+        assert!(write_source_file(&root, "../outside.rs", "x").is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

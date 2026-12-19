@@ -1,54 +1,79 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  createWorktree,
   fetchGitDiff,
   fetchMarkdownFile,
   fetchMarkdownList,
   fetchPrStatus,
+  fetchWorktrees,
+  pruneWorktrees,
+  saveSourceFile,
   type DiffView,
-  type FileView,
   type PrStatus,
+  type WorktreesResponse,
 } from '../api';
+import { CodeEditor } from '../components/CodeEditor';
 import { Markdown } from '../Detail';
 import { initCard, runCard, type CardState } from './shared';
 
-export function FilesPage({ room, initialFile }: { room: string; initialFile?: string }) {
+type OpenTab = {
+  path: string;
+  content: string;
+  saved: string;
+  bytes: number;
+};
+
+type ToolTab = 'worktrees' | 'diff' | 'pr';
+
+export function FilesPage({
+  room,
+  token,
+  initialFile,
+}: {
+  room: string;
+  token: string;
+  initialFile?: string;
+}) {
   const [files, setFiles] = useState<CardState<string[]>>(initCard);
   const [pr, setPr] = useState<CardState<PrStatus>>(initCard);
+  const [wt, setWt] = useState<CardState<WorktreesResponse>>(initCard);
   const [filter, setFilter] = useState('');
-  const [selectedFile, setSelectedFile] = useState('');
-  const [fileView, setFileView] = useState<FileView | null>(null);
+  const [tabs, setTabs] = useState<OpenTab[]>([]);
+  const [activePath, setActivePath] = useState('');
+  const [previewMd, setPreviewMd] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+
+  const [toolOpen, setToolOpen] = useState(true);
+  const [toolTab, setToolTab] = useState<ToolTab>('worktrees');
   const [diffView, setDiffView] = useState<DiffView | null>(null);
-  const [rawMd, setRawMd] = useState(false);
-  const [inspectorErr, setInspectorErr] = useState<string | null>(null);
-  const [inspectorBusy, setInspectorBusy] = useState(false);
+  const [diffBusy, setDiffBusy] = useState(false);
+  const [newWtName, setNewWtName] = useState('');
+  const [wtBusy, setWtBusy] = useState(false);
 
   const loadAcRef = useRef<AbortController | null>(null);
-  const docAcRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  const loadMeta = useCallback(async () => {
     loadAcRef.current?.abort();
     const ac = new AbortController();
     loadAcRef.current = ac;
     setFiles((p) => ({ ...p, loading: true, error: null }));
     setPr((p) => ({ ...p, loading: true, error: null }));
+    setWt((p) => ({ ...p, loading: true, error: null }));
     await Promise.all([
       runCard((sig) => fetchMarkdownList(sig).then((r) => r.files), setFiles, ac.signal),
-      runCard(fetchPrStatus, setPr, ac.signal),
+      runCard(fetchWorktrees, setWt, ac.signal),
     ]);
+    if (!ac.signal.aborted) {
+      await runCard(fetchPrStatus, setPr, ac.signal);
+    }
   }, []);
 
   useEffect(() => {
-    void load();
-    return () => {
-      loadAcRef.current?.abort();
-      docAcRef.current?.abort();
-    };
-  }, [load, room]);
-
-  useEffect(() => {
-    if (initialFile) openFile(initialFile);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialFile]);
+    void loadMeta();
+    return () => { loadAcRef.current?.abort(); };
+  }, [loadMeta, room]);
 
   const filteredFiles = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -57,178 +82,337 @@ export function FilesPage({ room, initialFile }: { room: string; initialFile?: s
     return list.filter((f) => f.toLowerCase().includes(q));
   }, [files.data, filter]);
 
-  const openFile = (relPath: string) => {
-    setSelectedFile(relPath);
-    setRawMd(false);
-    if (!relPath) {
-      setFileView(null);
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.path === activePath) ?? null,
+    [tabs, activePath],
+  );
+  const isDirty = Boolean(activeTab && activeTab.content !== activeTab.saved);
+  const isMarkdown = Boolean(activeTab && activeTab.path.toLowerCase().endsWith('.md'));
+
+  const openFile = useCallback(async (relPath: string) => {
+    if (!relPath) return;
+    setErrMsg(null);
+    setStatusMsg(null);
+    setPreviewMd(false);
+    const existing = tabs.find((t) => t.path === relPath);
+    if (existing) {
+      setActivePath(relPath);
       return;
     }
-    docAcRef.current?.abort();
-    const ac = new AbortController();
-    docAcRef.current = ac;
-    setInspectorBusy(true);
-    setInspectorErr(null);
-    setDiffView(null);
-    fetchMarkdownFile(relPath, ac.signal)
-      .then((fv) => { if (!ac.signal.aborted) setFileView(fv); })
-      .catch((err) => {
-        if (!ac.signal.aborted) {
-          setFileView(null);
-          setSelectedFile('');
-          setInspectorErr(err instanceof Error ? err.message : String(err));
-        }
-      })
-      .finally(() => { if (!ac.signal.aborted) setInspectorBusy(false); });
+    try {
+      const fv = await fetchMarkdownFile(relPath);
+      setTabs((prev) =>
+        prev.some((t) => t.path === fv.path)
+          ? prev
+          : [...prev, { path: fv.path, content: fv.content, saved: fv.content, bytes: fv.bytes }],
+      );
+      setActivePath(fv.path);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : String(e));
+    }
+  }, [tabs]);
+
+  useEffect(() => {
+    if (initialFile) void openFile(initialFile);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFile]);
+
+  const closeTab = (path: string) => {
+    setTabs((prev) => {
+      const next = prev.filter((t) => t.path !== path);
+      if (activePath === path) {
+        setActivePath(next.length ? next[next.length - 1].path : '');
+      }
+      return next;
+    });
   };
 
-  const loadDiff = () => {
-    docAcRef.current?.abort();
-    const ac = new AbortController();
-    docAcRef.current = ac;
-    setInspectorBusy(true);
-    setInspectorErr(null);
-    setFileView(null);
-    setSelectedFile('');
-    fetchGitDiff(ac.signal)
-      .then((dv) => { if (!ac.signal.aborted) setDiffView(dv); })
-      .catch((err) => {
-        if (!ac.signal.aborted) {
-          setDiffView(null);
-          setInspectorErr(err instanceof Error ? err.message : String(err));
-        }
-      })
-      .finally(() => { if (!ac.signal.aborted) setInspectorBusy(false); });
+  const updateActiveContent = (next: string) => {
+    setTabs((prev) => prev.map((t) => (t.path === activePath ? { ...t, content: next } : t)));
   };
 
-  const isMarkdown = fileView ? fileView.path.toLowerCase().endsWith('.md') : false;
-  const codeLines = useMemo(
-    () => (fileView ? fileView.content.replace(/\r\n/g, '\n').split('\n') : []),
-    [fileView],
+  const saveActive = useCallback(async () => {
+    if (!activeTab || saving) return;
+    setSaving(true);
+    setErrMsg(null);
+    setStatusMsg(null);
+    try {
+      const saved = await saveSourceFile(token, activeTab.path, activeTab.content);
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.path === saved.path
+            ? { ...t, saved: saved.content, bytes: saved.bytes }
+            : t,
+        ),
+      );
+      setStatusMsg(`Saved ${saved.path} (${saved.bytes.toLocaleString()} bytes).`);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }, [activeTab, saving, token]);
+
+  const loadDiff = async () => {
+    setToolOpen(true);
+    setToolTab('diff');
+    setDiffBusy(true);
+    setErrMsg(null);
+    try {
+      const dv = await fetchGitDiff();
+      setDiffView(dv);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDiffBusy(false);
+    }
+  };
+
+  const onCreateWt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newWtName.trim();
+    if (!name || wtBusy) return;
+    setWtBusy(true);
+    setErrMsg(null);
+    try {
+      const res = await createWorktree(token, name);
+      setWt((prev) => ({
+        data: { worktrees: res.worktrees, cache: prev.data?.cache ?? null },
+        error: null,
+        loading: false,
+      }));
+      setNewWtName('');
+      setStatusMsg(`Created thin worktree trio-wt/${name}.`);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setWtBusy(false);
+    }
+  };
+
+  const onPruneWt = async () => {
+    if (wtBusy) return;
+    setWtBusy(true);
+    setErrMsg(null);
+    try {
+      const res = await pruneWorktrees(token);
+      setWt((prev) => ({
+        data: { worktrees: res.worktrees, cache: prev.data?.cache ?? null },
+        error: null,
+        loading: false,
+      }));
+      setStatusMsg('Pruned stale worktrees.');
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setWtBusy(false);
+    }
+  };
+
+  const dirtySet = useMemo(
+    () => new Set(tabs.filter((t) => t.content !== t.saved).map((t) => t.path)),
+    [tabs],
   );
-  const loading = files.loading || pr.loading;
 
   return (
-    <section className="view-pane" aria-label="Files and IDE">
-      <div className="harness-head">
-        <div>
-          <h2>Files &amp; IDE</h2>
-          <p className="harness-sub">
-            Built-in code browser, Markdown preview, and working-tree diff for <code>{room}</code>
-            {files.data ? <> · <strong>{files.data.length}</strong> files</> : null}.
-          </p>
-        </div>
-        <div className="harness-form">
-          <button type="button" className="harness-btn" disabled={loading || inspectorBusy} onClick={loadDiff}>
-            {inspectorBusy ? 'Loading…' : 'View git diff'}
-          </button>
-          <button type="button" className="harness-btn" disabled={loading} onClick={() => void load()}>
-            {loading ? 'Refreshing…' : 'Refresh'}
-          </button>
-        </div>
-      </div>
-
-      <div className="harness-grid">
-        <article className="harness-card harness-wide">
-          <div className="harness-row">
-            <h3 style={{ margin: 0 }}>GitHub PR &amp; CI</h3>
-            {pr.data && pr.data.open && <span className="harness-badge">{pr.data.state}</span>}
-          </div>
-          {pr.error && <p className="harness-err" role="alert">{pr.error}</p>}
-          {pr.data ? (
-            pr.data.open ? (
-              <div className="harness-row" style={{ marginTop: 8 }}>
-                <span><strong>#{pr.data.number}</strong> {pr.data.title}</span>
-                <span className="harness-muted">
-                  CI: {pr.data.ci.passed} pass · {pr.data.ci.failed} fail · {pr.data.ci.pending} pending
-                  {pr.data.review_decision ? ` · ${pr.data.review_decision}` : ''}
-                </span>
-              </div>
-            ) : (
-              <p className="harness-muted">No open PR for branch <code>{pr.data.branch}</code>.</p>
-            )
-          ) : (
-            !pr.error && <p className="harness-muted">Checking GitHub PR status…</p>
-          )}
-        </article>
-
-        <article className="harness-card harness-wide">
-          <div className="harness-row" style={{ marginBottom: 10 }}>
-            <h3 style={{ margin: 0 }}>Code &amp; Diff Inspector</h3>
-            {fileView && isMarkdown && (
-              <button
-                type="button"
-                className="harness-badge harness-toggle"
-                onClick={() => setRawMd((v) => !v)}
-              >
-                {rawMd ? 'Preview Markdown' : 'View raw source'}
+    <section className="view-pane ide-pane" aria-label="Files and IDE">
+      <div className="ide-shell">
+        <div className="ide-main">
+          <aside className="ide-tree" aria-label="Project files">
+            <div className="ide-tree-head">
+              <span className="sb-label" style={{ padding: 0 }}>Project ({files.data?.length ?? 0})</span>
+              <button type="button" className="harness-badge harness-toggle" onClick={() => void loadMeta()}>
+                ↻
               </button>
-            )}
-          </div>
-          {(files.error || inspectorErr) && <p className="harness-err" role="alert">{files.error ?? inspectorErr}</p>}
-          <div className="files-split">
-            <div className="files-sidebar">
-              <input
-                type="text"
-                className="files-filter"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter files…"
-                aria-label="Filter files"
-              />
-              <div className="files-list" aria-label="Source files">
-                {filteredFiles.length === 0 ? (
-                  <p className="harness-muted">{files.loading ? 'Scanning repo…' : 'No matching files.'}</p>
-                ) : (
-                  filteredFiles.map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      className={selectedFile === f ? 'on' : ''}
-                      onClick={() => openFile(f)}
-                      title={f}
-                    >
-                      {f}
+            </div>
+            <input
+              type="text"
+              className="files-filter"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter files…"
+              aria-label="Filter files"
+            />
+            <div className="files-list ide-files-list" aria-label="Source files">
+              {filteredFiles.length === 0 ? (
+                <p className="harness-muted">{files.loading ? 'Scanning repo…' : 'No matching files.'}</p>
+              ) : (
+                filteredFiles.map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={activePath === f ? 'on' : ''}
+                    onClick={() => void openFile(f)}
+                    title={f}
+                  >
+                    {dirtySet.has(f) ? '● ' : ''}{f}
+                  </button>
+                ))
+              )}
+            </div>
+          </aside>
+
+          <div className="ide-editor-col">
+            <div className="ide-tabs" role="tablist" aria-label="Open files">
+              {tabs.map((t) => {
+                const dirty = t.content !== t.saved;
+                const base = t.path.split('/').pop() ?? t.path;
+                return (
+                  <div
+                    key={t.path}
+                    className={`ide-tab ${t.path === activePath ? 'on' : ''}`}
+                    title={t.path}
+                  >
+                    <button type="button" role="tab" aria-selected={t.path === activePath} onClick={() => setActivePath(t.path)}>
+                      {dirty ? '● ' : ''}{base}
                     </button>
-                  ))
+                    <button type="button" className="ide-tab-x" aria-label={`Close ${base}`} onClick={() => closeTab(t.path)}>×</button>
+                  </div>
+                );
+              })}
+              <div className="ide-tabs-actions">
+                {activeTab && isMarkdown && (
+                  <button type="button" className="harness-badge harness-toggle" onClick={() => setPreviewMd((v) => !v)}>
+                    {previewMd ? 'Edit' : 'Preview'}
+                  </button>
+                )}
+                {activeTab && (
+                  <button
+                    type="button"
+                    className="harness-badge harness-toggle"
+                    disabled={saving || !isDirty}
+                    onClick={() => void saveActive()}
+                  >
+                    {saving ? 'Saving…' : isDirty ? 'Save (Ctrl+S)' : 'Saved'}
+                  </button>
                 )}
               </div>
             </div>
 
-            <div className="files-body">
-              {fileView ? (
-                <>
-                  <div className="harness-row" style={{ marginBottom: 8 }}>
-                    <code>{fileView.path}</code>
-                    <span className="harness-muted">{codeLines.length} lines · {fileView.bytes.toLocaleString()} bytes</span>
+            {errMsg && <p className="harness-err ide-banner" role="alert">{errMsg}</p>}
+            {statusMsg && <p className="harness-muted ide-banner" role="status">{statusMsg}</p>}
+
+            <div className="ide-editor-stage">
+              {activeTab ? (
+                isMarkdown && previewMd ? (
+                  <div className="ide-md-preview">
+                    <Markdown text={activeTab.content} />
                   </div>
-                  {isMarkdown && !rawMd ? (
-                    <Markdown text={fileView.content} />
-                  ) : (
-                    <div className="code-viewer" role="region" aria-label={fileView.path}>
-                      {codeLines.map((line, i) => (
-                        <div key={i} className="code-line">
-                          <span className="code-ln">{i + 1}</span>
-                          <span className="code-txt">{line || ' '}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : diffView ? (
-                <>
-                  <p className="harness-muted" style={{ marginTop: 0 }}>
-                    Working tree diff{diffView.truncated ? ' (truncated at 256 KiB)' : ''}
-                  </p>
-                  {diffView.stat && <pre className="harness-pre">{diffView.stat}</pre>}
-                  <pre className="harness-pre">{diffView.diff || 'Clean working tree (no unstaged diff).'}</pre>
-                </>
+                ) : (
+                  <CodeEditor
+                    path={activeTab.path}
+                    value={activeTab.content}
+                    onChange={updateActiveContent}
+                    onSave={() => void saveActive()}
+                  />
+                )
               ) : (
-                <p className="harness-muted">Select any source file on the left to inspect it, or click <strong>View git diff</strong>.</p>
+                <div className="ide-empty">
+                  <p><strong>{room}</strong> — Lightweight CodeMirror 6 IDE</p>
+                  <p className="harness-muted">Select any file on the left to edit with syntax highlighting, folding, search (<code>Ctrl+F</code>), and atomic save (<code>Ctrl+S</code>).</p>
+                </div>
               )}
             </div>
           </div>
-        </article>
+        </div>
+
+        <div className={`ide-bottom ${toolOpen ? 'open' : ''}`}>
+          <div className="ide-tool-tabs">
+            <button type="button" className={toolTab === 'worktrees' && toolOpen ? 'on' : ''} onClick={() => { setToolTab('worktrees'); setToolOpen(true); }}>
+              Worktrees &amp; Caches ({wt.data?.worktrees.length ?? 0})
+            </button>
+            <button type="button" className={toolTab === 'diff' && toolOpen ? 'on' : ''} onClick={() => void loadDiff()}>
+              Git Diff
+            </button>
+            <button type="button" className={toolTab === 'pr' && toolOpen ? 'on' : ''} onClick={() => { setToolTab('pr'); setToolOpen(true); }}>
+              PR &amp; CI {pr.data?.open ? `(#${pr.data.number})` : ''}
+            </button>
+            <button type="button" className="ide-tool-toggle" onClick={() => setToolOpen((v) => !v)} aria-label="Toggle bottom tool window">
+              {toolOpen ? '▾' : '▸'}
+            </button>
+          </div>
+
+          {toolOpen && (
+            <div className="ide-tool-body">
+              {toolTab === 'worktrees' && (
+                <div className="harness-grid">
+                  <div>
+                    <form className="harness-form" onSubmit={(e) => void onCreateWt(e)} style={{ marginBottom: 8 }}>
+                      <input
+                        type="text"
+                        value={newWtName}
+                        onChange={(e) => setNewWtName(e.target.value)}
+                        placeholder="New thin worktree (e.g. exp-fast)"
+                        aria-label="Worktree name"
+                      />
+                      <button type="submit" className="harness-btn" disabled={wtBusy || !newWtName.trim()}>Create</button>
+                      <button type="button" className="harness-btn" disabled={wtBusy} onClick={() => void onPruneWt()}>Prune</button>
+                    </form>
+                    <ul className="harness-list">
+                      {(wt.data?.worktrees ?? []).map((w) => (
+                        <li key={w.path}>
+                          <div className="harness-row">
+                            <span><strong>{w.branch}</strong> {w.is_main && <span className="harness-badge">main</span>}</span>
+                            <code className="harness-muted">{w.head}</code>
+                          </div>
+                          <div className="harness-path">{w.path}</div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <p className="harness-muted" style={{ marginTop: 0 }}>
+                      Shared dependency stores (zero duplicate downloads across worktrees):
+                    </p>
+                    <ul className="harness-list">
+                      {(wt.data?.cache?.entries ?? []).map((e) => (
+                        <li key={e.env}>
+                          <div className="harness-row">
+                            <code>{e.env}</code>
+                            <span className="harness-badge">{e.exists ? 'ready' : 'on-demand'}</span>
+                          </div>
+                          <div className="harness-path">{e.path}</div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
+
+              {toolTab === 'diff' && (
+                diffBusy ? (
+                  <p className="harness-muted">Loading working-tree diff…</p>
+                ) : diffView ? (
+                  <>
+                    {diffView.stat && <pre className="harness-pre">{diffView.stat}</pre>}
+                    <pre className="harness-pre">{diffView.diff || 'Clean working tree (no unstaged diff).'}</pre>
+                  </>
+                ) : (
+                  <p className="harness-muted">Click <strong>Git Diff</strong> to inspect working-tree changes.</p>
+                )
+              )}
+
+              {toolTab === 'pr' && (
+                pr.error ? (
+                  <p className="harness-err">{pr.error}</p>
+                ) : pr.data ? (
+                  pr.data.open ? (
+                    <div className="harness-row">
+                      <span><strong>#{pr.data.number}</strong> {pr.data.title} <span className="harness-badge">{pr.data.state}</span></span>
+                      <span className="harness-muted">
+                        CI: {pr.data.ci.passed} pass · {pr.data.ci.failed} fail · {pr.data.ci.pending} pending
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="harness-muted">No open PR for branch <code>{pr.data.branch}</code>.</p>
+                  )
+                ) : (
+                  <p className="harness-muted">Checking GitHub PR status…</p>
+                )
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </section>
   );

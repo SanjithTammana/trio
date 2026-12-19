@@ -143,7 +143,7 @@ export default function App() {
               onOpenFile={(rel) => { setIdeFile(rel); setView('files'); }}
             />
           ) : navView === 'files' ? (
-            <FilesPage room={snap.room} initialFile={ideFile} />
+            <FilesPage room={snap.room} token={snap.token} initialFile={ideFile} />
           ) : navView === 'tools' ? (
             <ToolsPage room={snap.room} token={snap.token} />
           ) : navView === 'metrics' ? (

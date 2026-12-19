@@ -493,6 +493,54 @@ export const fetchMarkdownList = (signal?: AbortSignal) =>
 export const fetchMarkdownFile = (relPath: string, signal?: AbortSignal) =>
   fetchJson<FileView>(`/api/file?path=${encodeURIComponent(relPath)}`, signal);
 
+export async function saveSourceFile(token: string, relPath: string, content: string): Promise<FileView> {
+  const res = await fetch('/api/file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, path: relPath, content }),
+  });
+  if (!res.ok) throw new Error(await res.text() || `HTTP ${res.status}`);
+  return (await res.json()) as FileView;
+}
+
+export interface WorktreeInfo {
+  path: string;
+  branch: string;
+  head: string;
+  is_main: boolean;
+}
+
+export interface WorktreesResponse {
+  worktrees: WorktreeInfo[];
+  cache?: {
+    room: string;
+    enabled: boolean;
+    entries: { env: string; path: string; exists: boolean }[];
+  } | null;
+}
+
+export const fetchWorktrees = (signal?: AbortSignal) => fetchJson<WorktreesResponse>('/api/worktrees', signal);
+
+export async function createWorktree(token: string, name: string): Promise<{ worktrees: WorktreeInfo[] }> {
+  const res = await fetch('/api/worktrees', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, action: 'create', name }),
+  });
+  if (!res.ok) throw new Error(await res.text() || `HTTP ${res.status}`);
+  return (await res.json()) as { worktrees: WorktreeInfo[] };
+}
+
+export async function pruneWorktrees(token: string): Promise<{ worktrees: WorktreeInfo[] }> {
+  const res = await fetch('/api/worktrees', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, action: 'prune' }),
+  });
+  if (!res.ok) throw new Error(await res.text() || `HTTP ${res.status}`);
+  return (await res.json()) as { worktrees: WorktreeInfo[] };
+}
+
 export const fetchGitDiff = (signal?: AbortSignal) => fetchJson<DiffView>('/api/diff', signal);
 
 export interface GroupCfg {
