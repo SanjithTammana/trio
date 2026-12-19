@@ -39,20 +39,6 @@ fn main() {
     let prefs = home::trio_home().map(|h| home::Prefs::load(&h)).unwrap_or_default();
     let cwd = std::env::current_dir().ok();
     let launch = home::decide(&args, cwd.as_deref(), &prefs);
-    // A named room attaches before the window opens, as it always has; the rest start in the shell.
-    let client = match &launch {
-        home::Launch::Room(room) => {
-            let room = room.canonicalize().unwrap_or_else(|_| room.clone());
-            match net::attach(&room) {
-                Ok(c) => Some(c),
-                Err(e) => {
-                    fail(&e);
-                    return;
-                }
-            }
-        }
-        _ => None,
-    };
     let [w, h] = prefs
         .window_size
         .map(|[w, h]| [w.clamp(420.0, 2560.0), h.clamp(360.0, 1600.0)])
@@ -66,17 +52,14 @@ fn main() {
             .with_icon(glyph::icon(64)),
         ..Default::default()
     };
-    // Repaints happen only on input, a change from the server, or a running animation.
+    // Always boot inside `Shell` so room attachment runs asynchronously with in-window error recovery.
     let r = eframe::run_native(
         "trio",
         options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
             net::set_ui(&cc.egui_ctx);
-            Ok(match client {
-                Some(client) => Box::new(app::TrioApp::new(&cc.egui_ctx, client)) as Box<dyn eframe::App>,
-                None => Box::new(home::Shell::new(launch)),
-            })
+            Ok(Box::new(home::Shell::new(launch)))
         }),
     );
     if let Err(e) = r {

@@ -330,6 +330,8 @@ pub struct Shell {
     /// Opened to add agents to a room already open elsewhere: the guide is that one step, and
     /// finishing closes this window instead of opening the room a second time.
     only_agents: bool,
+    /// Last logical window size observed during rendering, saved on exit.
+    last_size: Option<[f32; 2]>,
 }
 
 impl Shell {
@@ -371,6 +373,7 @@ impl Shell {
             dark: None,
             titled: false,
             only_agents: false,
+            last_size: None,
         };
         match launch {
             Launch::Guide => shell.step = Some(Step::Welcome),
@@ -449,6 +452,16 @@ impl Shell {
 }
 
 impl eframe::App for Shell {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if !cfg!(test)
+            && let Some(sz) = self.last_size
+            && self.prefs.window_size != Some(sz)
+        {
+            self.prefs.window_size = Some(sz);
+            self.save();
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Stage::Opening { room, done } = &self.stage
             && let Some(res) = take(done)
@@ -473,6 +486,10 @@ impl eframe::App for Shell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let sz = ui.max_rect().size();
+        if sz.x >= 420.0 && sz.y >= 360.0 {
+            self.last_size = Some([sz.x.round(), sz.y.round()]);
+        }
         if let Stage::Room(app) = &mut self.stage {
             app.ui(ui, frame);
             return;

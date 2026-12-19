@@ -499,10 +499,25 @@ fn markdown(c: &mut Col, text: &str, t: &Tokens) {
             }
             i += 1;
             c.gap(6.0);
-            let g = paint::wrapped(c.ui, &body.join("\n"), theme::mono(12.5), t.ink, c.w - 24.0);
+            let code = body.join("\n");
+            let g = paint::wrapped(c.ui, &code, theme::mono(12.5), t.ink, (c.w - 64.0).max(80.0));
             let r = Rect::from_min_size(pos2(c.x, c.y), vec2(c.w, g.size().y + 20.0));
             c.ui.painter().rect_filled(r, 6.0, t.sunk);
             c.ui.painter().galley(pos2(c.x + 12.0, c.y + 10.0), g, t.ink);
+            let copy_g = paint::line(c.ui, "Copy", theme::mono(11.0), t.ink3, 60.0);
+            let copy_r = Rect::from_min_size(
+                pos2(r.right() - copy_g.size().x - 18.0, r.top() + 6.0),
+                copy_g.size() + vec2(12.0, 6.0),
+            );
+            let hit = paint::Hit::new(c.ui, copy_r, egui::Id::unique(("copy-code", i)), "Copy code");
+            if hit.hot() {
+                c.ui.painter().rect_filled(copy_r, 4.0, t.bg);
+            }
+            c.ui.painter().rect_stroke(copy_r, 4.0, Stroke::new(1.0, t.line), StrokeKind::Inside);
+            c.ui.painter().galley(pos2(copy_r.left() + 6.0, copy_r.top() + 3.0), copy_g, if hit.hot() { t.ink } else { t.ink3 });
+            if hit.clicked() {
+                c.ui.ctx().copy_text(code);
+            }
             c.y = r.bottom() + 6.0;
             continue;
         }

@@ -553,7 +553,7 @@ impl TrioApp {
                                     }
                                 }
                             }
-                            let hb = egui::Button::new(egui::RichText::new("Harness \u{2197}").size(12.0).color(t.ink2)).frame(false);
+                            let hb = egui::Button::new(egui::RichText::new("Open Harness").size(12.0).color(t.ink2)).frame(false);
                             if ui.add(hb).clicked() {
                                 close = true;
                                 let url = format!("{}/#harness", self.client.base_url());
