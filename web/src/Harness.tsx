@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchAutomate,
   fetchCache,
+  fetchCodeMap,
   fetchConfig,
   fetchContext,
   fetchGitDiff,
   fetchGroups,
+  fetchHygiene,
   fetchMarkdownFile,
   fetchMarkdownList,
   fetchOtel,
@@ -19,10 +21,12 @@ import {
   saveGroup,
   type AutomateReport,
   type CacheReport,
+  type CodeMapOverview,
   type ContextSlice,
   type DiffView,
   type FileView,
   type GroupCfg,
+  type HygieneReport,
   type OtelReport,
   type PrStatus,
   type SafeConfig,
@@ -53,6 +57,8 @@ export function Harness({ room, token }: { room: string; token: string }) {
   const [otel, setOtel] = useState<CardState<OtelReport>>(initCard);
   const [version, setVersion] = useState<CardState<VersionInfo>>(initCard);
   const [storage, setStorage] = useState<CardState<StorageReport>>(initCard);
+  const [hygiene, setHygiene] = useState<CardState<HygieneReport>>(initCard);
+  const [codemap, setCodemap] = useState<CardState<CodeMapOverview>>(initCard);
   const [selectedFile, setSelectedFile] = useState<string>('');
   const [fileView, setFileView] = useState<FileView | null>(null);
   const [diffView, setDiffView] = useState<DiffView | null>(null);
@@ -107,6 +113,8 @@ export function Harness({ room, token }: { room: string; token: string }) {
     setOtel((p) => ({ ...p, loading: true, error: null }));
     setVersion((p) => ({ ...p, loading: true, error: null }));
     setStorage((p) => ({ ...p, loading: true, error: null }));
+    setHygiene((p) => ({ ...p, loading: true, error: null }));
+    setCodemap((p) => ({ ...p, loading: true, error: null }));
 
     // Lightweight endpoints that do not acquire REPORT_SEM run immediately alongside wave 1.
     const fast = Promise.all([
@@ -138,6 +146,11 @@ export function Harness({ room, token }: { room: string; token: string }) {
     await Promise.all([
       runCard(fetchStorage, setStorage, signal),
       fast,
+    ]);
+    if (signal.aborted) return;
+    await Promise.all([
+      runCard(fetchHygiene, setHygiene, signal),
+      runCard(fetchCodeMap, setCodemap, signal),
     ]);
   }, []);
 
@@ -275,7 +288,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
   };
 
   const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
-  const anyLoading = spend.loading || cache.loading || tools.loading || automate.loading || config.loading || groups.loading || files.loading || pr.loading || otel.loading || version.loading || storage.loading;
+  const anyLoading = spend.loading || cache.loading || tools.loading || automate.loading || config.loading || groups.loading || files.loading || pr.loading || otel.loading || version.loading || storage.loading || hygiene.loading || codemap.loading;
   const fmtBytes = (b: number) => b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GiB` : `${(b / 1024 ** 2).toFixed(1)} MiB`;
 
   return (
@@ -608,6 +621,45 @@ export function Harness({ room, token }: { room: string; token: string }) {
                 </p>
               )}
             </>
+          )}
+        </article>
+
+        <article className="harness-card harness-wide">
+          <h3>Codebase Hygiene &amp; Code Map</h3>
+          {(hygiene.error || codemap.error) && (
+            <p className="harness-err" role="alert">{hygiene.error ?? codemap.error}</p>
+          )}
+          {(hygiene.loading || codemap.loading) && !hygiene.data && !codemap.data && (
+            <p className="harness-muted" role="status">Scanning hygiene and code map…</p>
+          )}
+          <div className="harness-stats">
+            {hygiene.data && (
+              <>
+                <div><span>Hygiene</span><strong>{hygiene.data.score}/100</strong></div>
+                <div><span>High / Warn</span><strong>{hygiene.data.summary.high} / {hygiene.data.summary.warn}</strong></div>
+                <div><span>Files</span><strong>{hygiene.data.files_scanned}</strong></div>
+              </>
+            )}
+            {codemap.data && (
+              <>
+                <div><span>Indexed</span><strong>{codemap.data.total_files}</strong></div>
+                <div><span>Symbols</span><strong>{codemap.data.total_symbols}</strong></div>
+              </>
+            )}
+          </div>
+          {hygiene.data && hygiene.data.findings.length > 0 && (
+            <ul className="harness-list">
+              {hygiene.data.findings.slice(0, 5).map((f, idx) => (
+                <li key={`${f.category}-${idx}`}>
+                  <strong>[{f.severity}] {f.category}</strong> <code>{f.path}</code> — <span className="harness-muted">{f.detail}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {codemap.data && codemap.data.hubs.length > 0 && (
+            <p className="harness-muted">
+              Top hubs: {codemap.data.hubs.slice(0, 5).map((h) => `${h.path} (in=${h.in_degree}, out=${h.out_degree})`).join(' · ')}
+            </p>
           )}
         </article>
 

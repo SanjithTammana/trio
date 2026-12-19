@@ -622,3 +622,36 @@ export interface StorageReport {
 
 export const fetchVersion = (signal?: AbortSignal) => fetchJson<VersionInfo>('/api/version', signal);
 export const fetchStorage = (signal?: AbortSignal) => fetchJson<StorageReport>('/api/storage', signal);
+
+export interface HygieneFinding {
+  severity: string;
+  category: string;
+  path: string;
+  detail: string;
+  action: string;
+}
+
+export interface HygieneReport {
+  score: number;
+  files_scanned: number;
+  summary: { high: number; warn: number; info: number; todo_markers: number };
+  findings: HygieneFinding[];
+}
+
+export interface CodeMapHub {
+  path: string;
+  in_degree: number;
+  out_degree: number;
+  symbols: number;
+}
+
+export interface CodeMapOverview {
+  head_sha: string;
+  total_files: number;
+  total_symbols: number;
+  hubs: CodeMapHub[];
+  orphans: string[];
+}
+
+export const fetchHygiene = (signal?: AbortSignal) => fetchJson<HygieneReport>('/api/hygiene', signal);
+export const fetchCodeMap = (signal?: AbortSignal) => fetchJson<CodeMapOverview>('/api/codemap', signal);

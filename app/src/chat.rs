@@ -35,7 +35,7 @@ fn split_hint(draft: &str) -> Option<String> {
 
 /// Past this many characters a message is split into a headline and its detail (`model::split_for_send`).
 const MAX: usize = 140;
-const COL: f32 = 880.0;
+const COL: f32 = 1040.0;
 /// Gutter width: 20 px per lane (you, then each agent).
 fn gut(me: &str) -> f32 {
     20.0 * lanes(me).len() as f32

@@ -336,6 +336,25 @@ impl eframe::App for TrioApp {
             if self.projects.is_some() {
                 self.projects_menu(ui, title, &t, &snap.token, snap.attachments);
             }
+        } else {
+            let mut job = egui::text::LayoutJob::default();
+            job.append("Rooms", 0.0, paint::fmt(theme::mono(12.5), t.ink));
+            let g = paint::job(ui, job);
+            let at = pos2(top.left() + 12.0, top.center().y - g.size().y / 2.0);
+            let title = Rect::from_min_size(at, g.size() + vec2(14.0, 0.0)).expand2(vec2(6.0, 4.0));
+            let hit = paint::Hit::new(ui, title, Id::unique("projects-title"), "Your rooms");
+            if hit.hot() || self.projects.is_some() {
+                ui.painter().rect_filled(title, 6.0, t.sunk);
+            }
+            let caret_at = pos2(at.x + g.size().x + 8.0, top.center().y);
+            ui.painter().galley(at, g, t.ink);
+            paint::caret(ui.painter(), caret_at, 6.5, t.ink3);
+            if hit.clicked() {
+                self.toggle_projects();
+            }
+            if self.projects.is_some() {
+                self.projects_menu(ui, title, &t, &snap.token, snap.attachments);
+            }
         }
         if let Some(v) = tab_open {
             self.view = v;
@@ -343,7 +362,7 @@ impl eframe::App for TrioApp {
 
         // ---------- main + panel ----------
         let main = Rect::from_min_max(pos2(full.left(), top.bottom()), full.max);
-        let panel_w = if narrow { main.width() } else { 440f32.min(main.width() * 0.42) };
+        let panel_w = if narrow { main.width() } else { (main.width() * 0.42).clamp(360.0, 680.0).min(main.width() * 0.50) };
         let slot = Rect::from_min_max(pos2(main.right() - panel_w, main.top()), main.max);
         let content = if self.panel.is_some() {
             if narrow { Rect::NOTHING } else { Rect::from_min_max(main.min, pos2(slot.left(), main.bottom())) }

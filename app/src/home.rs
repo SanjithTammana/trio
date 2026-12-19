@@ -486,13 +486,13 @@ impl eframe::App for Shell {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
             return;
         }
-        let w = 600f32.min(full.width() - 32.0).max(200.0);
+        let w = (full.width() * 0.72).clamp(320.0, 860.0).min((full.width() - 32.0).max(200.0));
         let col = Rect::from_min_max(pos2(full.center().x - w / 2.0, full.top()), pos2(full.center().x + w / 2.0, full.bottom()));
         let mut child = ui.new_child(UiBuilder::new().max_rect(col).id_salt("home"));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
             ui.set_width(w);
             ui.spacing_mut().button_padding = vec2(14.0, 7.0);
-            ui.add_space(if full.height() > 640.0 { 56.0 } else { 24.0 });
+            ui.add_space(if full.height() > 760.0 { 44.0 } else { 18.0 });
             match self.step {
                 Some(step) => self.guide(ui, &t, step),
                 None => self.home(ui, &t),
@@ -877,7 +877,7 @@ impl Shell {
         };
         let mut harness = a.harness.clone();
         line(ui, "Runs on", &mut |ui| {
-            egui::ComboBox::from_id_salt("harness").selected_text(RichText::new(&current.label).size(13.5)).width(field_w.min(260.0)).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("harness").selected_text(RichText::new(&current.label).size(13.5)).width(field_w.min(420.0)).show_ui(ui, |ui| {
                 for h in &harnesses {
                     let label = if h.wake { "Your own command".to_string() } else { h.label.clone() };
                     ui.selectable_value(&mut harness, h.name.clone(), label);
@@ -905,7 +905,7 @@ impl Shell {
             } else {
                 current.name.as_str()
             };
-            field(ui, t, "Handle", &mut a.handle, hint, field_w.min(260.0), false);
+            field(ui, t, "Handle", &mut a.handle, hint, field_w.min(420.0), false);
         });
         if current.wake {
             line(ui, "Command", &mut |ui| {
@@ -914,7 +914,7 @@ impl Shell {
             indent(ui, t.ink3, "Run as an argument list, never a shell line. {prompt} is the turn's prompt (left out, it goes in on stdin), {session} the session below, {out} a reply file. The reply is stdout or {out}.");
             ui.add_space(6.0);
             line(ui, "Session", &mut |ui| {
-                field(ui, t, "Session", &mut a.session, "only if the command uses {session}", field_w.min(260.0), false);
+                field(ui, t, "Session", &mut a.session, "only if the command uses {session}", field_w.min(420.0), false);
             });
         } else {
             if current.agent {
@@ -960,12 +960,12 @@ impl Shell {
                 });
                 let hint = current.model.clone().map(|m| format!("{m} (or custom id)")).unwrap_or_else(|| "or type custom model id".into());
                 line(ui, "", &mut |ui| {
-                    field(ui, t, "Model", &mut a.model, &hint, field_w.min(260.0), false);
+                    field(ui, t, "Model", &mut a.model, &hint, field_w.min(420.0), false);
                 });
             } else {
                 line(ui, "Model", &mut |ui| {
                     let hint = current.model.clone().map(|m| format!("{m} (default)")).unwrap_or_else(|| "default".into());
-                    field(ui, t, "Model", &mut a.model, &hint, field_w.min(260.0), false);
+                    field(ui, t, "Model", &mut a.model, &hint, field_w.min(420.0), false);
                 });
             }
 
@@ -1030,7 +1030,32 @@ impl Shell {
             }
         }
         line(ui, "Roles", &mut |ui| {
-            field(ui, t, "Roles", &mut a.roles, "build, review", field_w.min(260.0), false);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                let mut current_roles: Vec<String> = a
+                    .roles
+                    .split(',')
+                    .map(|r| r.trim().to_ascii_lowercase())
+                    .filter(|r| !r.is_empty())
+                    .collect();
+                for preset in ["build", "review", "research", "docs"] {
+                    let active = current_roles.iter().any(|r| r == preset);
+                    if ui
+                        .selectable_label(active, RichText::new(preset).size(12.5))
+                        .clicked()
+                    {
+                        if active {
+                            current_roles.retain(|r| r != preset);
+                        } else {
+                            current_roles.push(preset.to_string());
+                        }
+                        a.roles = current_roles.join(", ");
+                    }
+                }
+            });
+        });
+        line(ui, "", &mut |ui| {
+            field(ui, t, "Roles", &mut a.roles, "build, review", field_w.min(420.0), false);
         });
         let acp_id = a.acp.trim();
         let acp_id = (current.agent && !acp_id.is_empty() && acp_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| acp_id.to_ascii_lowercase());
