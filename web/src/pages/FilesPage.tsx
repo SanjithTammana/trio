@@ -23,6 +23,7 @@ import {
 } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
 import { DiffReviewPane } from '../components/DiffReviewPane';
+import { FileTree } from '../components/FileTree';
 import { QuickOpenModal } from '../components/QuickOpenModal';
 import { TerminalPane } from '../components/TerminalPane';
 import { Markdown } from '../Detail';
@@ -36,17 +37,25 @@ type OpenTab = {
   bytes: number;
 };
 
+type EditorPane = {
+  id: number;
+  tabPaths: string[];
+  activePath: string;
+};
+
 type ToolTab = 'terminal' | 'problems' | 'worktrees' | 'diff' | 'pr';
 
 export function FilesPage({
   room,
   token,
   initialFile,
+  initialRunCmd,
   onSendToChat,
 }: {
   room: string;
   token: string;
   initialFile?: string;
+  initialRunCmd?: { cmd: string; seq: number } | null;
   onSendToChat?: (text: string) => void;
 }) {
   const [files, setFiles] = useState<CardState<string[]>>(initCard);
@@ -56,9 +65,13 @@ export function FilesPage({
   const [runConfigs, setRunConfigs] = useState<RunConfig[]>([]);
   const [externalIdes, setExternalIdes] = useState<ExternalIde[]>([]);
   const [filter, setFilter] = useState('');
-  const [tabs, setTabs] = useState<OpenTab[]>([]);
-  const [activePath, setActivePath] = useState('');
-  const [splitPath, setSplitPath] = useState('');
+
+  // Shared file buffers across unlimited split panes.
+  const [openFiles, setOpenFiles] = useState<Record<string, OpenTab>>({});
+  const nextPaneIdRef = useRef(2);
+  const [panes, setPanes] = useState<EditorPane[]>([{ id: 1, tabPaths: [], activePath: '' }]);
+  const [focusedPaneId, setFocusedPaneId] = useState(1);
+
   const [previewMd, setPreviewMd] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -116,6 +129,14 @@ export function FilesPage({
   }, [loadMeta, room]);
 
   useEffect(() => {
+    if (!initialRunCmd) return;
+    setToolOpen(true);
+    setToolTab('terminal');
+    setPendingCmd({ cmd: initialRunCmd.cmd, seq: initialRunCmd.seq });
+    setStatusMsg(`Queued in terminal: ${initialRunCmd.cmd}`);
+  }, [initialRunCmd]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
         e.preventDefault();
@@ -144,8 +165,16 @@ export function FilesPage({
     };
   }, [room]);
 
-  const roomRoot = useMemo(() => wt.data?.cache?.room, [wt.data]);
+  const focusedPane = useMemo(
+    () => panes.find((p) => p.id === focusedPaneId) ?? panes[0],
+    [panes, focusedPaneId],
+  );
+  const activePath = focusedPane?.activePath ?? '';
+  const activeTab = activePath ? openFiles[activePath] ?? null : null;
+  const isDirty = Boolean(activeTab && activeTab.content !== activeTab.saved);
+  const isMarkdown = Boolean(activeTab && activeTab.path.toLowerCase().endsWith('.md'));
 
+  const roomRoot = useMemo(() => wt.data?.cache?.room, [wt.data]);
   const activeLang = useMemo(() => (activePath ? lspLangForPath(activePath) : null), [activePath]);
   const activeServer = useMemo(
     () => (activeLang ? lspServers.find((s) => s.lang === activeLang) ?? null : null),
@@ -174,66 +203,91 @@ export function FilesPage({
     return list.filter((f) => f.toLowerCase().includes(q));
   }, [files.data, filter]);
 
-  const activeTab = useMemo(
-    () => tabs.find((t) => t.path === activePath) ?? null,
-    [tabs, activePath],
-  );
-  const splitTab = useMemo(
-    () => (splitPath ? tabs.find((t) => t.path === splitPath) ?? null : null),
-    [tabs, splitPath],
-  );
-  const isDirty = Boolean(activeTab && activeTab.content !== activeTab.saved);
-  const isMarkdown = Boolean(activeTab && activeTab.path.toLowerCase().endsWith('.md'));
-
-  const openFile = useCallback(async (relPath: string, jumpLine?: number) => {
+  const openFile = useCallback(async (relPath: string, jumpLine?: number, targetPaneId?: number) => {
     if (!relPath) return;
     setErrMsg(null);
     setStatusMsg(null);
     setPreviewMd(false);
-    const existing = tabs.find((t) => t.path === relPath);
-    if (existing) {
-      setActivePath(relPath);
+    const paneId = targetPaneId ?? focusedPaneId;
+
+    const attachToPane = (path: string) => {
+      setPanes((prev) =>
+        prev.map((p) => {
+          if (p.id !== paneId) return p;
+          const nextTabs = p.tabPaths.includes(path) ? p.tabPaths : [...p.tabPaths, path];
+          return { ...p, tabPaths: nextTabs, activePath: path };
+        }),
+      );
+      setFocusedPaneId(paneId);
       if (jumpLine !== undefined) {
         setJumpToLine((prev) => ({ line: jumpLine, col: 0, seq: (prev?.seq ?? 0) + 1 }));
       }
+    };
+
+    if (openFiles[relPath]) {
+      attachToPane(relPath);
       return;
     }
     try {
       const fv = await fetchMarkdownFile(relPath);
-      setTabs((prev) =>
-        prev.some((t) => t.path === fv.path)
+      setOpenFiles((prev) =>
+        prev[fv.path]
           ? prev
-          : [...prev, { path: fv.path, content: fv.content, saved: fv.content, bytes: fv.bytes }],
+          : { ...prev, [fv.path]: { path: fv.path, content: fv.content, saved: fv.content, bytes: fv.bytes } },
       );
-      setActivePath(fv.path);
-      if (jumpLine !== undefined) {
-        setJumpToLine((prev) => ({ line: jumpLine, col: 0, seq: (prev?.seq ?? 0) + 1 }));
-      }
+      attachToPane(fv.path);
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
     }
-  }, [tabs]);
+  }, [focusedPaneId, openFiles]);
 
   useEffect(() => {
     if (initialFile) void openFile(initialFile);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialFile]);
 
-  const closeTab = (path: string) => {
-    setTabs((prev) => {
-      const next = prev.filter((t) => t.path !== path);
-      if (activePath === path) {
-        setActivePath(next.length ? next[next.length - 1].path : '');
-      }
-      if (splitPath === path) {
-        setSplitPath('');
+  const closeTabInPane = (paneId: number, path: string) => {
+    setPanes((prev) =>
+      prev.map((p) => {
+        if (p.id !== paneId) return p;
+        const nextTabs = p.tabPaths.filter((t) => t !== path);
+        const nextActive = p.activePath === path ? (nextTabs[nextTabs.length - 1] ?? '') : p.activePath;
+        return { ...p, tabPaths: nextTabs, activePath: nextActive };
+      }),
+    );
+  };
+
+  const addSplitPane = () => {
+    const id = nextPaneIdRef.current++;
+    const seedPath = activePath;
+    setPanes((prev) => [
+      ...prev,
+      {
+        id,
+        tabPaths: seedPath ? [seedPath] : [],
+        activePath: seedPath,
+      },
+    ]);
+    setFocusedPaneId(id);
+  };
+
+  const closePane = (paneId: number) => {
+    setPanes((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((p) => p.id !== paneId);
+      if (focusedPaneId === paneId && next.length > 0) {
+        setFocusedPaneId(next[next.length - 1].id);
       }
       return next;
     });
   };
 
   const updateTabContent = (path: string, next: string) => {
-    setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, content: next } : t)));
+    setOpenFiles((prev) => {
+      const cur = prev[path];
+      if (!cur) return prev;
+      return { ...prev, [path]: { ...cur, content: next } };
+    });
   };
 
   const saveTab = useCallback(async (tab: OpenTab | null) => {
@@ -243,13 +297,10 @@ export function FilesPage({
     setStatusMsg(null);
     try {
       const saved = await saveSourceFile(token, tab.path, tab.content);
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.path === saved.path
-            ? { ...t, saved: saved.content, bytes: saved.bytes }
-            : t,
-        ),
-      );
+      setOpenFiles((prev) => ({
+        ...prev,
+        [saved.path]: { path: saved.path, content: tab.content, saved: saved.content, bytes: saved.bytes },
+      }));
       setStatusMsg(`Saved ${saved.path} (${saved.bytes.toLocaleString()} bytes).`);
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
@@ -286,11 +337,7 @@ export function FilesPage({
     try {
       const res = await createWorktree(token, name);
       setWt((prev) => ({
-        data: {
-          worktrees: res.worktrees,
-          cache: prev.data?.cache ?? null,
-          storage_env: prev.data?.storage_env,
-        },
+        data: { worktrees: res.worktrees, cache: prev.data?.cache ?? null, storage_env: prev.data?.storage_env },
         error: null,
         loading: false,
       }));
@@ -311,11 +358,7 @@ export function FilesPage({
     try {
       const res = await createJjWorkspace(token, name);
       setWt((prev) => ({
-        data: {
-          worktrees: res.worktrees,
-          cache: prev.data?.cache ?? null,
-          storage_env: prev.data?.storage_env,
-        },
+        data: { worktrees: res.worktrees, cache: prev.data?.cache ?? null, storage_env: prev.data?.storage_env },
         error: null,
         loading: false,
       }));
@@ -335,11 +378,7 @@ export function FilesPage({
     try {
       const res = await pruneWorktrees(token);
       setWt((prev) => ({
-        data: {
-          worktrees: res.worktrees,
-          cache: prev.data?.cache ?? null,
-          storage_env: prev.data?.storage_env,
-        },
+        data: { worktrees: res.worktrees, cache: prev.data?.cache ?? null, storage_env: prev.data?.storage_env },
         error: null,
         loading: false,
       }));
@@ -366,10 +405,13 @@ export function FilesPage({
     else setStatusMsg(`Opened ${activeTab.path} in ${ideId}.`);
   };
 
-  const dirtySet = useMemo(
-    () => new Set(tabs.filter((t) => t.content !== t.saved).map((t) => t.path)),
-    [tabs],
-  );
+  const dirtySet = useMemo(() => {
+    const s = new Set<string>();
+    for (const tab of Object.values(openFiles)) {
+      if (tab.content !== tab.saved) s.add(tab.path);
+    }
+    return s;
+  }, [openFiles]);
 
   const allDiagnostics = useMemo(
     () => Object.values(diagMap).flat().sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line),
@@ -391,12 +433,12 @@ export function FilesPage({
         <div className="ide-main">
           <aside className="ide-tree" aria-label="Project files">
             <div className="ide-tree-head">
-              <span className="sb-label" style={{ padding: 0 }}>Project ({files.data?.length ?? 0})</span>
+              <span className="sb-label" style={{ padding: 0 }}>Project</span>
               <div style={{ display: 'flex', gap: 4 }}>
                 <button type="button" className="harness-badge harness-toggle" title="Quick Open (Ctrl+P / Shift+Shift)" onClick={() => setQuickOpen(true)}>
                   ⌕
                 </button>
-                <button type="button" className="harness-badge harness-toggle" onClick={() => void loadMeta()}>
+                <button type="button" className="harness-badge harness-toggle" title="Refresh files" onClick={() => void loadMeta()}>
                   ↻
                 </button>
               </div>
@@ -409,44 +451,26 @@ export function FilesPage({
               placeholder="Filter files…"
               aria-label="Filter files"
             />
-            <div className="files-list ide-files-list" aria-label="Source files">
+            <div className="ide-tree-scroll" aria-label="Source files">
               {filteredFiles.length === 0 ? (
-                <p className="harness-muted">{files.loading ? 'Scanning repo…' : 'No matching files.'}</p>
+                <p className="harness-muted" style={{ padding: '6px 8px' }}>
+                  {files.loading ? 'Scanning repo…' : 'No matching files.'}
+                </p>
               ) : (
-                filteredFiles.map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    className={activePath === f ? 'on' : ''}
-                    onClick={() => void openFile(f)}
-                    title={f}
-                  >
-                    {dirtySet.has(f) ? '● ' : ''}{f}
-                  </button>
-                ))
+                <FileTree
+                  files={filteredFiles}
+                  activePath={activePath}
+                  dirtySet={dirtySet}
+                  filterActive={filter.trim().length > 0}
+                  onOpenFile={(p) => void openFile(p)}
+                />
               )}
             </div>
           </aside>
 
           <div className="ide-editor-col">
-            <div className="ide-tabs" role="tablist" aria-label="Open files">
-              {tabs.map((t) => {
-                const dirty = t.content !== t.saved;
-                const base = t.path.split('/').pop() ?? t.path;
-                return (
-                  <div
-                    key={t.path}
-                    className={`ide-tab ${t.path === activePath ? 'on' : ''}`}
-                    title={t.path}
-                  >
-                    <button type="button" role="tab" aria-selected={t.path === activePath} onClick={() => setActivePath(t.path)}>
-                      {dirty ? '● ' : ''}{base}
-                    </button>
-                    <button type="button" className="ide-tab-x" aria-label={`Close ${base}`} onClick={() => closeTab(t.path)}>×</button>
-                  </div>
-                );
-              })}
-              <div className="ide-tabs-actions">
+            <div className="ide-toolbar">
+              <div className="ide-toolbar-left">
                 {runConfigs.length > 0 && (
                   <select
                     className="ide-mini-select"
@@ -483,16 +507,16 @@ export function FilesPage({
                     ))}
                   </select>
                 )}
-                {activeTab && (
-                  <button
-                    type="button"
-                    className="harness-badge harness-toggle"
-                    onClick={() => setSplitPath((p) => (p ? '' : activeTab.path))}
-                    title="Toggle side-by-side split editor"
-                  >
-                    {splitTab ? 'Unsplit' : 'Split'}
-                  </button>
-                )}
+              </div>
+              <div className="ide-tabs-actions">
+                <button
+                  type="button"
+                  className="harness-badge harness-toggle"
+                  onClick={addSplitPane}
+                  title="Open another split editor pane (no limit)"
+                >
+                  + Split
+                </button>
                 {activeLang && (
                   <span
                     className="harness-badge"
@@ -522,54 +546,104 @@ export function FilesPage({
             {errMsg && <p className="harness-err ide-banner" role="alert">{errMsg}</p>}
             {statusMsg && <p className="harness-muted ide-banner" role="status">{statusMsg}</p>}
 
-            <div className={`ide-editor-stage ${splitTab ? 'split' : ''}`}>
-              {activeTab ? (
-                isMarkdown && previewMd ? (
-                  <div className="ide-md-preview">
-                    <Markdown text={activeTab.content} />
-                  </div>
-                ) : (
-                  <CodeEditor
-                    path={activeTab.path}
-                    value={activeTab.content}
-                    onChange={(next) => updateTabContent(activeTab.path, next)}
-                    onSave={() => void saveTab(activeTab)}
-                    lsp={activeLspConn}
-                    diagnostics={diagMap[activeTab.path] ?? []}
-                    jumpToLine={jumpToLine}
-                    onNavigate={(targetPath, targetLine) => void openFile(targetPath, targetLine)}
-                    keymapPreset={keymapPreset}
-                    onSendSelection={onSendToChat ? ({ path, startLine, endLine }) => {
-                      const loc = startLine === endLine ? `${path}:L${startLine}` : `${path}:L${startLine}-L${endLine}`;
-                      onSendToChat(`@${loc}`);
-                    } : undefined}
-                  />
-                )
-              ) : (
-                <div className="ide-empty">
-                  <p><strong>{room}</strong> — Lightweight CodeMirror 6 IDE</p>
-                  <p className="harness-muted">Select any file or press <code>Ctrl+P</code> / <code>Shift+Shift</code>. Edit with LSP diagnostics, <code>F12</code> go-to-definition, <code>Ctrl+Shift+L</code> send selection to Chat, and atomic save (<code>Ctrl+S</code>).</p>
-                </div>
-              )}
+            <div className="ide-panes">
+              {panes.map((pane) => {
+                const isFocused = pane.id === focusedPaneId;
+                const paneTab = pane.activePath ? openFiles[pane.activePath] ?? null : null;
+                const paneMd = Boolean(paneTab && paneTab.path.toLowerCase().endsWith('.md'));
+                const crumbs = paneTab ? paneTab.path.split('/') : [];
 
-              {splitTab && (
-                <div className="ide-split-pane">
-                  <div className="ide-split-bar">
-                    <code>{splitTab.path}</code>
-                    <button type="button" className="ide-tab-x" aria-label="Close split pane" onClick={() => setSplitPath('')}>×</button>
+                return (
+                  <div
+                    key={pane.id}
+                    className={`ide-pane-col ${isFocused && panes.length > 1 ? 'focused' : ''}`}
+                    onMouseDown={() => setFocusedPaneId(pane.id)}
+                  >
+                    <div className="ide-tabs" role="tablist" aria-label={`Editor pane ${pane.id}`}>
+                      {pane.tabPaths.map((tp) => {
+                        const dirty = dirtySet.has(tp);
+                        const base = tp.split('/').pop() ?? tp;
+                        const active = tp === pane.activePath;
+                        return (
+                          <div key={tp} className={`ide-tab ${active ? 'on' : ''}`} title={tp}>
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={active}
+                              onClick={() => {
+                                setFocusedPaneId(pane.id);
+                                setPanes((prev) => prev.map((p) => (p.id === pane.id ? { ...p, activePath: tp } : p)));
+                              }}
+                            >
+                              {dirty ? '● ' : ''}{base}
+                            </button>
+                            <button
+                              type="button"
+                              className="ide-tab-x"
+                              aria-label={`Close ${base}`}
+                              onClick={(e) => { e.stopPropagation(); closeTabInPane(pane.id, tp); }}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        );
+                      })}
+                      {panes.length > 1 && (
+                        <button
+                          type="button"
+                          className="ide-pane-close"
+                          title="Close this split pane"
+                          aria-label="Close split pane"
+                          onClick={(e) => { e.stopPropagation(); closePane(pane.id); }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="ide-breadcrumb">
+                      <span>{room}</span>
+                      {crumbs.map((seg, i) => (
+                        <span key={`${seg}:${i}`}>
+                          <span className="bc-sep">›</span>
+                          <span className={i === crumbs.length - 1 ? 'bc-last' : ''}>{seg}</span>
+                        </span>
+                      ))}
+                    </div>
+
+                    <div className="ide-editor-body">
+                      {paneTab ? (
+                        paneMd && previewMd && isFocused ? (
+                          <div className="ide-md-preview">
+                            <Markdown text={paneTab.content} />
+                          </div>
+                        ) : (
+                          <CodeEditor
+                            path={paneTab.path}
+                            value={paneTab.content}
+                            onChange={(next) => updateTabContent(paneTab.path, next)}
+                            onSave={() => void saveTab(paneTab)}
+                            lsp={isFocused ? activeLspConn : null}
+                            diagnostics={diagMap[paneTab.path] ?? []}
+                            jumpToLine={isFocused ? jumpToLine : null}
+                            onNavigate={(targetPath, targetLine) => void openFile(targetPath, targetLine, pane.id)}
+                            keymapPreset={keymapPreset}
+                            onSendSelection={onSendToChat ? ({ path, startLine, endLine }) => {
+                              const loc = startLine === endLine ? `${path}:L${startLine}` : `${path}:L${startLine}-L${endLine}`;
+                              onSendToChat(`@${loc}`);
+                            } : undefined}
+                          />
+                        )
+                      ) : (
+                        <div className="ide-empty">
+                          <p><strong>{room}</strong></p>
+                          <p className="harness-muted">Pick a file from the tree or press <code>Ctrl+P</code> / <code>Shift+Shift</code>. Click <strong>+ Split</strong> to open as many panes as you need.</p>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <CodeEditor
-                    path={splitTab.path}
-                    value={splitTab.content}
-                    onChange={(next) => updateTabContent(splitTab.path, next)}
-                    onSave={() => void saveTab(splitTab)}
-                    lsp={activeLspConn}
-                    diagnostics={diagMap[splitTab.path] ?? []}
-                    onNavigate={(targetPath, targetLine) => void openFile(targetPath, targetLine)}
-                    keymapPreset={keymapPreset}
-                  />
-                </div>
-              )}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -618,10 +692,7 @@ export function FilesPage({
                   <ul className="ide-problems-list">
                     {allDiagnostics.map((d, i) => (
                       <li key={`${d.path}:${d.line}:${d.character}:${i}`}>
-                        <button
-                          type="button"
-                          onClick={() => void openFile(d.path, d.line)}
-                        >
+                        <button type="button" onClick={() => void openFile(d.path, d.line)}>
                           <span className={`ide-diag-sev sev-${d.severity}`}>{d.severity}</span>
                           <code className="ide-diag-loc">{d.path}:{d.line + 1}:{d.character + 1}</code>
                           <span className="ide-diag-msg">{d.message}</span>

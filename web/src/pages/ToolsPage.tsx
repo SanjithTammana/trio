@@ -31,12 +31,21 @@ const INSTALL_HINTS: Record<string, string> = {
   'agent-desktop': 'npm i -g agent-desktop',
 };
 
-export function ToolsPage({ room, token }: { room: string; token: string }) {
+export function ToolsPage({
+  room,
+  token,
+  onInstallInTerminal,
+}: {
+  room: string;
+  token: string;
+  onInstallInTerminal?: (cmd: string) => void;
+}) {
   const [tools, setTools] = useState<CardState<ToolInventory>>(initCard);
   const [automate, setAutomate] = useState<CardState<AutomateReport>>(initCard);
   const [config, setConfig] = useState<CardState<SafeConfig>>(initCard);
   const [toolFilter, setToolFilter] = useState<'all' | 'ready' | 'missing'>('all');
   const [saving, setSaving] = useState(false);
+  const [copiedTool, setCopiedTool] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [budget, setBudget] = useState(4000);
   const [ctx, setCtx] = useState<ContextSlice | null>(null);
@@ -203,39 +212,73 @@ export function ToolsPage({ room, token }: { room: string; token: string }) {
                     ? `All (${tools.data?.tools.length ?? 0})`
                     : f === 'ready'
                       ? `Ready (${tools.data?.tools.filter((t) => t.installed).length ?? 0})`
-                      : `Missing (${tools.data?.tools.filter((t) => !t.installed).length ?? 0})`}
+                      : `Not installed (${tools.data?.tools.filter((t) => !t.installed).length ?? 0})`}
                 </button>
               ))}
             </div>
           </div>
           <p className="harness-muted" style={{ marginTop: 0, marginBottom: 10 }}>
-            Optional CLIs on your <code>PATH</code>. <strong>missing</strong> simply means not installed on this machine yet.
+            Optional CLIs on your <code>PATH</code>. Install any tool in one click using the embedded terminal, or disable tools you don&apos;t need.
           </p>
           {tools.error && <p className="harness-err" role="alert">{tools.error}</p>}
           {tools.data ? (
             <div className="tools-grid">
               {tools.data.tools
                 .filter((t) => toolFilter === 'all' || (toolFilter === 'ready' ? t.installed : !t.installed))
-                .map((t) => (
-                <div key={t.name} className="tool-tile">
-                  <div className="harness-row">
-                    <span><strong>{t.name}</strong></span>
-                    <button
-                      type="button"
-                      disabled={saving || !config.data}
-                      className={`harness-badge harness-toggle ${!t.enabled ? 'is-off' : t.installed ? 'is-on' : ''}`}
-                      onClick={() => void toggleTool(t.name, !t.enabled)}
-                    >
-                      {!t.enabled ? 'disabled' : t.installed ? 'ready' : 'missing'}
-                    </button>
-                  </div>
-                  <div className="harness-muted" style={{ fontSize: 11 }}>{t.category}</div>
-                  <div className="harness-muted">{t.purpose}</div>
-                  {!t.installed && INSTALL_HINTS[t.name] && (
-                    <code className="tool-hint">{INSTALL_HINTS[t.name]}</code>
-                  )}
-                </div>
-              ))}
+                .map((t) => {
+                  const cmd = INSTALL_HINTS[t.name] ?? t.install_hint ?? '';
+                  return (
+                    <div key={t.name} className="tool-tile">
+                      <div className="harness-row">
+                        <span><strong>{t.name}</strong></span>
+                        <span className={`harness-badge ${!t.enabled ? 'is-off' : t.installed ? 'is-on' : ''}`}>
+                          {!t.enabled ? 'disabled' : t.installed ? 'ready' : 'not installed'}
+                        </span>
+                      </div>
+                      <div className="harness-muted" style={{ fontSize: 11 }}>{t.category}</div>
+                      <div className="harness-muted">{t.purpose}</div>
+                      {!t.installed && cmd && (
+                        <div className="tool-install-box">
+                          <code className="tool-hint">{cmd}</code>
+                          <div className="tool-actions">
+                            {onInstallInTerminal && (
+                              <button
+                                type="button"
+                                className="harness-badge harness-toggle is-on"
+                                onClick={() => onInstallInTerminal(cmd)}
+                              >
+                                Install in Terminal
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="harness-badge harness-toggle"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(cmd);
+                                setCopiedTool(t.name);
+                                window.setTimeout(() => setCopiedTool((c) => (c === t.name ? null : c)), 1400);
+                              }}
+                            >
+                              {copiedTool === t.name ? 'Copied!' : 'Copy'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {t.installed && (
+                        <div className="tool-actions">
+                          <button
+                            type="button"
+                            disabled={saving || !config.data}
+                            className="harness-badge harness-toggle"
+                            onClick={() => void toggleTool(t.name, !t.enabled)}
+                          >
+                            {t.enabled ? 'Disable' : 'Enable'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
             </div>
           ) : (
             !tools.error && <p className="harness-muted">Probing tool catalog…</p>

@@ -918,6 +918,90 @@ button.bar:hover .lbl { text-decoration: underline; text-decoration-color: var(-
 @media (max-width: 900px) {
   .ide-editor-stage.split { grid-template-columns: minmax(0, 1fr); }
 }
+/* ---------- PyCharm-style File Tree & Unlimited Split Panes ---------- */
+.ide-tree-scroll { flex: 1; overflow: auto; min-height: 0; padding: 2px 0; }
+.ft-root { display: flex; flex-direction: column; min-width: 0; }
+.ft-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: 24px;
+  padding-right: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  text-align: left;
+  border-radius: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ft-row:hover { background: var(--sunk); color: var(--ink); }
+.ft-file.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--ink); font-weight: 500; }
+.ft-chev { width: 10px; flex: none; font-size: 10px; color: var(--ink-3); text-align: center; }
+.ft-label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ft-dirty { margin-left: auto; color: var(--accent); font-size: 9px; flex: none; }
+.ide-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  flex-wrap: wrap;
+}
+.ide-toolbar-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ide-panes {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.ide-pane-col {
+  flex: 1 0 300px;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  border-right: 1px solid var(--line);
+  background: var(--bg);
+}
+.ide-pane-col:last-child { border-right: 0; }
+.ide-pane-col.focused { box-shadow: inset 0 2px 0 color-mix(in srgb, var(--accent) 65%, transparent); }
+.ide-tab.on { box-shadow: inset 0 -2px 0 var(--accent); background: var(--bg); }
+.ide-pane-close {
+  margin-left: auto;
+  padding: 2px 7px;
+  font-size: 13px;
+  color: var(--ink-3);
+  border-radius: 4px;
+}
+.ide-pane-close:hover { background: var(--sunk); color: var(--ink); }
+.ide-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 10px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.bc-sep { opacity: 0.55; margin: 0 3px; }
+.bc-last { color: var(--ink-2); font-weight: 500; }
+.ide-editor-body { min-width: 0; min-height: 0; overflow: hidden; height: 100%; }
+.tool-install-box { display: grid; gap: 6px; margin-top: 4px; }
+.tool-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+@media (max-width: 760px) {
+  .ide-pane-col { flex: 1 0 100%; }
+}
 @media (max-width: 760px) {
   .ide-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 140px minmax(0, 1fr); }
   .ide-tree { border-right: 0; border-bottom: 1px solid var(--line); }

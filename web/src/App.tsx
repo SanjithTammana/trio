@@ -29,6 +29,7 @@ export default function App() {
   const [panel, setPanel] = useState<Panel>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [ideFile, setIdeFile] = useState<string | undefined>(undefined);
+  const [terminalRunCmd, setTerminalRunCmd] = useState<{ cmd: string; seq: number } | null>(null);
   const [ecoMode, setEcoMode] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -137,7 +138,7 @@ export default function App() {
             <button
               type="button"
               className={`top-pill ${snap.paused ? 'paused' : ''}`}
-              title="Toggle pause / resume agents"
+              title={`Agent-to-agent turns used (${snap.hop}/${snap.budget}) before Trio pauses for you. Resets whenever you send a message. Click to pause/resume.`}
               onClick={() => void setPaused(snap.token, !snap.paused)}
             >
               {snap.paused ? 'paused' : `${snap.hop}/${snap.budget} hops`}
@@ -177,6 +178,7 @@ export default function App() {
               room={snap.room}
               token={snap.token}
               initialFile={ideFile}
+              initialRunCmd={terminalRunCmd}
               onSendToChat={(text) => {
                 setDrafts((prev) => ({
                   ...prev,
@@ -187,7 +189,14 @@ export default function App() {
               }}
             />
           ) : navView === 'tools' ? (
-            <ToolsPage room={snap.room} token={snap.token} />
+            <ToolsPage
+              room={snap.room}
+              token={snap.token}
+              onInstallInTerminal={(cmd) => {
+                setTerminalRunCmd((p) => ({ cmd, seq: (p?.seq ?? 0) + 1 }));
+                setView('files');
+              }}
+            />
           ) : navView === 'metrics' ? (
             <MetricsPage room={snap.room} />
           ) : navView === 'hygiene' ? (
