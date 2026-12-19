@@ -159,6 +159,7 @@ async fn guard(State(app): State<Arc<App>>, req: Request<Body>, next: Next) -> R
 }
 
 static REPORT_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static CONFIG_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 async fn spend_api(State(app): State<Arc<App>>) -> Response {
     let Ok(permit) = REPORT_SEM.try_acquire() else {
@@ -329,8 +330,8 @@ async fn config_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): J
     if !allowed(&app, &headers, &r.token) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Ok(permit) = REPORT_SEM.try_acquire() else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    let Ok(permit) = CONFIG_SEM.acquire().await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "config lock closed").into_response();
     };
     let root = app.room.lock().expect("room lock").root.clone();
     let patch = r.patch;
@@ -462,8 +463,8 @@ async fn groups_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): J
     if !allowed(&app, &headers, &r.token) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Ok(permit) = REPORT_SEM.try_acquire() else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    let Ok(permit) = CONFIG_SEM.acquire().await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "config lock closed").into_response();
     };
     let root = app.room.lock().expect("room lock").root.clone();
     let res = tokio::task::spawn_blocking(move || {
