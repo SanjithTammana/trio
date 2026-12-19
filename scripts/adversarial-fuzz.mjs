@@ -3,6 +3,7 @@
 // Tries to break security boundaries, concurrency, corrupt state handling,
 // path traversal, CLI parsing, Unicode/size limits, and `trio exp` safety guards.
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -504,6 +505,247 @@ try {
       assert.ok(!String(json.name || '').includes('..'), `attachment name retained ..: ${json.name}`);
       assert.ok(!existsSync(path.join(work, 'evil.txt')), 'traversal escaped room!');
     }
+  });
+
+  // === Category 14: /api/file POST (atomic editor save) ===
+  await probe('http:file-write-auth-and-boundaries', async () => {
+    const unauth = await fetch(`${base}/api/file`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ path: 'note.md', content: 'hi' }),
+    });
+    assert.ok([403, 422].includes(unauth.status), `expected 403/422 unauth /api/file, got ${unauth.status}`);
+
+    const xorig = await fetch(`${base}/api/file`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+      body: JSON.stringify({ token: tok, path: 'note.md', content: 'hi' }),
+    });
+    assert.equal(xorig.status, 403, `expected 403 xorigin /api/file, got ${xorig.status}`);
+
+    for (const badPath of ['../../evil.rs', '.trio/room.toml', '.env', '.env.local', '.git/config', 'payload.exe']) {
+      const r = await fetch(`${base}/api/file`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: goodOrigin },
+        body: JSON.stringify({ token: tok, path: badPath, content: 'pwn' }),
+      });
+      assert.equal(r.status, 400, `expected 400 for /api/file path=${badPath}, got ${r.status}`);
+    }
+    assert.ok(!existsSync(path.join(work, 'evil.rs')), 'file write escaped room!');
+
+    const big = 'x'.repeat(260 * 1024);
+    const rBig = await fetch(`${base}/api/file`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ token: tok, path: 'huge.md', content: big }),
+    });
+    assert.ok([400, 413].includes(rBig.status), `expected 400/413 for oversized /api/file, got ${rBig.status}`);
+
+    // Valid roundtrip on an existing file inside liveDir
+    writeFileSync(path.join(liveDir, 'roundtrip.md'), 'initial\n');
+    const rOk = await fetch(`${base}/api/file`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ token: tok, path: 'roundtrip.md', content: 'updated\n' }),
+    });
+    assert.equal(rOk.status, 200, `expected 200 valid /api/file write, got ${rOk.status}`);
+    assert.equal(readFileSync(path.join(liveDir, 'roundtrip.md'), 'utf8'), 'updated\n');
+  });
+
+  // === Category 15: /api/worktrees GET & POST (storage_env, jj-workspace) ===
+  await probe('http:worktrees-and-storage-env', async () => {
+    const g = await fetch(`${base}/api/worktrees`);
+    assert.equal(g.status, 200);
+    const gj = await g.json();
+    assert.ok(Array.isArray(gj.worktrees), 'missing worktrees array');
+    assert.ok(gj.storage_env && typeof gj.storage_env.fs_type === 'string', 'missing storage_env.fs_type');
+    assert.equal(typeof gj.storage_env.cow_capable, 'boolean');
+    assert.equal(typeof gj.storage_env.jj_installed, 'boolean');
+    assert.equal(typeof gj.storage_env.jj_repo, 'boolean');
+
+    const unauth = await fetch(`${base}/api/worktrees`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ action: 'create', name: 'unauth' }),
+    });
+    assert.ok([403, 422].includes(unauth.status));
+
+    const xorig = await fetch(`${base}/api/worktrees`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+      body: JSON.stringify({ token: tok, action: 'create', name: 'xorig' }),
+    });
+    assert.equal(xorig.status, 403);
+
+    for (const badName of [';calc', '../escape', 'a b', '']) {
+      const r = await fetch(`${base}/api/worktrees`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: goodOrigin },
+        body: JSON.stringify({ token: tok, action: 'create', name: badName }),
+      });
+      assert.equal(r.status, 400, `expected 400 for worktree name=${JSON.stringify(badName)}, got ${r.status}`);
+    }
+
+    const rBogus = await fetch(`${base}/api/worktrees`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ token: tok, action: 'delete-all', name: 'x' }),
+    });
+    assert.equal(rBogus.status, 400);
+
+    const rJj = await fetch(`${base}/api/worktrees`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ token: tok, action: 'jj-workspace', name: 'exp1' }),
+    });
+    assert.equal(rJj.status, 400, `expected 400 for jj-workspace on non-jj repo, got ${rJj.status}`);
+  });
+
+  // === Category 16: Real WebSocket upgrade auth & cwd containment (/ws/pty, /ws/lsp/:lang) ===
+  const wsProbe = (urlPath, origin) => new Promise((resolve, reject) => {
+    const u = new URL(urlPath, base);
+    const req = http.request({
+      hostname: u.hostname,
+      port: u.port,
+      path: `${u.pathname}${u.search}`,
+      method: 'GET',
+      headers: {
+        Host: u.host,
+        Origin: origin,
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+      },
+    }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on('upgrade', (_res, sock) => { sock.destroy(); resolve(101); });
+    req.on('error', reject);
+    req.end();
+  });
+
+  await probe('ws:pty-and-lsp-auth-and-cwd', async () => {
+    const ptyBadTok = await wsProbe('/ws/pty?token=wrong', goodOrigin);
+    assert.equal(ptyBadTok, 403, `expected 403 bad token /ws/pty, got ${ptyBadTok}`);
+    const ptyXorig = await wsProbe(`/ws/pty?token=${encodeURIComponent(tok)}`, 'https://evil.example');
+    assert.equal(ptyXorig, 403, `expected 403 xorigin /ws/pty, got ${ptyXorig}`);
+    const outsideCwd = process.platform === 'win32' ? 'C:/Windows' : '/etc';
+    const ptyEsc = await wsProbe(`/ws/pty?token=${encodeURIComponent(tok)}&cwd=${encodeURIComponent(outsideCwd)}`, goodOrigin);
+    assert.equal(ptyEsc, 400, `expected 400 cwd escape /ws/pty, got ${ptyEsc}`);
+
+    const lspBadTok = await wsProbe('/ws/lsp/rust?token=wrong', goodOrigin);
+    assert.equal(lspBadTok, 403, `expected 403 bad token /ws/lsp/rust, got ${lspBadTok}`);
+    const lspXorig = await wsProbe(`/ws/lsp/rust?token=${encodeURIComponent(tok)}`, 'https://evil.example');
+    assert.equal(lspXorig, 403, `expected 403 xorigin /ws/lsp/rust, got ${lspXorig}`);
+  });
+
+  // === Category 17: M4 endpoints (/api/diff/files, /api/lsp, /api/toolchains, /api/route, /api/extensions/*) ===
+  await probe('http:m4-reads-and-route', async () => {
+    const rDiff = await fetch(`${base}/api/diff/files`);
+    assert.ok(rDiff.status < 500, `/api/diff/files returned ${rDiff.status}`);
+    const rLsp = await fetch(`${base}/api/lsp`);
+    assert.equal(rLsp.status, 200);
+    assert.ok(Array.isArray((await rLsp.json()).servers));
+
+    const rTc = await fetch(`${base}/api/toolchains`);
+    assert.equal(rTc.status, 200);
+    const tcJson = await rTc.json();
+    assert.ok(Array.isArray(tcJson.detected) && Array.isArray(tcJson.run_configs));
+
+    const rExt = await fetch(`${base}/api/extensions`);
+    assert.equal(rExt.status, 200);
+    const extJson = await rExt.json();
+    assert.ok(Array.isArray(extJson.themes) && Array.isArray(extJson.external_ides));
+
+    const rRouteEmpty = await fetch(`${base}/api/route?task=`);
+    assert.equal(rRouteEmpty.status, 400);
+    const rRouteLint = await fetch(`${base}/api/route?task=${encodeURIComponent('fix lint')}`);
+    assert.equal(rRouteLint.status, 200);
+    assert.equal((await rRouteLint.json()).tier, 'deterministic_tool');
+  });
+
+  await probe('http:extensions-import-and-open-ide-guards', async () => {
+    const unauth = await fetch(`${base}/api/extensions/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ kind: 'vscode-theme', name: 'x', content: '{}' }),
+    });
+    assert.ok([403, 422].includes(unauth.status));
+
+    const xorig = await fetch(`${base}/api/extensions/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+      body: JSON.stringify({ token: tok, kind: 'vscode-theme', name: 'x', content: '{}' }),
+    });
+    assert.equal(xorig.status, 403);
+
+    for (const [kind, name, content] of [
+      ['vscode-theme', 'bad', '{not-json'],
+      ['jetbrains-icls', 'bad', '<not-a-scheme/>'],
+      ['unknown-kind', 'bad', '{}'],
+      ['vscode-theme', 'huge', 'a'.repeat(520 * 1024)],
+    ]) {
+      const r = await fetch(`${base}/api/extensions/import`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: goodOrigin },
+        body: JSON.stringify({ token: tok, kind, name, content }),
+      });
+      assert.equal(r.status, 400, `expected 400 import ${kind}/${name}, got ${r.status}`);
+    }
+
+    const rGoodVs = await fetch(`${base}/api/extensions/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ token: tok, kind: 'vscode-theme', name: 'Fuzz Dark', content: '{"colors":{"editor.background":"#101214"}}' }),
+    });
+    assert.equal(rGoodVs.status, 200);
+
+    const rGoodJb = await fetch(`${base}/api/extensions/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ token: tok, kind: 'jetbrains-icls', name: 'Fuzz Jet', content: '<scheme name="F"><colors><option name="BACKGROUND" value="202124"/></colors></scheme>' }),
+    });
+    assert.equal(rGoodJb.status, 200);
+
+    const openUnauth = await fetch(`${base}/api/extensions/open-ide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: goodOrigin },
+      body: JSON.stringify({ ide: 'code', path: 'roundtrip.md', line: 1 }),
+    });
+    assert.ok([403, 422].includes(openUnauth.status));
+
+    for (const [ide, p] of [
+      ['cmd.exe', 'roundtrip.md'],
+      ['evil-ide', 'roundtrip.md'],
+      ['code', '../../Windows/win.ini'],
+      ['code', '.env'],
+    ]) {
+      const r = await fetch(`${base}/api/extensions/open-ide`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: goodOrigin },
+        body: JSON.stringify({ token: tok, ide, path: p, line: 1 }),
+      });
+      assert.equal(r.status, 400, `expected 400 open-ide ${ide}/${p}, got ${r.status}`);
+    }
+  });
+
+  // === Category 18: MCP LSP tools security boundaries ===
+  await probe('mcp:lsp-tools-reject-blocked-and-missing-paths', () => {
+    const reqs = [
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'trio_lsp_diagnostics', arguments: { path: '.env' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trio_lsp_definition', arguments: { path: '../../Windows/win.ini', line: 0, character: 0 } } },
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trio_lsp_references', arguments: {} } },
+    ].map((o) => JSON.stringify(o)).join('\n') + '\n';
+    const r = spawnSync(bin, ['mcp', liveDir], { input: reqs, encoding: 'utf8', timeout: 15000 });
+    mustNotPanic(r, 'mcp lsp tools');
+    assert.equal(r.status, 0);
+    const lines = (r.stdout || '').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0].result?.isError, true, '.env must return isError');
+    assert.equal(lines[1].result?.isError, true, 'traversal must return isError');
+    assert.equal(lines[2].error?.code, -32602, 'missing path must return -32602');
   });
 
   console.log(`\nADVERSARIAL SUMMARY: ${passed} passed, ${failures.length} failed`);
