@@ -477,3 +477,35 @@ fn every_control_on_every_screen_works() {
     let _ = std::fs::remove_dir_all(&home);
     assert!(problems.is_empty(), "the crawler found {} problems:\n{}", problems.len(), problems.join("\n"));
 }
+
+#[test]
+fn narrow_tiled_layout_works_at_420x360() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    crate::effects::record();
+    let home = std::env::temp_dir().join(format!("trio-narrow-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let (toml, ledger) = fixture("busy");
+    let (room_path, _srv) = room(&home, "narrow-busy", &toml, &ledger);
+    let client = crate::net::attach(&room_path).expect("attach narrow room");
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(420.0, 360.0))
+        .build_eframe(move |cc| {
+            crate::theme::install(&cc.egui_ctx);
+            crate::app::TrioApp::new(&cc.egui_ctx, client)
+        });
+    let _ = settle(&mut h, 0, &|a| a.loaded()).expect("narrow 420x360 window did not settle");
+    assert!(h.state().shown_errors().is_empty(), "errors on narrow layout: {:?}", h.state().shown_errors());
+    // Narrow top bar must keep the Rooms switcher reachable.
+    let _ = h.get_by_role_and_label(Role::Button, "Your rooms");
+    // Switching Chat -> Map -> Chat at 420x360 must stay error-free and settled.
+    h.get_by_role_and_label(Role::Button, "Map").click();
+    let _ = settle(&mut h, 0, &|a| a.loaded()).expect("narrow Map view did not settle");
+    assert!(h.state().shown_errors().is_empty());
+    h.get_by_role_and_label(Role::Button, "Chat").click();
+    let _ = settle(&mut h, 0, &|a| a.loaded()).expect("narrow Chat return did not settle");
+    assert!(h.state().shown_errors().is_empty());
+    drop(_srv);
+    let _ = std::fs::remove_dir_all(&home);
+}
