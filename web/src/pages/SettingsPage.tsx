@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchConfig,
+  fetchExtensions,
   fetchGroups,
+  fetchToolchains,
   fetchVersion,
+  importThemeAsset,
   removeGroup,
   saveConfig,
   saveGroup,
+  type DetectedToolchain,
   type GroupCfg,
+  type ImportedTheme,
   type SafeConfig,
   type SafeConfigPatch,
+  type ToolchainCfg,
   type VersionInfo,
 } from '../api';
 import { initCard, runCard, type CardState } from './shared';
@@ -23,6 +29,15 @@ export function SettingsPage({ room, token }: { room: string; token: string }) {
   const [grpMsg, setGrpMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
+  const [detectedTc, setDetectedTc] = useState<DetectedToolchain[]>([]);
+  const [themes, setThemes] = useState<ImportedTheme[]>([]);
+  const [keymapPreset, setKeymapPreset] = useState(() =>
+    typeof localStorage !== 'undefined' ? (localStorage.getItem('trio_keymap') ?? 'vscode') : 'vscode',
+  );
+  const [themeKind, setThemeKind] = useState<'vscode-theme' | 'jetbrains-icls'>('vscode-theme');
+  const [themeName, setThemeName] = useState('');
+  const [themeContent, setThemeContent] = useState('');
+  const [themeMsg, setThemeMsg] = useState<string | null>(null);
   const loadAcRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
@@ -36,6 +51,8 @@ export function SettingsPage({ room, token }: { room: string; token: string }) {
       runCard(fetchConfig, setConfig, ac.signal),
       runCard((sig) => fetchGroups(sig).then((r) => r.groups), setGroups, ac.signal),
       runCard(fetchVersion, setVersion, ac.signal),
+      fetchToolchains(ac.signal).then((r) => setDetectedTc(r.detected)).catch(() => {}),
+      fetchExtensions(ac.signal).then((r) => setThemes(r.themes)).catch(() => {}),
     ]);
   }, []);
 
@@ -121,6 +138,17 @@ export function SettingsPage({ room, token }: { room: string; token: string }) {
                 </button>
               </label>
               <label className="harness-setting-row">
+                <span>Eco Mode (route routine tasks)</span>
+                <button
+                  type="button"
+                  className="harness-btn"
+                  disabled={saving}
+                  onClick={() => void applyPatch({ eco_mode: !config.data?.eco_mode })}
+                >
+                  {config.data.eco_mode ? 'Enabled' : 'Disabled'}
+                </button>
+              </label>
+              <label className="harness-setting-row">
                 <span>Hop budget</span>
                 <select
                   value={config.data.hop_budget}
@@ -173,6 +201,104 @@ export function SettingsPage({ room, token }: { room: string; token: string }) {
             <p className="harness-muted" style={{ margin: 0 }}>
               Uses GitHub CLI (<code>gh</code>) to check releases and update Trio in place without reinstalling manually.
             </p>
+          </div>
+        </article>
+
+        <article className="harness-card">
+          <h3>Toolchains &amp; Interpreters</h3>
+          <p className="harness-muted" style={{ marginTop: 0 }}>
+            Propagated automatically to the embedded terminal and LSP servers.
+          </p>
+          <div className="harness-settings">
+            {(['python', 'rust', 'node', 'go', 'java', 'cc'] as const).map((kind) => {
+              const opts = detectedTc.filter((t) => t.kind === kind);
+              const cur = config.data?.toolchains?.[kind] ?? '';
+              return (
+                <label key={kind} className="harness-setting-row">
+                  <span>{kind === 'cc' ? 'C / C++' : kind.charAt(0).toUpperCase() + kind.slice(1)}</span>
+                  <select
+                    value={cur}
+                    disabled={saving || !config.data}
+                    aria-label={`${kind} toolchain`}
+                    onChange={(e) => {
+                      const nextTc: ToolchainCfg = { ...(config.data?.toolchains ?? {}), [kind]: e.target.value || null };
+                      void applyPatch({ toolchains: nextTc });
+                    }}
+                  >
+                    <option value="">System default</option>
+                    {cur && !opts.some((o) => o.path === cur) && (
+                      <option value={cur}>{cur}</option>
+                    )}
+                    {opts.map((o) => (
+                      <option key={`${o.kind}:${o.path}`} value={o.path}>
+                        {o.label}{o.version ? ` (${o.version})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              );
+            })}
+          </div>
+        </article>
+
+        <article className="harness-card">
+          <h3>IDE Keymap &amp; Extension Import</h3>
+          <div className="harness-settings">
+            <label className="harness-setting-row">
+              <span>Keymap preset</span>
+              <select
+                value={keymapPreset}
+                aria-label="Keymap preset"
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setKeymapPreset(v);
+                  localStorage.setItem('trio_keymap', v);
+                }}
+              >
+                <option value="vscode">VS Code (F12 def, Ctrl+P)</option>
+                <option value="jetbrains">JetBrains (Ctrl+B def, Shift+Shift)</option>
+              </select>
+            </label>
+            <form
+              className="harness-form"
+              style={{ flexDirection: 'column', alignItems: 'stretch' }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!themeName.trim() || !themeContent.trim()) return;
+                setThemeMsg(null);
+                void importThemeAsset(token, themeKind, themeName.trim(), themeContent)
+                  .then((res) => {
+                    setThemes((prev) => [...prev.filter((t) => t.id !== res.theme.id), res.theme]);
+                    setThemeName('');
+                    setThemeContent('');
+                    setThemeMsg(`Imported ${res.theme.name} (${res.theme.source}).`);
+                  })
+                  .catch((err) => setThemeMsg(err instanceof Error ? err.message : String(err)));
+              }}
+            >
+              <div style={{ display: 'flex', gap: 6 }}>
+                <select value={themeKind} onChange={(e) => setThemeKind(e.target.value as 'vscode-theme' | 'jetbrains-icls')} aria-label="Theme format">
+                  <option value="vscode-theme">VS Code theme (.json)</option>
+                  <option value="jetbrains-icls">JetBrains scheme (.icls)</option>
+                </select>
+                <input type="text" value={themeName} onChange={(e) => setThemeName(e.target.value)} placeholder="Theme name" aria-label="Theme name" />
+              </div>
+              <textarea
+                rows={3}
+                value={themeContent}
+                onChange={(e) => setThemeContent(e.target.value)}
+                placeholder="Paste VS Code .json theme or JetBrains .icls XML…"
+                aria-label="Theme content"
+                style={{ fontFamily: 'var(--mono)', fontSize: 11.5, padding: 6, borderRadius: 6, border: '1px solid var(--line-2)', background: 'var(--bg)', color: 'var(--ink)' }}
+              />
+              <button type="submit" className="harness-btn">Import theme</button>
+            </form>
+            {themeMsg && <p className="harness-muted" role="status">{themeMsg}</p>}
+            {themes.length > 0 && (
+              <p className="harness-muted" style={{ margin: 0 }}>
+                Imported: {themes.map((t) => `${t.name} (${t.source})`).join(', ')}
+              </p>
+            )}
           </div>
         </article>
 

@@ -76,8 +76,12 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// Build environment overrides injected into each embedded terminal session.
-pub fn pty_env(room_root: &Path, shared_cache: bool) -> Vec<(String, String)> {
-    let mut env = Vec::new();
+pub fn pty_env(
+    room_root: &Path,
+    shared_cache: bool,
+    toolchains: &crate::toolchains::ToolchainCfg,
+) -> Vec<(String, String)> {
+    let mut env = crate::toolchains::toolchain_env(toolchains);
     for (k, p) in crate::cache::cache_env(room_root, shared_cache, |k| std::env::var_os(k).is_some()) {
         env.push((k.to_string(), p.to_string_lossy().into_owned()));
     }
@@ -124,11 +128,13 @@ fn append_scrollback(buf: &mut VecDeque<u8>, chunk: &[u8]) {
 }
 
 /// Bridge an authenticated WebSocket connection to a newly spawned PTY session.
+#[allow(clippy::too_many_arguments)]
 pub async fn handle_socket(
     socket: WebSocket,
     room_root: PathBuf,
     cwd: PathBuf,
     shared_cache: bool,
+    toolchains: crate::toolchains::ToolchainCfg,
     cols: u16,
     rows: u16,
     _permit: SemaphorePermit<'static>,
@@ -154,7 +160,7 @@ pub async fn handle_socket(
     let shell = default_shell();
     let mut cmd = CommandBuilder::new(&shell);
     cmd.cwd(&cwd);
-    for (k, v) in pty_env(&room_root, shared_cache) {
+    for (k, v) in pty_env(&room_root, shared_cache, &toolchains) {
         cmd.env(k, v);
     }
 
@@ -290,7 +296,7 @@ mod tests {
     #[test]
     fn pty_env_injects_shared_cache_when_enabled() {
         let dir = std::env::temp_dir();
-        let envs = pty_env(&dir, true);
+        let envs = pty_env(&dir, true, &crate::toolchains::ToolchainCfg::default());
         let keys: Vec<&str> = envs.iter().map(|(k, _)| k.as_str()).collect();
         // Either already set by OS or injected by cache_env; TERM is always set or present in OS.
         let has_cache_or_os = keys.contains(&"CARGO_HOME")

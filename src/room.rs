@@ -107,6 +107,12 @@ pub struct RoomCfg {
     /// Token budget for `auto_context` injection (default `4000`).
     #[serde(default)]
     pub auto_context_budget: Option<usize>,
+    /// Eco Mode: automatically prefer deterministic tools and lightweight models for routine tasks.
+    #[serde(default)]
+    pub eco_mode: Option<bool>,
+    /// Per-room interpreter, compiler, and runtime selections propagated to terminal and LSP.
+    #[serde(default)]
+    pub toolchains: crate::toolchains::ToolchainCfg,
 }
 
 /// A named subproject/folder group inside a Trio room for organizing multi-folder chats.

@@ -234,6 +234,7 @@ pub async fn handle_ws(
     socket: WebSocket,
     room_root: PathBuf,
     lang: String,
+    toolchains: crate::toolchains::ToolchainCfg,
     _permit: SemaphorePermit<'static>,
 ) {
     let (mut ws_tx, mut ws_rx) = socket.split();
@@ -269,6 +270,9 @@ pub async fn handle_ws(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    for (k, v) in crate::toolchains::toolchain_env(&toolchains) {
+        cmd.env(k, v);
+    }
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,

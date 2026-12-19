@@ -19,10 +19,12 @@ const MAX_DISABLED_TOOLS: usize = 64;
 #[derive(Debug, Clone, Serialize)]
 pub struct SafeConfig {
     pub shared_cache: bool,
+    pub eco_mode: bool,
     pub hop_budget: u32,
     pub cache_ttl: String,
     pub local_keep_alive: String,
     pub disabled_tools: Vec<String>,
+    pub toolchains: crate::toolchains::ToolchainCfg,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -34,11 +36,13 @@ pub struct ToggleTool {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SafeConfigPatch {
     pub shared_cache: Option<bool>,
+    pub eco_mode: Option<bool>,
     pub hop_budget: Option<u32>,
     pub cache_ttl: Option<String>,
     pub local_keep_alive: Option<String>,
     pub disabled_tools: Option<Vec<String>>,
     pub toggle_tool: Option<ToggleTool>,
+    pub toolchains: Option<crate::toolchains::ToolchainCfg>,
 }
 
 /// Read only safe Harness settings from `.trio/room.toml` (redacting TOML parse errors).
@@ -51,6 +55,7 @@ pub fn read_safe(room_root: &Path) -> Result<SafeConfig, String> {
 fn safe_from_cfg(cfg: &RoomCfg) -> SafeConfig {
     SafeConfig {
         shared_cache: cfg.shared_cache.unwrap_or(true),
+        eco_mode: cfg.eco_mode.unwrap_or(false),
         hop_budget: cfg.hop_budget,
         cache_ttl: cfg
             .cache_ttl
@@ -67,6 +72,7 @@ fn safe_from_cfg(cfg: &RoomCfg) -> SafeConfig {
             .unwrap_or("30m")
             .to_string(),
         disabled_tools: cfg.disabled_tools.clone(),
+        toolchains: cfg.toolchains.clone(),
     }
 }
 
@@ -165,6 +171,26 @@ pub fn update_safe(room_root: &Path, patch: SafeConfigPatch) -> Result<SafeConfi
     if let Some(sc) = patch.shared_cache {
         set_preserving_decor(&mut doc, "shared_cache", Value::from(sc));
     }
+    if let Some(em) = patch.eco_mode {
+        set_preserving_decor(&mut doc, "eco_mode", Value::from(em));
+    }
+    if let Some(tc) = patch.toolchains {
+        let valid = tc.validate()?;
+        let mut tbl = toml_edit::Table::new();
+        for (k, v) in [
+            ("python", valid.python),
+            ("rust", valid.rust),
+            ("node", valid.node),
+            ("go", valid.go),
+            ("java", valid.java),
+            ("cc", valid.cc),
+        ] {
+            if let Some(val) = v {
+                tbl[k] = Item::Value(Value::from(val));
+            }
+        }
+        doc["toolchains"] = Item::Table(tbl);
+    }
     if let Some(hb) = patch.hop_budget {
         if !(1..=50).contains(&hb) {
             return Err("hop_budget must be between 1 and 50".into());
@@ -244,6 +270,7 @@ mod tests {
                 local_keep_alive: Some("off".into()),
                 disabled_tools: Some(vec!["Gitleaks".into(), "hyperfine".into(), "gitleaks".into()]),
                 toggle_tool: None,
+                ..Default::default()
             },
         )
         .expect("update_safe");

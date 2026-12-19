@@ -107,6 +107,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/files", get(files_list_api))
         .route("/api/file", get(file_read_api).post(file_write_api))
         .route("/api/diff", get(diff_api))
+        .route("/api/diff/files", get(diff_files_api))
+        .route("/api/route", get(route_api))
+        .route("/api/toolchains", get(toolchains_api))
+        .route("/api/extensions", get(extensions_get_api))
+        .route("/api/extensions/import", post(extensions_import_api))
+        .route("/api/extensions/open-ide", post(extensions_open_ide_api))
         .route("/api/worktrees", get(worktrees_get_api).post(worktrees_post_api))
         .route("/api/lsp", get(lsp_status_api))
         .route("/ws/pty", get(pty_ws_api))
@@ -446,13 +452,15 @@ async fn worktrees_get_api(State(app): State<Arc<App>>) -> Response {
         let _p = permit;
         let worktrees = crate::files::list_worktrees(&root);
         let cache = crate::cache::status(&root).ok();
-        (worktrees, cache)
+        let storage_env = crate::files::detect_storage_env(&root);
+        (worktrees, cache, storage_env)
     })
     .await;
     match res {
-        Ok((worktrees, cache)) => Json(serde_json::json!({
+        Ok((worktrees, cache, storage_env)) => Json(serde_json::json!({
             "worktrees": worktrees,
             "cache": cache,
+            "storage_env": storage_env,
         }))
         .into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect worktrees").into_response(),
@@ -486,7 +494,11 @@ async fn worktrees_post_api(State(app): State<Arc<App>>, headers: HeaderMap, Jso
                 crate::files::prune_worktrees(&root)?;
                 Ok(crate::files::list_worktrees(&root))
             }
-            _ => Err::<Vec<crate::files::WorktreeInfo>, String>("action must be `create` or `prune`".to_string()),
+            "jj-workspace" => {
+                crate::files::create_jj_workspace(&root, &r.name)?;
+                Ok(crate::files::list_worktrees(&root))
+            }
+            _ => Err::<Vec<crate::files::WorktreeInfo>, String>("action must be `create`, `prune`, or `jj-workspace`".to_string()),
         }
     })
     .await;
@@ -520,9 +532,9 @@ async fn pty_ws_api(
     let Ok(permit) = crate::pty::PTY_SEM.try_acquire() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "too many open terminals (max 4)").into_response();
     };
-    let (root, shared_cache) = {
+    let (root, shared_cache, toolchains) = {
         let room = app.room.lock().expect("room lock");
-        (room.root.clone(), room.cfg.shared_cache.unwrap_or(true))
+        (room.root.clone(), room.cfg.shared_cache.unwrap_or(true), room.cfg.toolchains.clone())
     };
     let cwd = match crate::pty::resolve_pty_cwd(&root, q.cwd.as_deref()) {
         Ok(c) => c,
@@ -531,7 +543,7 @@ async fn pty_ws_api(
     let cols = q.cols.unwrap_or(80);
     let rows = q.rows.unwrap_or(24);
     ws.on_upgrade(move |socket| {
-        crate::pty::handle_socket(socket, root, cwd, shared_cache, cols, rows, permit)
+        crate::pty::handle_socket(socket, root, cwd, shared_cache, toolchains, cols, rows, permit)
     })
 }
 
@@ -557,8 +569,143 @@ async fn lsp_ws_api(
     let Ok(permit) = crate::lsp::LSP_SEM.try_acquire() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "too many open LSP sessions (max 6)").into_response();
     };
+    let (root, toolchains) = {
+        let room = app.room.lock().expect("room lock");
+        (room.root.clone(), room.cfg.toolchains.clone())
+    };
+    ws.on_upgrade(move |socket| crate::lsp::handle_ws(socket, root, lang, toolchains, permit))
+}
+
+async fn diff_files_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
     let root = app.room.lock().expect("room lock").root.clone();
-    ws.on_upgrade(move |socket| crate::lsp::handle_ws(socket, root, lang, permit))
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::files::git_diff_files(&root)
+    })
+    .await;
+    match res {
+        Ok(Ok(files)) => Json(serde_json::json!({ "files": files })).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not inspect diff files").into_response(),
+    }
+}
+
+async fn route_api(State(app): State<Arc<App>>, Query(params): Query<HashMap<String, String>>) -> Response {
+    let task = params.get("task").map(String::as_str).unwrap_or("");
+    let root = app.room.lock().expect("room lock").root.clone();
+    match crate::route::route_task(&root, task) {
+        Ok(decision) => Json(decision).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+async fn toolchains_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let (root, selected) = {
+        let room = app.room.lock().expect("room lock");
+        (room.root.clone(), room.cfg.toolchains.clone())
+    };
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        let detected = crate::toolchains::discover(&root);
+        let run_configs = crate::extensions::discover_run_configs(&root);
+        (detected, run_configs)
+    })
+    .await;
+    match res {
+        Ok((detected, run_configs)) => Json(serde_json::json!({
+            "detected": detected,
+            "selected": selected,
+            "run_configs": run_configs,
+        }))
+        .into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not discover toolchains").into_response(),
+    }
+}
+
+async fn extensions_get_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        serde_json::json!({
+            "themes": crate::extensions::list_themes(&root),
+            "run_configs": crate::extensions::discover_run_configs(&root),
+            "external_ides": crate::extensions::detect_external_ides(),
+        })
+    })
+    .await;
+    match res {
+        Ok(val) => Json(val).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not list extensions").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ExtImportReq {
+    token: String,
+    kind: String,
+    name: String,
+    content: String,
+}
+
+async fn extensions_import_api(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(r): Json<ExtImportReq>,
+) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(permit) = CONFIG_SEM.acquire().await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "config lock closed").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::extensions::import_theme(&root, &r.kind, &r.name, &r.content)
+    })
+    .await;
+    match res {
+        Ok(Ok(theme)) => Json(serde_json::json!({ "theme": theme })).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not import theme").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenIdeReq {
+    token: String,
+    ide: String,
+    path: String,
+    #[serde(default = "default_one")]
+    line: u32,
+}
+
+fn default_one() -> u32 {
+    1
+}
+
+async fn extensions_open_ide_api(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(r): Json<OpenIdeReq>,
+) -> Response {
+    if !allowed(&app, &headers, &r.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let root = app.room.lock().expect("room lock").root.clone();
+    match crate::extensions::open_in_external_ide(&r.ide, &root, &r.path, r.line) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
 }
 
 async fn diff_api(State(app): State<Arc<App>>) -> Response {

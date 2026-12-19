@@ -39,15 +39,17 @@ struct Opts {
     model: Option<String>,
     mode: Option<String>,
     cwd: PathBuf,
+    worktree: Option<PathBuf>,
     env: Vec<(String, String)>,
     argv: Vec<String>,
 }
 
-const USAGE: &str = "usage: trio acp-run [--session id] [--model m] [--mode m] [--cwd dir] [--env K=V]... -- <agent> [args]";
+const USAGE: &str = "usage: trio acp-run [--session id] [--model m] [--mode m] [--cwd dir] [--worktree dir] [--env K=V]... -- <agent> [args]";
 
 /// Flags take their value positionally (a session id `--` is a value, not the end of flags).
 fn parse(args: &[String]) -> Result<Opts, String> {
-    let (mut session, mut model, mut mode, mut cwd, mut env) = (None, None, None, None, Vec::new());
+    let (mut session, mut model, mut mode, mut cwd, mut worktree, mut env) =
+        (None, None, None, None, None, Vec::new());
     let mut i = 0;
     loop {
         let Some(a) = args.get(i) else { return Err(USAGE.into()) };
@@ -60,6 +62,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--model" => model = Some(v).filter(|v| !v.is_empty()),
             "--mode" => mode = Some(v).filter(|v| !v.is_empty()),
             "--cwd" => cwd = Some(PathBuf::from(v)),
+            "--worktree" => worktree = Some(PathBuf::from(v)),
             "--env" => {
                 let (k, val) = v.split_once('=').filter(|(k, _)| !k.is_empty()).ok_or_else(|| format!("--env {v}: expected NAME=value"))?;
                 env.push((k.to_string(), val.to_string()));
@@ -72,13 +75,44 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     if argv.is_empty() {
         return Err("no agent command after --".into());
     }
+    let worktree = match worktree {
+        Some(w) => {
+            let canon = w
+                .canonicalize()
+                .map_err(|e| format!("--worktree {}: {e}", w.display()))?;
+            let s = canon.display().to_string();
+            Some(PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)))
+        }
+        None => None,
+    };
     let cwd = match cwd {
         Some(c) => c,
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
+        None => match &worktree {
+            Some(w) => w.clone(),
+            None => std::env::current_dir().map_err(|e| e.to_string())?,
+        },
     };
     let cwd = cwd.canonicalize().unwrap_or(cwd).display().to_string();
     let cwd = PathBuf::from(cwd.strip_prefix(r"\\?\").unwrap_or(&cwd));
-    Ok(Opts { session, model, mode, cwd, env, argv })
+    Ok(Opts { session, model, mode, cwd, worktree, env, argv })
+}
+
+/// Strictly validate and apply a file write scoped inside an ACP agent's isolated worktree.
+#[allow(dead_code)]
+pub fn worktree_write_file(worktree: &Path, raw_path: &str, content: &str) -> Result<(), String> {
+    let wt_canon = worktree
+        .canonicalize()
+        .map_err(|e| format!("invalid worktree: {e}"))?;
+    let candidate = Path::new(raw_path);
+    let rel = if candidate.is_absolute() {
+        let stripped = candidate
+            .strip_prefix(&wt_canon)
+            .map_err(|_| "path escapes isolated ACP worktree".to_string())?;
+        stripped.to_string_lossy().replace('\\', "/")
+    } else {
+        raw_path.replace('\\', "/")
+    };
+    crate::files::write_source_file(&wt_canon, &rel, content).map(|_| ())
 }
 
 /// `trio acp-run`: always prints a result object and exits 0 once its flags parse, so the room
@@ -368,12 +402,13 @@ impl Conn {
     /// initialize → session (new, resume or load) → mode/model → prompt. Ok((reply, refused)), or
     /// an error text for the room. `session` is set as soon as it is known.
     fn turn(&mut self, o: &Opts, prompt: &str, session: &mut String) -> Result<(String, bool), String> {
+        let wt_enabled = o.worktree.is_some();
         let init = self
             .call(
                 "initialize",
                 json!({
                     "protocolVersion": 1,
-                    "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+                    "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": wt_enabled }, "terminal": false },
                     "clientInfo": { "name": "trio", "title": "Trio", "version": env!("CARGO_PKG_VERSION") }
                 }),
                 SETUP_WAIT,
@@ -1211,7 +1246,7 @@ mod tests {
     }
 
     fn opts(session: Option<&str>, model: Option<&str>) -> Opts {
-        Opts { session: session.map(str::to_string), model: model.map(str::to_string), mode: None, cwd: std::env::temp_dir(), env: Vec::new(), argv: fake_argv() }
+        Opts { session: session.map(str::to_string), model: model.map(str::to_string), mode: None, cwd: std::env::temp_dir(), worktree: None, env: Vec::new(), argv: fake_argv() }
     }
 
     type Ran = (String, Result<(String, bool), String>, Option<f64>, bool);

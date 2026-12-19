@@ -76,6 +76,8 @@ export function CodeEditor({
   diagnostics,
   jumpToLine,
   onNavigate,
+  onSendSelection,
+  keymapPreset,
 }: {
   path: string;
   value: string;
@@ -85,6 +87,8 @@ export function CodeEditor({
   diagnostics?: LspDiagnostic[];
   jumpToLine?: { line: number; col?: number; seq: number } | null;
   onNavigate?: (relPath: string, line: number) => void;
+  onSendSelection?: (payload: { path: string; startLine: number; endLine: number; snippet: string }) => void;
+  keymapPreset?: 'vscode' | 'jetbrains';
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -92,12 +96,14 @@ export function CodeEditor({
   const onSaveRef = useRef(onSave);
   const lspRef = useRef(lsp ?? null);
   const onNavRef = useRef(onNavigate);
+  const onSendSelRef = useRef(onSendSelection);
   const syncTimerRef = useRef<number | null>(null);
 
   useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
   useEffect(() => { onSaveRef.current = onSave; }, [onSave]);
   useEffect(() => { lspRef.current = lsp ?? null; }, [lsp]);
   useEffect(() => { onNavRef.current = onNavigate; }, [onNavigate]);
+  useEffect(() => { onSendSelRef.current = onSendSelection; }, [onSendSelection]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -178,6 +184,30 @@ export function CodeEditor({
             key: 'F12',
             preventDefault: true,
             run: (view) => { void triggerDef(view); return true; },
+          },
+          ...(keymapPreset === 'jetbrains'
+            ? [{
+                key: 'Mod-b',
+                preventDefault: true,
+                run: (view: EditorView) => { void triggerDef(view); return true; },
+              }]
+            : []),
+          {
+            key: 'Mod-Shift-l',
+            preventDefault: true,
+            run: (view) => {
+              const sendSel = onSendSelRef.current;
+              if (!sendSel) return false;
+              const sel = view.state.selection.main;
+              const startLine = view.state.doc.lineAt(sel.from).number;
+              const endLine = view.state.doc.lineAt(sel.to).number;
+              const snippet = (sel.empty
+                ? view.state.doc.line(startLine).text
+                : view.state.sliceDoc(sel.from, sel.to)
+              ).slice(0, 600);
+              sendSel({ path, startLine, endLine, snippet });
+              return true;
+            },
           },
           indentWithTab,
           ...closeBracketsKeymap,

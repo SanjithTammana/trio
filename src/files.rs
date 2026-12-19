@@ -332,6 +332,204 @@ pub fn prune_worktrees(room_root: &Path) -> Result<String, String> {
     run_git_bounded(room_root, &["worktree", "prune"])
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct DiffFileEntry {
+    pub path: String,
+    pub status: String,
+    pub added: usize,
+    pub removed: usize,
+    pub base: String,
+    pub modified: String,
+}
+
+fn line_delta(base: &str, modified: &str) -> (usize, usize) {
+    use std::collections::HashMap;
+    let mut counts: HashMap<&str, isize> = HashMap::new();
+    for line in base.lines() {
+        *counts.entry(line).or_insert(0) += 1;
+    }
+    for line in modified.lines() {
+        *counts.entry(line).or_insert(0) -= 1;
+    }
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for v in counts.values() {
+        if *v > 0 {
+            removed += *v as usize;
+        } else if *v < 0 {
+            added += (-*v) as usize;
+        }
+    }
+    (added, removed)
+}
+
+/// Returns per-file `base` (HEAD) and `modified` (working tree) contents for up to 30 changed source files.
+pub fn git_diff_files(room_root: &Path) -> Result<Vec<DiffFileEntry>, String> {
+    let status_out = run_git_bounded(room_root, &["status", "--porcelain=v1", "-uall"])?;
+    let mut out = Vec::new();
+    for line in status_out.lines() {
+        if out.len() >= 30 || line.len() < 4 {
+            break;
+        }
+        let code = line[..2].trim().to_string();
+        let raw_path = line[3..].trim();
+        let rel = raw_path
+            .rsplit(" -> ")
+            .next()
+            .unwrap_or(raw_path)
+            .trim_matches('"')
+            .replace('\\', "/");
+        if rel.is_empty()
+            || !is_viewable_source(Path::new(&rel))
+            || rel.split('/').any(is_forbidden_component)
+        {
+            continue;
+        }
+        let is_untracked = code == "??" || code == "A";
+        let is_deleted = code.contains('D');
+        let base = if is_untracked {
+            String::new()
+        } else {
+            run_git_bounded(room_root, &["show", &format!("HEAD:{rel}")])
+                .map(|s| if s.len() as u64 > MAX_FILE_BYTES { String::new() } else { s })
+                .unwrap_or_default()
+        };
+        let modified = if is_deleted {
+            String::new()
+        } else {
+            read_source_file(room_root, &rel)
+                .map(|fv| fv.content)
+                .unwrap_or_default()
+        };
+        let (added, removed) = line_delta(&base, &modified);
+        out.push(DiffFileEntry {
+            path: rel,
+            status: if code.is_empty() { "M".into() } else { code },
+            added,
+            removed,
+            base,
+            modified,
+        });
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StorageEnvInfo {
+    pub fs_type: String,
+    pub cow_capable: bool,
+    pub jj_installed: bool,
+    pub jj_repo: bool,
+}
+
+/// Detect whether `room_root` lives on a copy-on-write volume (ReFS Dev Drive / APFS / btrfs)
+/// and whether Jujutsu (`jj`) is installed and initialized.
+pub fn detect_storage_env(room_root: &Path) -> StorageEnvInfo {
+    let jj_installed = crate::pty::find_on_path("jj").is_some();
+    let jj_repo = room_root.join(".jj").is_dir();
+
+    let (fs_type, cow_capable) = detect_fs(room_root);
+    StorageEnvInfo {
+        fs_type,
+        cow_capable,
+        jj_installed,
+        jj_repo,
+    }
+}
+
+#[cfg(windows)]
+fn detect_fs(room_root: &Path) -> (String, bool) {
+    let path_str = room_root
+        .canonicalize()
+        .unwrap_or_else(|_| room_root.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    let clean = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
+    let Some(drive) = clean.get(..2).filter(|d| d.ends_with(':')) else {
+        return ("unknown".into(), false);
+    };
+    let mut cmd = crate::sys::hidden("fsutil");
+    cmd.args(["fsinfo", "volumeinfo", drive])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Ok(output) = cmd.output()
+        && output.status.success()
+    {
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if line.to_ascii_lowercase().contains("file system name")
+                && let Some((_, val)) = line.split_once(':')
+            {
+                let fs = val.trim().to_string();
+                let cow = fs.eq_ignore_ascii_case("ReFS");
+                return (fs, cow);
+            }
+        }
+    }
+    ("NTFS".into(), false)
+}
+
+#[cfg(target_os = "macos")]
+fn detect_fs(_room_root: &Path) -> (String, bool) {
+    ("APFS".into(), true)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn detect_fs(_room_root: &Path) -> (String, bool) {
+    if let Ok(mounts) = std::fs::read_to_string("/proc/mounts") {
+        for fs in ["btrfs", "zfs", "xfs"] {
+            if mounts.contains(&format!(" {fs} ")) {
+                return (fs.to_string(), true);
+            }
+        }
+    }
+    ("ext4".into(), false)
+}
+
+/// Create a Jujutsu (`jj`) workspace at `.trio/worktrees/<name>` when `.jj/` exists.
+pub fn create_jj_workspace(room_root: &Path, name: &str) -> Result<WorktreeInfo, String> {
+    let clean = name.trim();
+    if clean.is_empty()
+        || clean.len() > 48
+        || !clean
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("workspace name must be 1-48 ASCII letters, digits, '-' or '_'".into());
+    }
+    if !room_root.join(".jj").is_dir() {
+        return Err("not a Jujutsu repository (missing .jj/)".into());
+    }
+    let Some(jj) = crate::pty::find_on_path("jj") else {
+        return Err("jj is not installed on PATH".into());
+    };
+    let wt_dir = room_root.join(".trio").join("worktrees").join(clean);
+    if wt_dir.exists() {
+        return Err(format!("workspace '{clean}' already exists"));
+    }
+    if let Some(parent) = wt_dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut cmd = crate::sys::hidden(jj);
+    cmd.args(["workspace", "add", "--name", clean])
+        .arg(&wt_dir)
+        .current_dir(room_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = cmd.output().map_err(|e| format!("jj failed: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(WorktreeInfo {
+        path: wt_dir.to_string_lossy().replace('\\', "/"),
+        branch: format!("jj:{clean}"),
+        head: String::new(),
+        is_main: false,
+    })
+}
+
 fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
     crate::sys::is_reparse_meta(meta)
 }

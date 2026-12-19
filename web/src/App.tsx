@@ -16,7 +16,7 @@ import { PAGE_ROUTES, parseHash, viewLabel, type AppView, type NavView } from '.
 import { Markdown } from './Detail';
 import { State, Who } from './glyph';
 import { morph, unmorph } from './motion';
-import { STATE_LABEL, components, steer, fetchDetail, nameOf, setPaused, timeLabel, useSnapshot, type Message, type Snapshot } from './api';
+import { STATE_LABEL, components, steer, fetchConfig, fetchDetail, nameOf, setPaused, timeLabel, useSnapshot, type Message, type Snapshot } from './api';
 
 type Panel = { kind: 'message'; m: Message; key: string } | (Pick & { key: string }) | null;
 type View = AppView;
@@ -29,6 +29,7 @@ export default function App() {
   const [panel, setPanel] = useState<Panel>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [ideFile, setIdeFile] = useState<string | undefined>(undefined);
+  const [ecoMode, setEcoMode] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [sbCollapsed, setSbCollapsed] = useState(() =>
@@ -72,6 +73,20 @@ export default function App() {
     return () => document.removeEventListener('keydown', onKey);
   }, [sbCollapsed]);
 
+  useEffect(() => {
+    if (!snap?.room) return;
+    let alive = true;
+    fetchConfig().then((c) => { if (alive) setEcoMode(Boolean(c.eco_mode)); }).catch(() => {});
+    return () => { alive = false; };
+  }, [snap?.room]);
+
+  const maxCtxUsed = snap
+    ? Object.values(snap.usage ?? {}).reduce((best, u) => {
+        const wMax = (u.windows ?? []).reduce((m, w) => Math.max(m, w.used ?? 0), 0);
+        return Math.max(best, wMax);
+      }, 0)
+    : 0;
+
   if (view === 'setup' || view === 'home') {
     return <SetupPage initialMode={view} onDone={() => setView('chat')} />;
   }
@@ -104,6 +119,21 @@ export default function App() {
             <span className="top-crumb">{viewLabel(navView)}</span>
           </div>
           <div className="top-slim-right">
+            {ecoMode && (
+              <button type="button" className="top-pill" title="Eco Mode enabled (routing advice active)" onClick={() => setView('settings')}>
+                eco
+              </button>
+            )}
+            {maxCtxUsed > 0 && (
+              <button
+                type="button"
+                className={`top-pill ${maxCtxUsed >= 0.75 ? 'paused' : ''}`}
+                title="Peak context / limit window usage — click for Metrics"
+                onClick={() => setView('metrics')}
+              >
+                ctx {Math.round(maxCtxUsed * 100)}%
+              </button>
+            )}
             <button
               type="button"
               className={`top-pill ${snap.paused ? 'paused' : ''}`}
@@ -143,7 +173,19 @@ export default function App() {
               onOpenFile={(rel) => { setIdeFile(rel); setView('files'); }}
             />
           ) : navView === 'files' ? (
-            <FilesPage room={snap.room} token={snap.token} initialFile={ideFile} />
+            <FilesPage
+              room={snap.room}
+              token={snap.token}
+              initialFile={ideFile}
+              onSendToChat={(text) => {
+                setDrafts((prev) => ({
+                  ...prev,
+                  [snap.room]: `${prev[snap.room] ? prev[snap.room] + ' ' : ''}${text}`,
+                }));
+                setView('chat');
+                requestAnimationFrame(() => composer.current?.focus());
+              }}
+            />
           ) : navView === 'tools' ? (
             <ToolsPage room={snap.room} token={snap.token} />
           ) : navView === 'metrics' ? (

@@ -440,19 +440,23 @@ export const fetchContext = (query: string, budget = 4000, signal?: AbortSignal)
 
 export interface SafeConfig {
   shared_cache: boolean;
+  eco_mode?: boolean;
   hop_budget: number;
   cache_ttl: string;
   local_keep_alive: string;
   disabled_tools: string[];
+  toolchains?: ToolchainCfg;
 }
 
 export interface SafeConfigPatch {
   shared_cache?: boolean;
+  eco_mode?: boolean;
   hop_budget?: number;
   cache_ttl?: string;
   local_keep_alive?: string;
   disabled_tools?: string[];
   toggle_tool?: { name: string; enabled: boolean };
+  toolchains?: ToolchainCfg;
 }
 
 export const fetchConfig = (signal?: AbortSignal) => fetchJson<SafeConfig>('/api/config', signal);
@@ -517,6 +521,7 @@ export interface WorktreesResponse {
     enabled: boolean;
     entries: { env: string; path: string; exists: boolean }[];
   } | null;
+  storage_env?: StorageEnvInfo;
 }
 
 export const fetchWorktrees = (signal?: AbortSignal) => fetchJson<WorktreesResponse>('/api/worktrees', signal);
@@ -739,4 +744,116 @@ export const fetchLspStatus = (signal?: AbortSignal) =>
 export function wsUrl(pathWithQuery: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}${pathWithQuery}`;
+}
+
+export interface DiffFileEntry {
+  path: string;
+  status: string;
+  added: number;
+  removed: number;
+  base: string;
+  modified: string;
+}
+
+export const fetchDiffFiles = (signal?: AbortSignal) =>
+  fetchJson<{ files: DiffFileEntry[] }>('/api/diff/files', signal).then((r) => r.files);
+
+export interface StorageEnvInfo {
+  fs_type: string;
+  cow_capable: boolean;
+  jj_installed: boolean;
+  jj_repo: boolean;
+}
+
+export interface ToolchainCfg {
+  python?: string | null;
+  rust?: string | null;
+  node?: string | null;
+  go?: string | null;
+  java?: string | null;
+  cc?: string | null;
+}
+
+export interface DetectedToolchain {
+  kind: string;
+  label: string;
+  path: string;
+  version: string;
+  source: string;
+}
+
+export interface RunConfig {
+  name: string;
+  command: string;
+  source: string;
+}
+
+export interface ExternalIde {
+  id: string;
+  label: string;
+  available: boolean;
+}
+
+export interface ImportedTheme {
+  id: string;
+  name: string;
+  source: string;
+  background: string;
+  foreground: string;
+  accent: string;
+  keyword: string;
+  string: string;
+  comment: string;
+}
+
+export interface ToolchainsResponse {
+  detected: DetectedToolchain[];
+  selected: ToolchainCfg;
+  run_configs: RunConfig[];
+}
+
+export interface ExtensionsResponse {
+  themes: ImportedTheme[];
+  run_configs: RunConfig[];
+  external_ides: ExternalIde[];
+}
+
+export const fetchToolchains = (signal?: AbortSignal) =>
+  fetchJson<ToolchainsResponse>('/api/toolchains', signal);
+
+export const fetchExtensions = (signal?: AbortSignal) =>
+  fetchJson<ExtensionsResponse>('/api/extensions', signal);
+
+export async function importThemeAsset(
+  token: string,
+  kind: 'vscode-theme' | 'jetbrains-icls',
+  name: string,
+  content: string,
+): Promise<{ theme: ImportedTheme }> {
+  const r = await fetch('/api/extensions/import', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token, kind, name, content }),
+  });
+  if (!r.ok) throw new Error((await r.text()) || `import failed (${r.status})`);
+  return r.json();
+}
+
+export async function openInExternalIde(
+  token: string,
+  ide: string,
+  path: string,
+  line: number,
+): Promise<string> {
+  return post('/api/extensions/open-ide', { token, ide, path, line });
+}
+
+export async function createJjWorkspace(token: string, name: string): Promise<{ worktrees: WorktreeInfo[] }> {
+  const r = await fetch('/api/worktrees', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token, action: 'jj-workspace', name }),
+  });
+  if (!r.ok) throw new Error((await r.text()) || `jj workspace failed (${r.status})`);
+  return r.json();
 }

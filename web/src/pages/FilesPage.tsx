@@ -1,20 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  createJjWorkspace,
   createWorktree,
+  fetchDiffFiles,
+  fetchExtensions,
   fetchGitDiff,
   fetchLspStatus,
   fetchMarkdownFile,
   fetchMarkdownList,
   fetchPrStatus,
   fetchWorktrees,
+  openInExternalIde,
   pruneWorktrees,
   saveSourceFile,
+  type DiffFileEntry,
   type DiffView,
+  type ExternalIde,
   type LspServerStatus,
   type PrStatus,
+  type RunConfig,
   type WorktreesResponse,
 } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
+import { DiffReviewPane } from '../components/DiffReviewPane';
+import { QuickOpenModal } from '../components/QuickOpenModal';
 import { TerminalPane } from '../components/TerminalPane';
 import { Markdown } from '../Detail';
 import { LspConnection, lspLangForPath, type LspDiagnostic } from '../lspClient';
@@ -33,27 +42,35 @@ export function FilesPage({
   room,
   token,
   initialFile,
+  onSendToChat,
 }: {
   room: string;
   token: string;
   initialFile?: string;
+  onSendToChat?: (text: string) => void;
 }) {
   const [files, setFiles] = useState<CardState<string[]>>(initCard);
   const [pr, setPr] = useState<CardState<PrStatus>>(initCard);
   const [wt, setWt] = useState<CardState<WorktreesResponse>>(initCard);
   const [lspServers, setLspServers] = useState<LspServerStatus[]>([]);
+  const [runConfigs, setRunConfigs] = useState<RunConfig[]>([]);
+  const [externalIdes, setExternalIdes] = useState<ExternalIde[]>([]);
   const [filter, setFilter] = useState('');
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activePath, setActivePath] = useState('');
+  const [splitPath, setSplitPath] = useState('');
   const [previewMd, setPreviewMd] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [quickOpen, setQuickOpen] = useState(false);
 
   const [toolOpen, setToolOpen] = useState(true);
   const [toolTab, setToolTab] = useState<ToolTab>('worktrees');
   const [termCwd, setTermCwd] = useState('');
+  const [pendingCmd, setPendingCmd] = useState<{ cmd: string; seq: number } | null>(null);
   const [diffView, setDiffView] = useState<DiffView | null>(null);
+  const [diffFiles, setDiffFiles] = useState<DiffFileEntry[]>([]);
   const [diffBusy, setDiffBusy] = useState(false);
   const [newWtName, setNewWtName] = useState('');
   const [wtBusy, setWtBusy] = useState(false);
@@ -62,6 +79,11 @@ export function FilesPage({
   const [jumpToLine, setJumpToLine] = useState<{ line: number; col?: number; seq: number } | null>(null);
   const lspConnsRef = useRef<Map<string, LspConnection>>(new Map());
   const [activeLspConn, setActiveLspConn] = useState<LspConnection | null>(null);
+  const lastShiftRef = useRef(0);
+
+  const keymapPreset = (typeof localStorage !== 'undefined' && localStorage.getItem('trio_keymap') === 'jetbrains')
+    ? 'jetbrains'
+    : 'vscode';
 
   const loadAcRef = useRef<AbortController | null>(null);
 
@@ -76,6 +98,12 @@ export function FilesPage({
       runCard((sig) => fetchMarkdownList(sig).then((r) => r.files), setFiles, ac.signal),
       runCard(fetchWorktrees, setWt, ac.signal),
       fetchLspStatus(ac.signal).then(setLspServers).catch(() => {}),
+      fetchExtensions(ac.signal)
+        .then((ext) => {
+          setRunConfigs(ext.run_configs ?? []);
+          setExternalIdes((ext.external_ides ?? []).filter((i) => i.available));
+        })
+        .catch(() => {}),
     ]);
     if (!ac.signal.aborted) {
       await runCard(fetchPrStatus, setPr, ac.signal);
@@ -86,6 +114,27 @@ export function FilesPage({
     void loadMeta();
     return () => { loadAcRef.current?.abort(); };
   }, [loadMeta, room]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setQuickOpen(true);
+        return;
+      }
+      if (e.key === 'Shift' && !e.repeat) {
+        const now = Date.now();
+        if (now - lastShiftRef.current < 320) {
+          setQuickOpen(true);
+          lastShiftRef.current = 0;
+        } else {
+          lastShiftRef.current = now;
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     const conns = lspConnsRef.current;
@@ -128,6 +177,10 @@ export function FilesPage({
   const activeTab = useMemo(
     () => tabs.find((t) => t.path === activePath) ?? null,
     [tabs, activePath],
+  );
+  const splitTab = useMemo(
+    () => (splitPath ? tabs.find((t) => t.path === splitPath) ?? null : null),
+    [tabs, splitPath],
   );
   const isDirty = Boolean(activeTab && activeTab.content !== activeTab.saved);
   const isMarkdown = Boolean(activeTab && activeTab.path.toLowerCase().endsWith('.md'));
@@ -172,21 +225,24 @@ export function FilesPage({
       if (activePath === path) {
         setActivePath(next.length ? next[next.length - 1].path : '');
       }
+      if (splitPath === path) {
+        setSplitPath('');
+      }
       return next;
     });
   };
 
-  const updateActiveContent = (next: string) => {
-    setTabs((prev) => prev.map((t) => (t.path === activePath ? { ...t, content: next } : t)));
+  const updateTabContent = (path: string, next: string) => {
+    setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, content: next } : t)));
   };
 
-  const saveActive = useCallback(async () => {
-    if (!activeTab || saving) return;
+  const saveTab = useCallback(async (tab: OpenTab | null) => {
+    if (!tab || saving) return;
     setSaving(true);
     setErrMsg(null);
     setStatusMsg(null);
     try {
-      const saved = await saveSourceFile(token, activeTab.path, activeTab.content);
+      const saved = await saveSourceFile(token, tab.path, tab.content);
       setTabs((prev) =>
         prev.map((t) =>
           t.path === saved.path
@@ -200,7 +256,7 @@ export function FilesPage({
     } finally {
       setSaving(false);
     }
-  }, [activeTab, saving, token]);
+  }, [saving, token]);
 
   const loadDiff = async () => {
     setToolOpen(true);
@@ -208,8 +264,12 @@ export function FilesPage({
     setDiffBusy(true);
     setErrMsg(null);
     try {
-      const dv = await fetchGitDiff();
+      const [dv, df] = await Promise.all([
+        fetchGitDiff(),
+        fetchDiffFiles().catch(() => [] as DiffFileEntry[]),
+      ]);
       setDiffView(dv);
+      setDiffFiles(df);
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
     } finally {
@@ -226,12 +286,41 @@ export function FilesPage({
     try {
       const res = await createWorktree(token, name);
       setWt((prev) => ({
-        data: { worktrees: res.worktrees, cache: prev.data?.cache ?? null },
+        data: {
+          worktrees: res.worktrees,
+          cache: prev.data?.cache ?? null,
+          storage_env: prev.data?.storage_env,
+        },
         error: null,
         loading: false,
       }));
       setNewWtName('');
       setStatusMsg(`Created thin worktree trio-wt/${name}.`);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setWtBusy(false);
+    }
+  };
+
+  const onCreateJj = async () => {
+    const name = newWtName.trim();
+    if (!name || wtBusy) return;
+    setWtBusy(true);
+    setErrMsg(null);
+    try {
+      const res = await createJjWorkspace(token, name);
+      setWt((prev) => ({
+        data: {
+          worktrees: res.worktrees,
+          cache: prev.data?.cache ?? null,
+          storage_env: prev.data?.storage_env,
+        },
+        error: null,
+        loading: false,
+      }));
+      setNewWtName('');
+      setStatusMsg(`Created Jujutsu workspace jj:${name}.`);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -246,7 +335,11 @@ export function FilesPage({
     try {
       const res = await pruneWorktrees(token);
       setWt((prev) => ({
-        data: { worktrees: res.worktrees, cache: prev.data?.cache ?? null },
+        data: {
+          worktrees: res.worktrees,
+          cache: prev.data?.cache ?? null,
+          storage_env: prev.data?.storage_env,
+        },
         error: null,
         loading: false,
       }));
@@ -256,6 +349,21 @@ export function FilesPage({
     } finally {
       setWtBusy(false);
     }
+  };
+
+  const onRunConfig = (cmd: string) => {
+    if (!cmd) return;
+    setToolOpen(true);
+    setToolTab('terminal');
+    setPendingCmd((prev) => ({ cmd, seq: (prev?.seq ?? 0) + 1 }));
+    setStatusMsg(`Running: ${cmd}`);
+  };
+
+  const onOpenExternal = async (ideId: string) => {
+    if (!activeTab) return;
+    const err = await openInExternalIde(token, ideId, activeTab.path, 1);
+    if (err) setErrMsg(err);
+    else setStatusMsg(`Opened ${activeTab.path} in ${ideId}.`);
   };
 
   const dirtySet = useMemo(
@@ -268,16 +376,30 @@ export function FilesPage({
     [diagMap],
   );
 
+  const storageEnv = wt.data?.storage_env;
+
   return (
     <section className="view-pane ide-pane" aria-label="Files and IDE">
+      <QuickOpenModal
+        open={quickOpen}
+        files={files.data ?? []}
+        onSelect={(p) => void openFile(p)}
+        onClose={() => setQuickOpen(false)}
+      />
+
       <div className="ide-shell">
         <div className="ide-main">
           <aside className="ide-tree" aria-label="Project files">
             <div className="ide-tree-head">
               <span className="sb-label" style={{ padding: 0 }}>Project ({files.data?.length ?? 0})</span>
-              <button type="button" className="harness-badge harness-toggle" onClick={() => void loadMeta()}>
-                ↻
-              </button>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button type="button" className="harness-badge harness-toggle" title="Quick Open (Ctrl+P / Shift+Shift)" onClick={() => setQuickOpen(true)}>
+                  ⌕
+                </button>
+                <button type="button" className="harness-badge harness-toggle" onClick={() => void loadMeta()}>
+                  ↻
+                </button>
+              </div>
             </div>
             <input
               type="text"
@@ -325,6 +447,52 @@ export function FilesPage({
                 );
               })}
               <div className="ide-tabs-actions">
+                {runConfigs.length > 0 && (
+                  <select
+                    className="ide-mini-select"
+                    defaultValue=""
+                    aria-label="Run configuration"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      e.target.value = '';
+                      onRunConfig(val);
+                    }}
+                  >
+                    <option value="">▶ Run…</option>
+                    {runConfigs.map((rc) => (
+                      <option key={`${rc.source}:${rc.name}`} value={rc.command}>
+                        {rc.name} ({rc.source})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {activeTab && externalIdes.length > 0 && (
+                  <select
+                    className="ide-mini-select"
+                    defaultValue=""
+                    aria-label="Open in external IDE"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      e.target.value = '';
+                      if (val) void onOpenExternal(val);
+                    }}
+                  >
+                    <option value="">Open in…</option>
+                    {externalIdes.map((ide) => (
+                      <option key={ide.id} value={ide.id}>{ide.label}</option>
+                    ))}
+                  </select>
+                )}
+                {activeTab && (
+                  <button
+                    type="button"
+                    className="harness-badge harness-toggle"
+                    onClick={() => setSplitPath((p) => (p ? '' : activeTab.path))}
+                    title="Toggle side-by-side split editor"
+                  >
+                    {splitTab ? 'Unsplit' : 'Split'}
+                  </button>
+                )}
                 {activeLang && (
                   <span
                     className="harness-badge"
@@ -343,7 +511,7 @@ export function FilesPage({
                     type="button"
                     className="harness-badge harness-toggle"
                     disabled={saving || !isDirty}
-                    onClick={() => void saveActive()}
+                    onClick={() => void saveTab(activeTab)}
                   >
                     {saving ? 'Saving…' : isDirty ? 'Save (Ctrl+S)' : 'Saved'}
                   </button>
@@ -354,7 +522,7 @@ export function FilesPage({
             {errMsg && <p className="harness-err ide-banner" role="alert">{errMsg}</p>}
             {statusMsg && <p className="harness-muted ide-banner" role="status">{statusMsg}</p>}
 
-            <div className="ide-editor-stage">
+            <div className={`ide-editor-stage ${splitTab ? 'split' : ''}`}>
               {activeTab ? (
                 isMarkdown && previewMd ? (
                   <div className="ide-md-preview">
@@ -364,18 +532,42 @@ export function FilesPage({
                   <CodeEditor
                     path={activeTab.path}
                     value={activeTab.content}
-                    onChange={updateActiveContent}
-                    onSave={() => void saveActive()}
+                    onChange={(next) => updateTabContent(activeTab.path, next)}
+                    onSave={() => void saveTab(activeTab)}
                     lsp={activeLspConn}
                     diagnostics={diagMap[activeTab.path] ?? []}
                     jumpToLine={jumpToLine}
                     onNavigate={(targetPath, targetLine) => void openFile(targetPath, targetLine)}
+                    keymapPreset={keymapPreset}
+                    onSendSelection={onSendToChat ? ({ path, startLine, endLine }) => {
+                      const loc = startLine === endLine ? `${path}:L${startLine}` : `${path}:L${startLine}-L${endLine}`;
+                      onSendToChat(`@${loc}`);
+                    } : undefined}
                   />
                 )
               ) : (
                 <div className="ide-empty">
                   <p><strong>{room}</strong> — Lightweight CodeMirror 6 IDE</p>
-                  <p className="harness-muted">Select any file on the left to edit with syntax highlighting, LSP diagnostics, <code>F12</code> / <code>Ctrl+Click</code> go-to-definition, and atomic save (<code>Ctrl+S</code>).</p>
+                  <p className="harness-muted">Select any file or press <code>Ctrl+P</code> / <code>Shift+Shift</code>. Edit with LSP diagnostics, <code>F12</code> go-to-definition, <code>Ctrl+Shift+L</code> send selection to Chat, and atomic save (<code>Ctrl+S</code>).</p>
+                </div>
+              )}
+
+              {splitTab && (
+                <div className="ide-split-pane">
+                  <div className="ide-split-bar">
+                    <code>{splitTab.path}</code>
+                    <button type="button" className="ide-tab-x" aria-label="Close split pane" onClick={() => setSplitPath('')}>×</button>
+                  </div>
+                  <CodeEditor
+                    path={splitTab.path}
+                    value={splitTab.content}
+                    onChange={(next) => updateTabContent(splitTab.path, next)}
+                    onSave={() => void saveTab(splitTab)}
+                    lsp={activeLspConn}
+                    diagnostics={diagMap[splitTab.path] ?? []}
+                    onNavigate={(targetPath, targetLine) => void openFile(targetPath, targetLine)}
+                    keymapPreset={keymapPreset}
+                  />
                 </div>
               )}
             </div>
@@ -412,6 +604,7 @@ export function FilesPage({
                   worktrees={wt.data?.worktrees ?? []}
                   activeCwd={termCwd}
                   onChangeCwd={setTermCwd}
+                  pendingCommand={pendingCmd}
                 />
               )}
 
@@ -442,6 +635,18 @@ export function FilesPage({
               {toolTab === 'worktrees' && (
                 <div className="harness-grid">
                   <div>
+                    <div className="harness-row" style={{ marginBottom: 6 }}>
+                      {storageEnv && (
+                        <span className={`harness-badge ${storageEnv.cow_capable ? 'ok' : ''}`}>
+                          FS: {storageEnv.fs_type}{storageEnv.cow_capable ? ' (CoW)' : ''}
+                        </span>
+                      )}
+                      {storageEnv && (
+                        <span className="harness-badge">
+                          jj: {storageEnv.jj_repo ? 'active' : storageEnv.jj_installed ? 'installed' : 'not installed'}
+                        </span>
+                      )}
+                    </div>
                     <form className="harness-form" onSubmit={(e) => void onCreateWt(e)} style={{ marginBottom: 8 }}>
                       <input
                         type="text"
@@ -451,6 +656,9 @@ export function FilesPage({
                         aria-label="Worktree name"
                       />
                       <button type="submit" className="harness-btn" disabled={wtBusy || !newWtName.trim()}>Create</button>
+                      {storageEnv?.jj_repo && storageEnv.jj_installed && (
+                        <button type="button" className="harness-btn" disabled={wtBusy || !newWtName.trim()} onClick={() => void onCreateJj()}>jj ws</button>
+                      )}
                       <button type="button" className="harness-btn" disabled={wtBusy} onClick={() => void onPruneWt()}>Prune</button>
                     </form>
                     <ul className="harness-list">
@@ -487,6 +695,8 @@ export function FilesPage({
               {toolTab === 'diff' && (
                 diffBusy ? (
                   <p className="harness-muted">Loading working-tree diff…</p>
+                ) : diffFiles.length > 0 ? (
+                  <DiffReviewPane token={token} files={diffFiles} onSentNote={(m) => setStatusMsg(m)} />
                 ) : diffView ? (
                   <>
                     {diffView.stat && <pre className="harness-pre">{diffView.stat}</pre>}

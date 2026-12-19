@@ -9,14 +9,17 @@ export function TerminalPane({
   worktrees,
   activeCwd,
   onChangeCwd,
+  pendingCommand,
 }: {
   token: string;
   worktrees: WorktreeInfo[];
   activeCwd: string;
   onChangeCwd: (cwd: string) => void;
+  pendingCommand?: { cmd: string; seq: number } | null;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
   const [sessionSeq, setSessionSeq] = useState(0);
 
@@ -58,6 +61,7 @@ export function TerminalPane({
     setStatus('connecting');
     const ws = new WebSocket(wsUrl(`/ws/pty?${params.toString()}`));
     ws.binaryType = 'arraybuffer';
+    wsRef.current = ws;
 
     ws.onopen = () => {
       setStatus('connected');
@@ -100,10 +104,19 @@ export function TerminalPane({
       ro.disconnect();
       dataDisp.dispose();
       ws.close();
+      wsRef.current = null;
       term.dispose();
       termRef.current = null;
     };
   }, [token, activeCwd, sessionSeq]);
+
+  useEffect(() => {
+    if (!pendingCommand) return;
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(`${pendingCommand.cmd}\r`);
+    }
+  }, [pendingCommand]);
 
   return (
     <div className="ide-terminal-wrap">
