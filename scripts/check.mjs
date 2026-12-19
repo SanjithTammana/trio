@@ -11,7 +11,7 @@
 // (app/src/crawl.rs: it clicks every control on every screen) runs beside them, not after them.
 // Web: tsc, then the build. Per-test times go to target/check-times.jsonl, and the slowest tests
 // are printed, so slow ones are seen.
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync } from 'node:fs';
 
 // Modules most others depend on: a change there can break any test.
@@ -58,7 +58,7 @@ function run(name, cmd, cmdArgs, opts = {}) {
 // Anything a module filter cannot place (build script, the native app, manifests) runs it all.
 const wide = (f) => /^(build\.rs|Cargo\.(toml|lock)|app\/|tests\/)/.test(f);
 const rust = changed.filter((f) => /^(src|tests|app)\/.*\.rs$/.test(f) || wide(f));
-const web = changed.filter((f) => f.startsWith('web/'));
+const web = changed.filter((f) => f.startsWith('web/') || f === 'layout.tokens.json');
 
 if (rust.length) {
   const lint = run('clippy', 'cargo', ['clippy', '--release', '--workspace', '--all-targets', '--', '-D', 'warnings']);
@@ -73,31 +73,8 @@ if (rust.length) {
   const full = all || landing || mods.size > 1 || [...mods].some((m) => SHARED.has(m.split('::')[0])) || rust.some(wide);
   const filters = full ? [] : [...mods].map((m) => `${m}::`);
   const skipArgs = landing ? LANDING_SKIP.flatMap((t) => ['--skip', t]) : [];
-  // The crawler is the slowest test and mostly waits on frames: it runs in its own process while
-  // the rest of the suite runs. Build everything first (it needs the server binary), so the two
-  // cargo runs do not race to compile.
-  const crawls = !landing && (full || mods.has('crawl') || rust.some((f) => f.startsWith('app/')));
-  let crawl = null;
-  let crawlStart = 0;
-  if (crawls) {
-    // `cargo test` builds no bins: the crawler's server is built here, in the same profile.
-    const built = run('build server', 'cargo', ['build', '--release', '--bin', 'trio']);
-    if (built.ok) Object.assign(built, run('build tests', 'cargo', ['test', '--release', '--workspace', '--no-run']));
-    if (!built.ok) {
-      console.log(built.out.split('\n').filter((l) => /^error/.test(l)).slice(0, 20).join('\n'));
-      process.exit(1);
-    }
-    crawlStart = Date.now();
-    crawl = new Promise((resolve) => {
-      const c = spawn('cargo', ['test', '--release', '-p', 'trio-app', 'crawl::', '--', '--nocapture'], { env });
-      let out = '';
-      c.stdout.on('data', (d) => (out += d));
-      c.stderr.on('data', (d) => (out += d));
-      c.on('close', (code) => resolve({ ok: code === 0, out }));
-    });
-  }
   const label = landing ? '(landing)' : full ? '(all)' : filters.join(' ');
-  const t = run(`tests ${label}`, 'cargo', ['test', '--release', '--workspace', ...filters, '--', '--skip', 'crawl::', ...skipArgs, '-Z', 'unstable-options', '--format', 'json', '--report-time']);
+  const t = run(`tests ${label}`, 'cargo', ['test', '--release', '--workspace', ...filters, '--', ...skipArgs, '-Z', 'unstable-options', '--format', 'json', '--report-time']);
   const tests = t.out.split('\n').filter((l) => l.startsWith('{')).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((e) => e && e.type === 'test' && e.event !== 'started');
   const failed = tests.filter((e) => e.event === 'failed');
   for (const f of failed) console.log(`  failed: ${f.name}\n${(f.stdout || '').split('\n').slice(-8).join('\n')}`);
@@ -105,13 +82,6 @@ if (rust.length) {
   const timed = tests.filter((e) => e.exec_time != null).sort((a, b) => b.exec_time - a.exec_time);
   console.log(`  ${tests.length - failed.length}/${tests.length} passed; slowest:`);
   for (const e of timed.slice(0, 5)) console.log(`    ${e.exec_time.toFixed(2)}s  ${e.name}`);
-  if (crawl) {
-    const c = await crawl;
-    results.push({ name: 'control crawl', ok: c.ok, secs: 0 });
-    console.log(`${c.ok ? 'ok  ' : 'FAIL'} ${((Date.now() - crawlStart) / 1000).toFixed(1).padStart(6)}s  control crawl (beside the tests)`);
-    const keep = (l) => /^crawl |^\[|problems|panicked/.test(l) && !l.includes('note, no visible change');
-    for (const l of c.out.split('\n').filter(keep)) console.log(`  ${l}`);
-  }
   mkdirSync('target', { recursive: true });
   appendFileSync('target/check-times.jsonl', timed.map((e) => JSON.stringify({ at: new Date().toISOString(), name: e.name, secs: e.exec_time })).join('\n') + '\n');
   if (all) {
@@ -128,6 +98,7 @@ if (rust.length) {
   }
 }
 if (web.length) {
+  run('layout tokens', 'node', ['scripts/sync-layout-tokens.mjs', '--check']);
   run('tsc', 'npx', ['tsc', '--noEmit', '-p', '.'], { cwd: 'web' });
   run('web build', 'npm', ['run', 'build'], { cwd: 'web' });
 }

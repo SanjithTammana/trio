@@ -1,0 +1,38 @@
+{
+  "$schema": "https://tr.designtokens.org/format/",
+  "layout": {
+    "chatCol": {
+      "$type": "clamp",
+      "$description": "Chat stream and composer inner column width",
+      "$value": { "min": "300px", "preferred": "88cqw", "max": "1040px" }
+    },
+    "detailPanel": {
+      "$type": "clamp",
+      "$description": "Split-pane detail drawer width",
+      "$value": { "min": "300px", "preferred": "36cqw", "max": "520px" }
+    },
+    "setupCard": {
+      "$type": "clamp",
+      "$description": "Setup and home card container width",
+      "$value": { "min": "280px", "preferred": "92cqw", "max": "680px" }
+    },
+    "composerMaxH": {
+      "$type": "clamp",
+      "$description": "Composer textarea maximum auto-grow height",
+      "$value": { "min": "72px", "preferred": "28vh", "max": "260px" }
+    }
+  },
+  "breakpoint": {
+    "$type": "dimension",
+    "hideRoom": { "$value": "480px" },
+    "compactHeader": { "$value": "720px" },
+    "overlayPanel": { "$value": "760px" }
+  },
+  "spacing": {
+    "$type": "dimension",
+    "xs": { "$value": "4px" },
+    "sm": { "$value": "8px" },
+    "md": { "$value": "14px" },
+    "lg": { "$value": "20px" }
+  }
+}

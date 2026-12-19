@@ -18,18 +18,7 @@ pub struct Speaker {
 impl Speaker {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel::<Cmd>();
-        if crate::effects::recording() {
-            // Under the control crawler: what would be said is noted, nothing is spoken.
-            std::thread::spawn(move || {
-                for c in rx {
-                    if let Cmd::Say(t) = c {
-                        crate::effects::outside(&format!("speak {t}"), || (), || ());
-                    }
-                }
-            });
-        } else {
-            std::thread::spawn(move || run(rx));
-        }
+        std::thread::spawn(move || run(rx));
         Self { tx }
     }
 

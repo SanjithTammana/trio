@@ -116,20 +116,62 @@ try {
   assert.ok(removed, 'workspace group did not disappear after remove');
   console.log('ok  workflow 3: Harness cards zero errors + Workspace Group create/verify/remove');
 
-  // Workflow 4: 900x700 (.room-name visible) & 320x640 (zero horizontal overflow)
+  // Workflow 4: ReDeCheck-style 9-width geometric invariant sweep across Chat, Map, Harness, and #setup
+  const WIDTHS = [320, 380, 420, 480, 640, 720, 760, 1280, 1920];
+  const sweepCheck = (label) => evalJs(`(() => {
+    const issues = [];
+    const overflow = document.documentElement.scrollWidth - window.innerWidth;
+    if (overflow > 1) issues.push('overflow:' + overflow + 'px');
+    const visible = (el) => {
+      const s = getComputedStyle(el);
+      if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const controls = Array.from(document.querySelectorAll('.top button, .composer button, .composer textarea, .views button, .setup-card button, .setup-card input')).filter(visible);
+    for (const el of controls) {
+      const r = el.getBoundingClientRect();
+      if (r.right > window.innerWidth + 1) issues.push('clipped:' + (el.textContent || el.getAttribute('aria-label') || el.tagName).trim().slice(0, 24) + '@' + Math.round(r.right) + '>' + window.innerWidth);
+    }
+    const groups = ['.views', '.composer .tools', '.setup-pills'];
+    for (const g of groups) {
+      for (const container of document.querySelectorAll(g)) {
+        const items = Array.from(container.querySelectorAll(':scope > button')).filter(visible);
+        for (let i = 0; i < items.length; i++) {
+          const a = items[i].getBoundingClientRect();
+          for (let j = i + 1; j < items.length; j++) {
+            const b = items[j].getBoundingClientRect();
+            const ix = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            if (ix > 2 && iy > 2) issues.push('overlap:' + g);
+          }
+        }
+      }
+    }
+    return issues;
+  })()`);
+
+  const views = [
+    { name: 'chat', nav: () => evalJs(`location.hash='#chat';`) },
+    { name: 'map', nav: () => evalJs(`location.hash='#map';`) },
+    { name: 'harness', nav: () => evalJs(`location.hash='#harness';`) },
+    { name: 'setup', nav: () => evalJs(`location.hash='#setup';`) },
+  ];
+  for (const w of WIDTHS) {
+    ab(['set', 'viewport', String(w), '700']);
+    for (const v of views) {
+      v.nav();
+      await new Promise((r) => setTimeout(r, 120));
+      const issues = sweepCheck(`${v.name}@${w}`);
+      assert.deepEqual(issues, [], `ReDeCheck failure on ${v.name} @ ${w}px: ${JSON.stringify(issues)}`);
+    }
+  }
+  evalJs(`location.hash='#chat';`);
   ab(['set', 'viewport', '900', '700']);
-  await new Promise((r) => setTimeout(r, 250));
+  await new Promise((r) => setTimeout(r, 150));
   const roomVisible = evalJs(`getComputedStyle(document.querySelector('.room-name')).display !== 'none'`);
   assert.equal(roomVisible, true, '.room-name should be visible at 900px');
-  ab(['set', 'viewport', '320', '640']);
-  await new Promise((r) => setTimeout(r, 300));
-  const hOverflow = evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
-  assert.ok(Number(hOverflow) <= 4, `Harness overflowed horizontally at 320px by ${hOverflow}px`);
-  evalJs(`document.getElementById('tab-chat').click()`);
-  await new Promise((r) => setTimeout(r, 250));
-  const cOverflow = evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
-  assert.ok(Number(cOverflow) <= 4, `Chat overflowed horizontally at 320px by ${cOverflow}px`);
-  console.log('ok  workflow 4: 900x700 & 320x640 responsive reflow (zero horizontal overflow)');
+  console.log('ok  workflow 4: ReDeCheck 9-width sweep (320..1920px x 4 views, zero overflow/overlap/clip)');
 
   console.log('WEB E2E BROWSER GREEN');
 } finally {

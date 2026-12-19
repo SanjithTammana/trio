@@ -6,16 +6,26 @@ import { flushSync } from 'react-dom';
 import { Chat } from './Chat';
 import { Graph, type Pick } from './Graph';
 import { Harness } from './Harness';
+import { Setup } from './Setup';
+import { isNative, nativeBridge } from './native-bridge';
 import { Markdown } from './Detail';
 import { State, Who } from './glyph';
 import { morph, unmorph } from './motion';
 import { STATE_LABEL, components, decideGate, liveLine, steer, fetchDetail, findModel, fetchModels, fetchRooms, hhmm, openRoom, lanes, nameOf, setAgentModel, setPaused, timeLabel, usageSource, usageWhy, useSnapshot, type Catalogs, type Gate, type Message, type RoomSummary, type Snapshot, type Usage } from './api';
 
 type Panel = { kind: 'message'; m: Message; key: string } | (Pick & { key: string }) | null;
-type View = 'chat' | 'map' | 'harness';
+type View = 'chat' | 'map' | 'harness' | 'setup' | 'home';
 
 const parseHash = (): View =>
-  location.hash === '#map' ? 'map' : location.hash === '#harness' ? 'harness' : 'chat';
+  location.hash === '#map'
+    ? 'map'
+    : location.hash === '#harness'
+      ? 'harness'
+      : location.hash === '#setup'
+        ? 'setup'
+        : location.hash === '#home'
+          ? 'home'
+          : 'chat';
 
 const keyOf = (p: Pick) => `${p.kind === 'component' ? 'c' : p.kind === 'branch' ? 'b' : 'i'}:${p.id}`;
 
@@ -70,6 +80,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [island]);
 
+  if (view === 'setup' || view === 'home') {
+    return <Setup initialMode={view} onDone={() => setView('chat')} />;
+  }
   if (!snap) return <div className="boot">connecting…</div>;
   const me = snap.me;
 
@@ -354,6 +367,17 @@ function Projects({ room, token }: { room: string; token: string }) {
             </button>
           ))}
           {error && <p className="err">{error}</p>}
+          {isNative() && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                nativeBridge.openHome().then((r) => { window.location.href = r.url; }).catch(() => {});
+              }}
+            >
+              <span className="pn"><b>Rooms &amp; Setup</b></span>
+            </button>
+          )}
           <p className="muted hint">Add one: <code>trio open &lt;folder&gt;</code>. Link more repos: <code>trio link &lt;room&gt; &lt;repo&gt;</code></p>
         </div>
       )}

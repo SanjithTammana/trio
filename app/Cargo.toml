@@ -12,11 +12,12 @@ name = "trio-app"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "accesskit", "clipboard"] }
+wry = "0.58"
+tao = "0.38"
+rust-embed = "8.14.0"
+mime_guess = "2.0.5"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
-png = "0.18.1"
 # Dictation on the device (the `dictation` feature): microphone, whisper.cpp, and the model's checksum.
 cpal = { version = "0.18.2", optional = true }
 whisper-rs = { version = "0.16.0", optional = true }
@@ -27,17 +28,10 @@ sha2 = { version = "0.10.9", optional = true }
 # on; macOS (microphone usage description) and Linux (ALSA) are postponed past the MVP.
 dictation = ["dep:cpal", "dep:whisper-rs", "dep:sha2"]
 
-# Linux needs a windowing backend compiled in; system packages alone cannot enable one.
-[target.'cfg(target_os = "linux")'.dependencies]
-eframe = { version = "0.37.0", default-features = false, features = ["x11", "wayland"] }
-
 # The native folder picker on the home screen. Linux types a path instead (no GTK or portal dependency).
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 rfd = { version = "0.18", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
 windows = { version = "0.62.2", features = ["Win32_Media_Speech", "Win32_System_Com"] }
-
-[dev-dependencies]
-egui_kittest = { version = "0.37.0", features = ["eframe"] }
