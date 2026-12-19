@@ -19,7 +19,7 @@
     "setupCard": {
       "$type": "clamp",
       "$description": "Setup and home card container width",
-      "$value": { "min": "280px", "preferred": "92cqw", "max": "680px" }
+      "$value": { "min": "280px", "preferred": "92cqw", "max": "920px" }
     },
     "composerMaxH": {
       "$type": "clamp",

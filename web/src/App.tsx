@@ -5,45 +5,21 @@ import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Chat } from './Chat';
 import { Graph, type Pick } from './Graph';
-import { Setup } from './Setup';
-import { Sidebar, type NavView } from './components/Sidebar';
-import { FilesView } from './views/FilesView';
-import { ToolsView } from './views/ToolsView';
-import { MetricsView } from './views/MetricsView';
-import { HygieneView } from './views/HygieneView';
-import { SettingsView } from './views/SettingsView';
+import { Sidebar } from './components/Sidebar';
+import { SetupPage } from './pages/SetupPage';
+import { FilesPage } from './pages/FilesPage';
+import { ToolsPage } from './pages/ToolsPage';
+import { MetricsPage } from './pages/MetricsPage';
+import { HygienePage } from './pages/HygienePage';
+import { SettingsPage } from './pages/SettingsPage';
+import { PAGE_ROUTES, parseHash, viewLabel, type AppView, type NavView } from './pages/routes';
 import { Markdown } from './Detail';
 import { State, Who } from './glyph';
 import { morph, unmorph } from './motion';
 import { STATE_LABEL, components, steer, fetchDetail, nameOf, setPaused, timeLabel, useSnapshot, type Message, type Snapshot } from './api';
 
 type Panel = { kind: 'message'; m: Message; key: string } | (Pick & { key: string }) | null;
-type View = NavView | 'setup' | 'home';
-
-const VIEW_LABELS: Record<NavView, string> = {
-  chat: 'Chat',
-  map: 'Map',
-  files: 'Files & Diff',
-  tools: 'Tools & MCP',
-  metrics: 'Metrics & OTLP',
-  hygiene: 'Hygiene & Map',
-  settings: 'Settings',
-};
-
-const parseHash = (): View => {
-  switch (location.hash) {
-    case '#map': return 'map';
-    case '#files': return 'files';
-    case '#tools': return 'tools';
-    case '#metrics': return 'metrics';
-    case '#hygiene':
-    case '#harness': return 'hygiene';
-    case '#settings': return 'settings';
-    case '#setup': return 'setup';
-    case '#home': return 'home';
-    default: return 'chat';
-  }
-};
+type View = AppView;
 
 const keyOf = (p: Pick) => `${p.kind === 'component' ? 'c' : p.kind === 'branch' ? 'b' : 'i'}:${p.id}`;
 
@@ -86,20 +62,17 @@ export default function App() {
       }
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === '/') { e.preventDefault(); setView('chat'); requestAnimationFrame(() => composer.current?.focus()); }
-      else if (e.key === 'c') setView('chat');
-      else if (e.key === 'g') setView('map');
-      else if (e.key === 'f') setView('files');
-      else if (e.key === 't') setView('tools');
-      else if (e.key === 'm') setView('metrics');
-      else if (e.key === 'h') setView('hygiene');
-      else if (e.key === 's') setView('settings');
+      else {
+        const hit = PAGE_ROUTES.find((r) => r.shortcut === e.key);
+        if (hit) setView(hit.id);
+      }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [sbCollapsed]);
 
   if (view === 'setup' || view === 'home') {
-    return <Setup initialMode={view} onDone={() => setView('chat')} />;
+    return <SetupPage initialMode={view} onDone={() => setView('chat')} />;
   }
   if (!snap) return <div className="boot">connecting…</div>;
   const me = snap.me;
@@ -127,7 +100,7 @@ export default function App() {
             >
               {sbCollapsed ? '»' : '«'}
             </button>
-            <span className="top-crumb">{VIEW_LABELS[navView]}</span>
+            <span className="top-crumb">{viewLabel(navView)}</span>
           </div>
           <div className="top-slim-right">
             <button
@@ -164,15 +137,15 @@ export default function App() {
           ) : navView === 'map' ? (
             <Graph snap={snap} selected={panel && panel.kind !== 'message' ? panel.key : null} onSelect={(p, el, pointer) => open({ ...p, key: keyOf(p) }, el, pointer)} />
           ) : navView === 'files' ? (
-            <FilesView room={snap.room} />
+            <FilesPage room={snap.room} />
           ) : navView === 'tools' ? (
-            <ToolsView room={snap.room} token={snap.token} />
+            <ToolsPage room={snap.room} token={snap.token} />
           ) : navView === 'metrics' ? (
-            <MetricsView room={snap.room} />
+            <MetricsPage room={snap.room} />
           ) : navView === 'hygiene' ? (
-            <HygieneView room={snap.room} />
+            <HygienePage room={snap.room} />
           ) : (
-            <SettingsView room={snap.room} token={snap.token} />
+            <SettingsPage room={snap.room} token={snap.token} />
           )}
           {showPanel && panel && (
             <aside className="panel" aria-label="Details">

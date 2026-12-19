@@ -12,7 +12,7 @@ import {
 } from '../api';
 import { initCard, runCard, type CardState } from './shared';
 
-export function ToolsView({ room, token }: { room: string; token: string }) {
+export function ToolsPage({ room, token }: { room: string; token: string }) {
   const [tools, setTools] = useState<CardState<ToolInventory>>(initCard);
   const [automate, setAutomate] = useState<CardState<AutomateReport>>(initCard);
   const [config, setConfig] = useState<CardState<SafeConfig>>(initCard);
@@ -99,14 +99,14 @@ export function ToolsView({ room, token }: { room: string; token: string }) {
       </div>
 
       <div className="harness-grid">
-        <article className="harness-card harness-wide">
+        <article className="harness-card">
           <h3>Just-In-Time Trait Context Router</h3>
           <form className="harness-form" onSubmit={onResolve}>
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Preview routed skills & trait blocks (e.g. security audit gitleaks)"
+              placeholder="e.g. security audit gitleaks"
               aria-label="Context query"
             />
             <select value={budget} onChange={(e) => setBudget(Number(e.target.value))} aria-label="Token budget">
@@ -122,53 +122,22 @@ export function ToolsView({ room, token }: { room: string; token: string }) {
           {ctxError && <p className="harness-err" role="alert">{ctxError}</p>}
           {ctx && (
             <div className="harness-ctx">
-              <p className="harness-muted">
-                Result for <code>{ctx.query}</code> ({ctx.budget_tokens.toLocaleString()} tok budget):
-              </p>
               <div className="harness-stats">
-                <div><span>Loaded</span><strong>{ctx.est_tokens} / {ctx.budget_tokens} tok</strong></div>
+                <div><span>Loaded</span><strong>{ctx.est_tokens}/{ctx.budget_tokens}</strong></div>
                 <div><span>Saved</span><strong>{ctx.tokens_saved} tok</strong></div>
                 <div><span>Included</span><strong>{ctx.included.length}</strong></div>
-                <div><span>Skipped</span><strong>{ctx.skipped.length}</strong></div>
               </div>
               {ctx.included.length > 0 && (
                 <ul className="harness-list">
                   {ctx.included.map((item) => (
                     <li key={`${item.skill}:${item.block ?? 'core'}`}>
                       <code>{item.block ? `${item.skill} :: ${item.block}` : `${item.skill} (core)`}</code>
-                      <span className="harness-muted"> · score {item.score} · ~{item.est_tokens} tok</span>
+                      <span className="harness-muted"> · score {item.score}</span>
                     </li>
                   ))}
                 </ul>
               )}
             </div>
-          )}
-        </article>
-
-        <article className="harness-card">
-          <h3>Developer Tool Registry</h3>
-          {tools.error && <p className="harness-err" role="alert">{tools.error}</p>}
-          {tools.data ? (
-            <ul className="harness-list">
-              {tools.data.tools.map((t) => (
-                <li key={t.name}>
-                  <div className="harness-row">
-                    <span><strong>{t.name}</strong> <span className="harness-muted">({t.category})</span></span>
-                    <button
-                      type="button"
-                      disabled={saving || !config.data}
-                      className={`harness-badge harness-toggle ${!t.enabled ? 'is-off' : t.installed ? 'is-on' : ''}`}
-                      onClick={() => void toggleTool(t.name, !t.enabled)}
-                    >
-                      {!t.enabled ? 'disabled' : t.installed ? 'ready' : 'missing'}
-                    </button>
-                  </div>
-                  <div className="harness-muted">{t.purpose}</div>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            !tools.error && <p className="harness-muted">Probing tool catalog…</p>
           )}
         </article>
 
@@ -183,7 +152,7 @@ export function ToolsView({ room, token }: { room: string; token: string }) {
                     <div className="harness-row">
                       <span className="harness-badge">{s.count}x → {s.target}</span>
                       {s.est_saved_tokens > 0 && (
-                        <span className="harness-muted">~{s.est_saved_tokens.toLocaleString()} tok (${s.est_saved_usd.toFixed(4)})</span>
+                        <span className="harness-muted">~{s.est_saved_tokens.toLocaleString()} tok</span>
                       )}
                     </div>
                     <code>{s.pattern}</code>
@@ -196,6 +165,41 @@ export function ToolsView({ room, token }: { room: string; token: string }) {
             )
           ) : (
             !automate.error && <p className="harness-muted">Scanning room ledger…</p>
+          )}
+        </article>
+
+        <article className="harness-card harness-wide">
+          <div className="harness-row" style={{ marginBottom: 10 }}>
+            <h3 style={{ margin: 0 }}>Developer Tool Registry</h3>
+            {tools.data && (
+              <span className="harness-muted">
+                {tools.data.tools.filter((t) => t.installed).length} ready · {tools.data.tools.length} total
+              </span>
+            )}
+          </div>
+          {tools.error && <p className="harness-err" role="alert">{tools.error}</p>}
+          {tools.data ? (
+            <div className="tools-grid">
+              {tools.data.tools.map((t) => (
+                <div key={t.name} className="tool-tile">
+                  <div className="harness-row">
+                    <span><strong>{t.name}</strong></span>
+                    <button
+                      type="button"
+                      disabled={saving || !config.data}
+                      className={`harness-badge harness-toggle ${!t.enabled ? 'is-off' : t.installed ? 'is-on' : ''}`}
+                      onClick={() => void toggleTool(t.name, !t.enabled)}
+                    >
+                      {!t.enabled ? 'disabled' : t.installed ? 'ready' : 'missing'}
+                    </button>
+                  </div>
+                  <div className="harness-muted" style={{ fontSize: 11 }}>{t.category}</div>
+                  <div className="harness-muted">{t.purpose}</div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            !tools.error && <p className="harness-muted">Probing tool catalog…</p>
           )}
         </article>
       </div>

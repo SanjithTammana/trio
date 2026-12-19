@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchGitDiff,
   fetchMarkdownFile,
@@ -11,12 +11,14 @@ import {
 import { Markdown } from '../Detail';
 import { initCard, runCard, type CardState } from './shared';
 
-export function FilesView({ room }: { room: string }) {
+export function FilesPage({ room }: { room: string }) {
   const [files, setFiles] = useState<CardState<string[]>>(initCard);
   const [pr, setPr] = useState<CardState<PrStatus>>(initCard);
+  const [filter, setFilter] = useState('');
   const [selectedFile, setSelectedFile] = useState('');
   const [fileView, setFileView] = useState<FileView | null>(null);
   const [diffView, setDiffView] = useState<DiffView | null>(null);
+  const [rawMd, setRawMd] = useState(false);
   const [inspectorErr, setInspectorErr] = useState<string | null>(null);
   const [inspectorBusy, setInspectorBusy] = useState(false);
 
@@ -43,8 +45,16 @@ export function FilesView({ room }: { room: string }) {
     };
   }, [load, room]);
 
-  const openMarkdown = (relPath: string) => {
+  const filteredFiles = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    const list = files.data ?? [];
+    if (!q) return list;
+    return list.filter((f) => f.toLowerCase().includes(q));
+  }, [files.data, filter]);
+
+  const openFile = (relPath: string) => {
     setSelectedFile(relPath);
+    setRawMd(false);
     if (!relPath) {
       setFileView(null);
       return;
@@ -86,14 +96,22 @@ export function FilesView({ room }: { room: string }) {
       .finally(() => { if (!ac.signal.aborted) setInspectorBusy(false); });
   };
 
+  const isMarkdown = fileView ? fileView.path.toLowerCase().endsWith('.md') : false;
+  const codeLines = useMemo(
+    () => (fileView ? fileView.content.replace(/\r\n/g, '\n').split('\n') : []),
+    [fileView],
+  );
   const loading = files.loading || pr.loading;
 
   return (
-    <section className="view-pane" aria-label="Files and Diff">
+    <section className="view-pane" aria-label="Files and IDE">
       <div className="harness-head">
         <div>
-          <h2>Files &amp; Diff</h2>
-          <p className="harness-sub">Browse Markdown files, inspect the working tree git diff, and check PR / CI status for <code>{room}</code>.</p>
+          <h2>Files &amp; IDE</h2>
+          <p className="harness-sub">
+            Built-in code browser, Markdown preview, and working-tree diff for <code>{room}</code>
+            {files.data ? <> · <strong>{files.data.length}</strong> files</> : null}.
+          </p>
         </div>
         <div className="harness-form">
           <button type="button" className="harness-btn" disabled={loading || inspectorBusy} onClick={loadDiff}>
@@ -107,25 +125,20 @@ export function FilesView({ room }: { room: string }) {
 
       <div className="harness-grid">
         <article className="harness-card harness-wide">
-          <h3>GitHub PR &amp; CI</h3>
+          <div className="harness-row">
+            <h3 style={{ margin: 0 }}>GitHub PR &amp; CI</h3>
+            {pr.data && pr.data.open && <span className="harness-badge">{pr.data.state}</span>}
+          </div>
           {pr.error && <p className="harness-err" role="alert">{pr.error}</p>}
           {pr.data ? (
             pr.data.open ? (
-              <>
-                <div className="harness-row">
-                  <span><strong>#{pr.data.number}</strong> {pr.data.title}</span>
-                  <span className="harness-badge">{pr.data.state}</span>
-                </div>
-                <div className="harness-stats" style={{ marginTop: 8 }}>
-                  <div><span>CI Pass</span><strong>{pr.data.ci.passed}</strong></div>
-                  <div><span>CI Fail</span><strong>{pr.data.ci.failed}</strong></div>
-                  <div><span>Pending</span><strong>{pr.data.ci.pending}</strong></div>
-                  <div><span>Reviews</span><strong>{pr.data.reviews.length}</strong></div>
-                </div>
-                {pr.data.review_decision && (
-                  <p className="harness-muted">Decision: <strong>{pr.data.review_decision}</strong></p>
-                )}
-              </>
+              <div className="harness-row" style={{ marginTop: 8 }}>
+                <span><strong>#{pr.data.number}</strong> {pr.data.title}</span>
+                <span className="harness-muted">
+                  CI: {pr.data.ci.passed} pass · {pr.data.ci.failed} fail · {pr.data.ci.pending} pending
+                  {pr.data.review_decision ? ` · ${pr.data.review_decision}` : ''}
+                </span>
+              </div>
             ) : (
               <p className="harness-muted">No open PR for branch <code>{pr.data.branch}</code>.</p>
             )
@@ -135,42 +148,78 @@ export function FilesView({ room }: { room: string }) {
         </article>
 
         <article className="harness-card harness-wide">
-          <h3>Markdown &amp; Diff Inspector</h3>
+          <div className="harness-row" style={{ marginBottom: 10 }}>
+            <h3 style={{ margin: 0 }}>Code &amp; Diff Inspector</h3>
+            {fileView && isMarkdown && (
+              <button
+                type="button"
+                className="harness-badge harness-toggle"
+                onClick={() => setRawMd((v) => !v)}
+              >
+                {rawMd ? 'Preview Markdown' : 'View raw source'}
+              </button>
+            )}
+          </div>
           {(files.error || inspectorErr) && <p className="harness-err" role="alert">{files.error ?? inspectorErr}</p>}
           <div className="files-split">
-            <div className="files-list" aria-label="Markdown files">
-              {(files.data ?? []).length === 0 ? (
-                <p className="harness-muted">{files.loading ? 'Scanning files…' : 'No Markdown files found.'}</p>
-              ) : (
-                (files.data ?? []).map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    className={selectedFile === f ? 'on' : ''}
-                    onClick={() => openMarkdown(f)}
-                    title={f}
-                  >
-                    {f}
-                  </button>
-                ))
-              )}
+            <div className="files-sidebar">
+              <input
+                type="text"
+                className="files-filter"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="Filter files…"
+                aria-label="Filter files"
+              />
+              <div className="files-list" aria-label="Source files">
+                {filteredFiles.length === 0 ? (
+                  <p className="harness-muted">{files.loading ? 'Scanning repo…' : 'No matching files.'}</p>
+                ) : (
+                  filteredFiles.map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      className={selectedFile === f ? 'on' : ''}
+                      onClick={() => openFile(f)}
+                      title={f}
+                    >
+                      {f}
+                    </button>
+                  ))
+                )}
+              </div>
             </div>
-            <div style={{ minWidth: 0 }}>
+
+            <div className="files-body">
               {fileView ? (
-                <div>
-                  <p className="harness-muted"><code>{fileView.path}</code> ({fileView.bytes.toLocaleString()} bytes)</p>
-                  <Markdown text={fileView.content} />
-                </div>
+                <>
+                  <div className="harness-row" style={{ marginBottom: 8 }}>
+                    <code>{fileView.path}</code>
+                    <span className="harness-muted">{codeLines.length} lines · {fileView.bytes.toLocaleString()} bytes</span>
+                  </div>
+                  {isMarkdown && !rawMd ? (
+                    <Markdown text={fileView.content} />
+                  ) : (
+                    <div className="code-viewer" role="region" aria-label={fileView.path}>
+                      {codeLines.map((line, i) => (
+                        <div key={i} className="code-line">
+                          <span className="code-ln">{i + 1}</span>
+                          <span className="code-txt">{line || ' '}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
               ) : diffView ? (
-                <div>
-                  <p className="harness-muted">
+                <>
+                  <p className="harness-muted" style={{ marginTop: 0 }}>
                     Working tree diff{diffView.truncated ? ' (truncated at 256 KiB)' : ''}
                   </p>
                   {diffView.stat && <pre className="harness-pre">{diffView.stat}</pre>}
                   <pre className="harness-pre">{diffView.diff || 'Clean working tree (no unstaged diff).'}</pre>
-                </div>
+                </>
               ) : (
-                <p className="harness-muted">Select a Markdown file on the left or click <strong>View git diff</strong>.</p>
+                <p className="harness-muted">Select any source file on the left to inspect it, or click <strong>View git diff</strong>.</p>
               )}
             </div>
           </div>

@@ -12,18 +12,9 @@ import {
   type Snapshot,
 } from '../api';
 import { isNative, nativeBridge } from '../native-bridge';
+import { PAGE_ROUTES, type NavView } from '../pages/routes';
 
-export type NavView = 'chat' | 'map' | 'files' | 'tools' | 'metrics' | 'hygiene' | 'settings';
-
-const NAV_ITEMS: { id: NavView; label: string; key: string }[] = [
-  { id: 'chat', label: 'Chat', key: 'c' },
-  { id: 'map', label: 'Map', key: 'g' },
-  { id: 'files', label: 'Files & Diff', key: 'f' },
-  { id: 'tools', label: 'Tools & MCP', key: 't' },
-  { id: 'metrics', label: 'Metrics & OTLP', key: 'm' },
-  { id: 'hygiene', label: 'Hygiene & Map', key: 'h' },
-  { id: 'settings', label: 'Settings', key: 's' },
-];
+export type { NavView };
 
 export function Sidebar({
   snap,
@@ -155,7 +146,7 @@ export function Sidebar({
 
         <nav className="sb-section sb-nav" aria-label="Views">
           <span className="sb-label">Views</span>
-          {NAV_ITEMS.map((item) => (
+          {PAGE_ROUTES.map((item) => (
             <button
               key={item.id}
               id={`tab-${item.id}`}
@@ -168,7 +159,7 @@ export function Sidebar({
               }}
             >
               <span>{item.label}</span>
-              <kbd>{item.key}</kbd>
+              <kbd>{item.shortcut}</kbd>
             </button>
           ))}
         </nav>

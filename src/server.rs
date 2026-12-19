@@ -371,7 +371,7 @@ async fn files_list_api(State(app): State<Arc<App>>) -> Response {
     let root = app.room.lock().expect("room lock").root.clone();
     let res = tokio::task::spawn_blocking(move || {
         let _p = permit;
-        crate::files::list_markdown(&root)
+        crate::files::list_source_files(&root)
     })
     .await;
     match res {
@@ -396,7 +396,7 @@ async fn file_read_api(State(app): State<Arc<App>>, Query(params): Query<HashMap
     let rel_owned = rel.to_string();
     let res = tokio::task::spawn_blocking(move || {
         let _p = permit;
-        crate::files::read_markdown(&root, &rel_owned)
+        crate::files::read_source_file(&root, &rel_owned)
     })
     .await;
     match res {

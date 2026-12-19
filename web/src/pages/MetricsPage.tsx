@@ -11,7 +11,7 @@ import {
 } from '../api';
 import { fmtBytes, fmtPct, initCard, runCard, type CardState } from './shared';
 
-export function MetricsView({ room }: { room: string }) {
+export function MetricsPage({ room }: { room: string }) {
   const [spend, setSpend] = useState<CardState<SpendReport>>(initCard);
   const [cache, setCache] = useState<CardState<CacheReport>>(initCard);
   const [otel, setOtel] = useState<CardState<OtelReport>>(initCard);
@@ -67,7 +67,7 @@ export function MetricsView({ room }: { room: string }) {
             <>
               <div className="harness-stats">
                 <div><span>Cost</span><strong>${spend.data.total_cost_usd.toFixed(4)}</strong></div>
-                <div><span>Runs</span><strong>{spend.data.total_runs} ({spend.data.total_failed_runs} failed)</strong></div>
+                <div><span>Runs</span><strong>{spend.data.total_runs} ({spend.data.total_failed_runs}f)</strong></div>
                 <div><span>Cache Hit</span><strong>{fmtPct(spend.data.cache_hit_ratio)}</strong></div>
                 <div><span>Tokens</span><strong>{(spend.data.total_input_tokens + spend.data.total_output_tokens).toLocaleString()}</strong></div>
               </div>
@@ -107,7 +107,7 @@ export function MetricsView({ room }: { room: string }) {
               <p className="harness-muted">
                 Active: <strong>{cache.data.active_enabled ? 'enabled' : 'disabled'}</strong>
                 {' · '}Saved: <strong>{cache.data.enabled ? 'enabled' : 'disabled'}</strong>
-                {cache.data.restart_required && ' — Restart the room server to apply the saved change.'}
+                {cache.data.restart_required && ' — Restart room server to apply.'}
               </p>
               <ul className="harness-list">
                 {cache.data.entries.map((e) => (

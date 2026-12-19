@@ -13,7 +13,7 @@ import {
 } from '../api';
 import { initCard, runCard, type CardState } from './shared';
 
-export function SettingsView({ room, token }: { room: string; token: string }) {
+export function SettingsPage({ room, token }: { room: string; token: string }) {
   const [config, setConfig] = useState<CardState<SafeConfig>>(initCard);
   const [groups, setGroups] = useState<CardState<Record<string, GroupCfg>>>(initCard);
   const [version, setVersion] = useState<CardState<VersionInfo>>(initCard);
@@ -96,10 +96,7 @@ export function SettingsView({ room, token }: { room: string; token: string }) {
       <div className="harness-head">
         <div>
           <h2>Settings</h2>
-          <p className="harness-sub">
-            Room configuration and subproject workspace groups for <code>{room}</code>
-            {version.data ? <> · Trio <code>v{version.data.version}</code> (check updates: <code>trio update --check</code>, requires <code>gh</code>)</> : null}.
-          </p>
+          <p className="harness-sub">Room configuration, updates, and subproject workspace groups for <code>{room}</code>.</p>
         </div>
         <button type="button" className="harness-btn" disabled={loading} onClick={() => void load()}>
           {loading ? 'Refreshing…' : 'Refresh'}
@@ -156,6 +153,27 @@ export function SettingsView({ room, token }: { room: string; token: string }) {
           ) : (
             !config.error && <p className="harness-muted">Loading settings…</p>
           )}
+        </article>
+
+        <article className="harness-card">
+          <h3>Trio Environment &amp; Updates</h3>
+          <div className="harness-settings">
+            <div className="harness-setting-row">
+              <span>Current room</span>
+              <code>{room}</code>
+            </div>
+            <div className="harness-setting-row">
+              <span>Version</span>
+              <code>{version.data ? `v${version.data.version}` : '…'}</code>
+            </div>
+            <div className="harness-setting-row">
+              <span>Update check</span>
+              <code>trio update --check</code>
+            </div>
+            <p className="harness-muted" style={{ margin: 0 }}>
+              Uses GitHub CLI (<code>gh</code>) to check releases and update Trio in place without reinstalling manually.
+            </p>
+          </div>
         </article>
 
         <article className="harness-card harness-wide">
