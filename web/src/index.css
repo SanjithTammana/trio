@@ -681,12 +681,11 @@ button.bar:hover .lbl { text-decoration: underline; text-decoration-color: var(-
   white-space: nowrap;
 }
 .files-list button:hover, .files-list button.on { background: var(--sunk); color: var(--ink); }
-.msg-flat {
-  display: grid;
-  gap: 2px;
+.msg-flat, .msg-flat.msg, .msg-flat.sys {
+  display: block;
   max-width: var(--layout-chat-col);
   margin: 0 auto;
-  padding: 8px 16px;
+  padding: 6px 16px;
 }
 .msg-model {
   font-family: var(--mono);
