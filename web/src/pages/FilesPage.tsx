@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createWorktree,
   fetchGitDiff,
+  fetchLspStatus,
   fetchMarkdownFile,
   fetchMarkdownList,
   fetchPrStatus,
@@ -9,11 +10,14 @@ import {
   pruneWorktrees,
   saveSourceFile,
   type DiffView,
+  type LspServerStatus,
   type PrStatus,
   type WorktreesResponse,
 } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
+import { TerminalPane } from '../components/TerminalPane';
 import { Markdown } from '../Detail';
+import { LspConnection, lspLangForPath, type LspDiagnostic } from '../lspClient';
 import { initCard, runCard, type CardState } from './shared';
 
 type OpenTab = {
@@ -23,7 +27,7 @@ type OpenTab = {
   bytes: number;
 };
 
-type ToolTab = 'worktrees' | 'diff' | 'pr';
+type ToolTab = 'terminal' | 'problems' | 'worktrees' | 'diff' | 'pr';
 
 export function FilesPage({
   room,
@@ -37,6 +41,7 @@ export function FilesPage({
   const [files, setFiles] = useState<CardState<string[]>>(initCard);
   const [pr, setPr] = useState<CardState<PrStatus>>(initCard);
   const [wt, setWt] = useState<CardState<WorktreesResponse>>(initCard);
+  const [lspServers, setLspServers] = useState<LspServerStatus[]>([]);
   const [filter, setFilter] = useState('');
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activePath, setActivePath] = useState('');
@@ -47,10 +52,16 @@ export function FilesPage({
 
   const [toolOpen, setToolOpen] = useState(true);
   const [toolTab, setToolTab] = useState<ToolTab>('worktrees');
+  const [termCwd, setTermCwd] = useState('');
   const [diffView, setDiffView] = useState<DiffView | null>(null);
   const [diffBusy, setDiffBusy] = useState(false);
   const [newWtName, setNewWtName] = useState('');
   const [wtBusy, setWtBusy] = useState(false);
+
+  const [diagMap, setDiagMap] = useState<Record<string, LspDiagnostic[]>>({});
+  const [jumpToLine, setJumpToLine] = useState<{ line: number; col?: number; seq: number } | null>(null);
+  const lspConnsRef = useRef<Map<string, LspConnection>>(new Map());
+  const [activeLspConn, setActiveLspConn] = useState<LspConnection | null>(null);
 
   const loadAcRef = useRef<AbortController | null>(null);
 
@@ -64,6 +75,7 @@ export function FilesPage({
     await Promise.all([
       runCard((sig) => fetchMarkdownList(sig).then((r) => r.files), setFiles, ac.signal),
       runCard(fetchWorktrees, setWt, ac.signal),
+      fetchLspStatus(ac.signal).then(setLspServers).catch(() => {}),
     ]);
     if (!ac.signal.aborted) {
       await runCard(fetchPrStatus, setPr, ac.signal);
@@ -74,6 +86,37 @@ export function FilesPage({
     void loadMeta();
     return () => { loadAcRef.current?.abort(); };
   }, [loadMeta, room]);
+
+  useEffect(() => {
+    const conns = lspConnsRef.current;
+    return () => {
+      for (const c of conns.values()) c.dispose();
+      conns.clear();
+    };
+  }, [room]);
+
+  const roomRoot = useMemo(() => wt.data?.cache?.room, [wt.data]);
+
+  const activeLang = useMemo(() => (activePath ? lspLangForPath(activePath) : null), [activePath]);
+  const activeServer = useMemo(
+    () => (activeLang ? lspServers.find((s) => s.lang === activeLang) ?? null : null),
+    [activeLang, lspServers],
+  );
+
+  useEffect(() => {
+    if (!activeLang || !activeServer?.available || !token) {
+      setActiveLspConn(null);
+      return;
+    }
+    let conn = lspConnsRef.current.get(activeLang);
+    if (!conn) {
+      conn = new LspConnection(token, activeLang, roomRoot, (relPath, items) => {
+        setDiagMap((prev) => ({ ...prev, [relPath]: items }));
+      });
+      lspConnsRef.current.set(activeLang, conn);
+    }
+    setActiveLspConn(conn);
+  }, [activeLang, activeServer?.available, token, roomRoot]);
 
   const filteredFiles = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -89,7 +132,7 @@ export function FilesPage({
   const isDirty = Boolean(activeTab && activeTab.content !== activeTab.saved);
   const isMarkdown = Boolean(activeTab && activeTab.path.toLowerCase().endsWith('.md'));
 
-  const openFile = useCallback(async (relPath: string) => {
+  const openFile = useCallback(async (relPath: string, jumpLine?: number) => {
     if (!relPath) return;
     setErrMsg(null);
     setStatusMsg(null);
@@ -97,6 +140,9 @@ export function FilesPage({
     const existing = tabs.find((t) => t.path === relPath);
     if (existing) {
       setActivePath(relPath);
+      if (jumpLine !== undefined) {
+        setJumpToLine((prev) => ({ line: jumpLine, col: 0, seq: (prev?.seq ?? 0) + 1 }));
+      }
       return;
     }
     try {
@@ -107,6 +153,9 @@ export function FilesPage({
           : [...prev, { path: fv.path, content: fv.content, saved: fv.content, bytes: fv.bytes }],
       );
       setActivePath(fv.path);
+      if (jumpLine !== undefined) {
+        setJumpToLine((prev) => ({ line: jumpLine, col: 0, seq: (prev?.seq ?? 0) + 1 }));
+      }
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
     }
@@ -214,6 +263,11 @@ export function FilesPage({
     [tabs],
   );
 
+  const allDiagnostics = useMemo(
+    () => Object.values(diagMap).flat().sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line),
+    [diagMap],
+  );
+
   return (
     <section className="view-pane ide-pane" aria-label="Files and IDE">
       <div className="ide-shell">
@@ -271,6 +325,14 @@ export function FilesPage({
                 );
               })}
               <div className="ide-tabs-actions">
+                {activeLang && (
+                  <span
+                    className="harness-badge"
+                    title={activeServer?.available ? `Connected to ${activeServer.binary}` : `Install: ${activeServer?.install_hint ?? ''}`}
+                  >
+                    LSP: {activeServer?.available ? activeServer.binary : 'off'}
+                  </span>
+                )}
                 {activeTab && isMarkdown && (
                   <button type="button" className="harness-badge harness-toggle" onClick={() => setPreviewMd((v) => !v)}>
                     {previewMd ? 'Edit' : 'Preview'}
@@ -304,12 +366,16 @@ export function FilesPage({
                     value={activeTab.content}
                     onChange={updateActiveContent}
                     onSave={() => void saveActive()}
+                    lsp={activeLspConn}
+                    diagnostics={diagMap[activeTab.path] ?? []}
+                    jumpToLine={jumpToLine}
+                    onNavigate={(targetPath, targetLine) => void openFile(targetPath, targetLine)}
                   />
                 )
               ) : (
                 <div className="ide-empty">
                   <p><strong>{room}</strong> — Lightweight CodeMirror 6 IDE</p>
-                  <p className="harness-muted">Select any file on the left to edit with syntax highlighting, folding, search (<code>Ctrl+F</code>), and atomic save (<code>Ctrl+S</code>).</p>
+                  <p className="harness-muted">Select any file on the left to edit with syntax highlighting, LSP diagnostics, <code>F12</code> / <code>Ctrl+Click</code> go-to-definition, and atomic save (<code>Ctrl+S</code>).</p>
                 </div>
               )}
             </div>
@@ -318,6 +384,12 @@ export function FilesPage({
 
         <div className={`ide-bottom ${toolOpen ? 'open' : ''}`}>
           <div className="ide-tool-tabs">
+            <button type="button" className={toolTab === 'terminal' && toolOpen ? 'on' : ''} onClick={() => { setToolTab('terminal'); setToolOpen(true); }}>
+              Terminal
+            </button>
+            <button type="button" className={toolTab === 'problems' && toolOpen ? 'on' : ''} onClick={() => { setToolTab('problems'); setToolOpen(true); }}>
+              Problems ({allDiagnostics.length})
+            </button>
             <button type="button" className={toolTab === 'worktrees' && toolOpen ? 'on' : ''} onClick={() => { setToolTab('worktrees'); setToolOpen(true); }}>
               Worktrees &amp; Caches ({wt.data?.worktrees.length ?? 0})
             </button>
@@ -334,6 +406,39 @@ export function FilesPage({
 
           {toolOpen && (
             <div className="ide-tool-body">
+              {toolTab === 'terminal' && (
+                <TerminalPane
+                  token={token}
+                  worktrees={wt.data?.worktrees ?? []}
+                  activeCwd={termCwd}
+                  onChangeCwd={setTermCwd}
+                />
+              )}
+
+              {toolTab === 'problems' && (
+                allDiagnostics.length === 0 ? (
+                  <p className="harness-muted">
+                    No diagnostics reported. Installed LSP servers:{' '}
+                    {lspServers.filter((s) => s.available).map((s) => s.binary).join(', ') || 'none detected'}.
+                  </p>
+                ) : (
+                  <ul className="ide-problems-list">
+                    {allDiagnostics.map((d, i) => (
+                      <li key={`${d.path}:${d.line}:${d.character}:${i}`}>
+                        <button
+                          type="button"
+                          onClick={() => void openFile(d.path, d.line)}
+                        >
+                          <span className={`ide-diag-sev sev-${d.severity}`}>{d.severity}</span>
+                          <code className="ide-diag-loc">{d.path}:{d.line + 1}:{d.character + 1}</code>
+                          <span className="ide-diag-msg">{d.message}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )
+              )}
+
               {toolTab === 'worktrees' && (
                 <div className="harness-grid">
                   <div>

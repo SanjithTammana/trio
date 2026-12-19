@@ -195,6 +195,9 @@ fn dispatch_tool(room_root: &Path, name: &str, args: &Value) -> Result<Value, To
         "constrain" => tool_control(room_root, "constrain", args, true),
         "clear_constraints" => tool_control(room_root, "clear", args, false),
         "interrupt" => tool_interrupt(room_root, args),
+        "trio_lsp_definition" => tool_lsp_query(room_root, "definition", args),
+        "trio_lsp_references" => tool_lsp_query(room_root, "references", args),
+        "trio_lsp_diagnostics" => tool_lsp_query(room_root, "diagnostics", args),
         _ => Err(ToolError::Unknown(format!("unknown tool: {name}"))),
     }
 }
@@ -635,7 +638,55 @@ fn tool_definitions() -> Vec<Value> {
                 "required": ["agent"]
             }
         }),
+        json!({
+            "name": "trio_lsp_definition",
+            "description": "Look up go-to-definition locations for a symbol via an installed language server (rust-analyzer, typescript-language-server, pyright/ruff, gopls).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Repo-relative file path" },
+                    "line": { "type": "integer", "description": "0-based line number" },
+                    "character": { "type": "integer", "description": "0-based UTF-16 character offset" }
+                },
+                "required": ["path", "line", "character"]
+            }
+        }),
+        json!({
+            "name": "trio_lsp_references",
+            "description": "Find references to a symbol via an installed language server.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Repo-relative file path" },
+                    "line": { "type": "integer", "description": "0-based line number" },
+                    "character": { "type": "integer", "description": "0-based UTF-16 character offset" }
+                },
+                "required": ["path", "line", "character"]
+            }
+        }),
+        json!({
+            "name": "trio_lsp_diagnostics",
+            "description": "Fetch diagnostics (errors/warnings) for a source file via an installed language server.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Repo-relative file path" }
+                },
+                "required": ["path"]
+            }
+        }),
     ]
+}
+
+fn tool_lsp_query(room_root: &Path, action: &str, args: &Value) -> Result<Value, ToolError> {
+    let path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ToolError::InvalidParams("missing string param `path`".into()))?;
+    let line = args.get("line").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let character = args.get("character").and_then(Value::as_u64).unwrap_or(0) as u32;
+    crate::lsp::query_mcp(room_root, action, path, line, character).map_err(ToolError::Execution)
 }
 
 #[cfg(test)]
@@ -702,7 +753,10 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names.len(), 14);
+        assert_eq!(names.len(), 17);
+        for required in ["trio_lsp_definition", "trio_lsp_references", "trio_lsp_diagnostics"] {
+            assert!(names.contains(&required), "missing tool {required}");
+        }
         for forbidden in ["merge", "push", "rewind", "approve_gate"] {
             assert!(!names.contains(&forbidden), "unexpected tool {forbidden}");
             let req = json!({
@@ -909,6 +963,17 @@ mod tests {
         )
         .expect("route json");
         assert_eq!(route_json["tier"], "deterministic_tool");
+
+        // Blocked path (.env) must be rejected cleanly by trio_lsp_diagnostics.
+        let lsp_req = json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": { "name": "trio_lsp_diagnostics", "arguments": { "path": ".env" } }
+        })
+        .to_string();
+        let lsp_resp = handle_request(dir.path(), &lsp_req).expect("lsp blocked resp");
+        assert_eq!(lsp_resp["result"]["isError"], true);
     }
 
     #[test]

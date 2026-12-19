@@ -725,3 +725,18 @@ export interface HandoffResponse {
 }
 
 export const fetchHandoff = (signal?: AbortSignal) => fetchJson<HandoffResponse>('/api/handoff', signal);
+
+export interface LspServerStatus {
+  lang: string;
+  binary: string;
+  available: boolean;
+  install_hint: string;
+}
+
+export const fetchLspStatus = (signal?: AbortSignal) =>
+  fetchJson<{ servers: LspServerStatus[] }>('/api/lsp', signal).then((r) => r.servers);
+
+export function wsUrl(pathWithQuery: string): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}${pathWithQuery}`;
+}

@@ -197,6 +197,7 @@ fn dependencies_stay_within_allowlist() {
         "chrono",
         "futures-util",
         "mime_guess",
+        "portable-pty",
         "rust-embed",
         "serde",
         "serde_json",

@@ -108,6 +108,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/file", get(file_read_api).post(file_write_api))
         .route("/api/diff", get(diff_api))
         .route("/api/worktrees", get(worktrees_get_api).post(worktrees_post_api))
+        .route("/api/lsp", get(lsp_status_api))
+        .route("/ws/pty", get(pty_ws_api))
+        .route("/ws/lsp/:lang", get(lsp_ws_api))
         .route("/api/groups", get(groups_get).post(groups_post))
         .route("/api/pr", get(pr_api))
         .route("/api/version", get(version_api))
@@ -492,6 +495,70 @@ async fn worktrees_post_api(State(app): State<Arc<App>>, headers: HeaderMap, Jso
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not update worktrees").into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct PtyQuery {
+    token: String,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    cols: Option<u16>,
+    #[serde(default)]
+    rows: Option<u16>,
+}
+
+async fn pty_ws_api(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(q): Query<PtyQuery>,
+    ws: axum::extract::ws::WebSocketUpgrade,
+) -> Response {
+    if !allowed(&app, &headers, &q.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(permit) = crate::pty::PTY_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "too many open terminals (max 4)").into_response();
+    };
+    let (root, shared_cache) = {
+        let room = app.room.lock().expect("room lock");
+        (room.root.clone(), room.cfg.shared_cache.unwrap_or(true))
+    };
+    let cwd = match crate::pty::resolve_pty_cwd(&root, q.cwd.as_deref()) {
+        Ok(c) => c,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    let cols = q.cols.unwrap_or(80);
+    let rows = q.rows.unwrap_or(24);
+    ws.on_upgrade(move |socket| {
+        crate::pty::handle_socket(socket, root, cwd, shared_cache, cols, rows, permit)
+    })
+}
+
+async fn lsp_status_api() -> Response {
+    Json(serde_json::json!({ "servers": crate::lsp::status() })).into_response()
+}
+
+#[derive(Deserialize)]
+struct LspQuery {
+    token: String,
+}
+
+async fn lsp_ws_api(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    axum::extract::Path(lang): axum::extract::Path<String>,
+    Query(q): Query<LspQuery>,
+    ws: axum::extract::ws::WebSocketUpgrade,
+) -> Response {
+    if !allowed(&app, &headers, &q.token) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(permit) = crate::lsp::LSP_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "too many open LSP sessions (max 6)").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    ws.on_upgrade(move |socket| crate::lsp::handle_ws(socket, root, lang, permit))
 }
 
 async fn diff_api(State(app): State<Arc<App>>) -> Response {
