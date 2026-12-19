@@ -6,16 +6,18 @@ export interface PageRoute {
   hash: string;
   label: string;
   shortcut: string;
+  /** Trio's geometric shape motif reused cleanly as sidebar nav markers. */
+  glyph: string;
 }
 
 export const PAGE_ROUTES: readonly PageRoute[] = [
-  { id: 'chat', hash: '#chat', label: 'Chat', shortcut: 'c' },
-  { id: 'map', hash: '#map', label: 'Map', shortcut: 'g' },
-  { id: 'files', hash: '#files', label: 'Files & IDE', shortcut: 'f' },
-  { id: 'tools', hash: '#tools', label: 'Tools & MCP', shortcut: 't' },
-  { id: 'metrics', hash: '#metrics', label: 'Metrics & OTLP', shortcut: 'm' },
-  { id: 'hygiene', hash: '#hygiene', label: 'Hygiene & Map', shortcut: 'h' },
-  { id: 'settings', hash: '#settings', label: 'Settings', shortcut: 's' },
+  { id: 'chat', hash: '#chat', label: 'Chat', shortcut: 'c', glyph: '■' },
+  { id: 'map', hash: '#map', label: 'Map', shortcut: 'g', glyph: '◆' },
+  { id: 'files', hash: '#files', label: 'Files & IDE', shortcut: 'f', glyph: '▤' },
+  { id: 'tools', hash: '#tools', label: 'Tools & MCP', shortcut: 't', glyph: '▲' },
+  { id: 'metrics', hash: '#metrics', label: 'Metrics & OTLP', shortcut: 'm', glyph: '●' },
+  { id: 'hygiene', hash: '#hygiene', label: 'Hygiene & Map', shortcut: 'h', glyph: '◈' },
+  { id: 'settings', hash: '#settings', label: 'Settings', shortcut: 's', glyph: '○' },
 ];
 
 export const parseHash = (hash = typeof location !== 'undefined' ? location.hash : ''): AppView => {

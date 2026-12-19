@@ -12,10 +12,30 @@ import {
 } from '../api';
 import { initCard, runCard, type CardState } from './shared';
 
+const INSTALL_HINTS: Record<string, string> = {
+  rg: 'winget install BurntSushi.ripgrep.MSVC',
+  fd: 'winget install sharkdp.fd',
+  'ast-grep': 'cargo install ast-grep',
+  biome: 'npm i -g @biomejs/biome',
+  oxlint: 'npm i -g oxlint',
+  ruff: 'uv tool install ruff',
+  gitleaks: 'winget install Gitleaks.Gitleaks',
+  'osv-scanner': 'winget install Google.OSVScanner',
+  opengrep: 'pipx install opengrep',
+  trivy: 'winget install AquaSecurity.Trivy',
+  'cargo-kani': 'cargo install --locked kani-verifier',
+  'cargo-mutants': 'cargo install cargo-mutants',
+  hyperfine: 'winget install sharkdp.hyperfine',
+  sccache: 'winget install Mozilla.sccache',
+  just: 'winget install Casey.Just',
+  'agent-desktop': 'npm i -g agent-desktop',
+};
+
 export function ToolsPage({ room, token }: { room: string; token: string }) {
   const [tools, setTools] = useState<CardState<ToolInventory>>(initCard);
   const [automate, setAutomate] = useState<CardState<AutomateReport>>(initCard);
   const [config, setConfig] = useState<CardState<SafeConfig>>(initCard);
+  const [toolFilter, setToolFilter] = useState<'all' | 'ready' | 'missing'>('all');
   const [saving, setSaving] = useState(false);
   const [query, setQuery] = useState('');
   const [budget, setBudget] = useState(4000);
@@ -171,16 +191,32 @@ export function ToolsPage({ room, token }: { room: string; token: string }) {
         <article className="harness-card harness-wide">
           <div className="harness-row" style={{ marginBottom: 10 }}>
             <h3 style={{ margin: 0 }}>Developer Tool Registry</h3>
-            {tools.data && (
-              <span className="harness-muted">
-                {tools.data.tools.filter((t) => t.installed).length} ready · {tools.data.tools.length} total
-              </span>
-            )}
+            <div className="setup-pills">
+              {(['all', 'ready', 'missing'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={`harness-badge harness-toggle ${toolFilter === f ? 'is-on' : ''}`}
+                  onClick={() => setToolFilter(f)}
+                >
+                  {f === 'all'
+                    ? `All (${tools.data?.tools.length ?? 0})`
+                    : f === 'ready'
+                      ? `Ready (${tools.data?.tools.filter((t) => t.installed).length ?? 0})`
+                      : `Missing (${tools.data?.tools.filter((t) => !t.installed).length ?? 0})`}
+                </button>
+              ))}
+            </div>
           </div>
+          <p className="harness-muted" style={{ marginTop: 0, marginBottom: 10 }}>
+            Optional CLIs on your <code>PATH</code>. <strong>missing</strong> simply means not installed on this machine yet.
+          </p>
           {tools.error && <p className="harness-err" role="alert">{tools.error}</p>}
           {tools.data ? (
             <div className="tools-grid">
-              {tools.data.tools.map((t) => (
+              {tools.data.tools
+                .filter((t) => toolFilter === 'all' || (toolFilter === 'ready' ? t.installed : !t.installed))
+                .map((t) => (
                 <div key={t.name} className="tool-tile">
                   <div className="harness-row">
                     <span><strong>{t.name}</strong></span>
@@ -195,6 +231,9 @@ export function ToolsPage({ room, token }: { room: string; token: string }) {
                   </div>
                   <div className="harness-muted" style={{ fontSize: 11 }}>{t.category}</div>
                   <div className="harness-muted">{t.purpose}</div>
+                  {!t.installed && INSTALL_HINTS[t.name] && (
+                    <code className="tool-hint">{INSTALL_HINTS[t.name]}</code>
+                  )}
                 </div>
               ))}
             </div>

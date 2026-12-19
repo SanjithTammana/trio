@@ -55,12 +55,30 @@ pub struct RefreshSummary {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct GraphNode {
+    pub id: String,
+    pub label: String,
+    pub group: String,
+    pub lang: String,
+    pub degree: usize,
+    pub symbols: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GraphEdge {
+    pub source: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct CodeMapOverview {
     pub head_sha: String,
     pub total_files: usize,
     pub total_symbols: usize,
     pub hubs: Vec<HubEntry>,
     pub orphans: Vec<String>,
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
 }
 
 fn fnv1a_hex(bytes: &[u8]) -> String {
@@ -477,6 +495,53 @@ pub fn overview(map: &CodeMap, limit: usize) -> CodeMapOverview {
         .cloned()
         .collect();
 
+    let mut all_nodes: Vec<GraphNode> = map
+        .files
+        .iter()
+        .map(|(p, n)| {
+            let deg = incoming.get(p).map_or(0, BTreeSet::len)
+                + outgoing.get(p).map_or(0, BTreeSet::len);
+            let group = p
+                .split('/')
+                .next()
+                .filter(|_| p.contains('/'))
+                .unwrap_or("root")
+                .to_string();
+            let label = p.rsplit('/').next().unwrap_or(p).to_string();
+            GraphNode {
+                id: p.clone(),
+                label,
+                group,
+                lang: n.lang.clone(),
+                degree: deg,
+                symbols: n.symbols.len(),
+            }
+        })
+        .collect();
+    all_nodes.sort_by(|a, b| b.degree.cmp(&a.degree).then_with(|| a.id.cmp(&b.id)));
+    all_nodes.truncate(250);
+    let kept: BTreeSet<&str> = all_nodes.iter().map(|n| n.id.as_str()).collect();
+    let mut edges: Vec<GraphEdge> = Vec::new();
+    for (src, targets) in &outgoing {
+        if !kept.contains(src.as_str()) {
+            continue;
+        }
+        for tgt in targets {
+            if src != tgt && kept.contains(tgt.as_str()) {
+                edges.push(GraphEdge {
+                    source: src.clone(),
+                    target: tgt.clone(),
+                });
+                if edges.len() >= 800 {
+                    break;
+                }
+            }
+        }
+        if edges.len() >= 800 {
+            break;
+        }
+    }
+
     let total_symbols = map.files.values().map(|n| n.symbols.len()).sum();
     CodeMapOverview {
         head_sha: map.head_sha.clone(),
@@ -484,6 +549,8 @@ pub fn overview(map: &CodeMap, limit: usize) -> CodeMapOverview {
         total_symbols,
         hubs,
         orphans,
+        nodes: all_nodes,
+        edges,
     }
 }
 

@@ -645,12 +645,28 @@ export interface CodeMapHub {
   symbols: number;
 }
 
+export interface CodeMapNode {
+  id: string;
+  label: string;
+  group: string;
+  lang: string;
+  degree: number;
+  symbols: number;
+}
+
+export interface CodeMapEdge {
+  source: string;
+  target: string;
+}
+
 export interface CodeMapOverview {
   head_sha: string;
   total_files: number;
   total_symbols: number;
   hubs: CodeMapHub[];
   orphans: string[];
+  nodes?: CodeMapNode[];
+  edges?: CodeMapEdge[];
 }
 
 export const fetchHygiene = (signal?: AbortSignal) => fetchJson<HygieneReport>('/api/hygiene', signal);

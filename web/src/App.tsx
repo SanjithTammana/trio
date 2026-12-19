@@ -28,6 +28,7 @@ export default function App() {
   const [view, setView] = useState<View>(parseHash);
   const [panel, setPanel] = useState<Panel>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [ideFile, setIdeFile] = useState<string | undefined>(undefined);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [sbCollapsed, setSbCollapsed] = useState(() =>
@@ -135,9 +136,14 @@ export default function App() {
               onOpen={(m, el, pointer) => open({ kind: 'message', m, key: m.id }, el, pointer)}
             />
           ) : navView === 'map' ? (
-            <Graph snap={snap} selected={panel && panel.kind !== 'message' ? panel.key : null} onSelect={(p, el, pointer) => open({ ...p, key: keyOf(p) }, el, pointer)} />
+            <Graph
+              snap={snap}
+              selected={panel && panel.kind !== 'message' ? panel.key : null}
+              onSelect={(p, el, pointer) => open({ ...p, key: keyOf(p) }, el, pointer)}
+              onOpenFile={(rel) => { setIdeFile(rel); setView('files'); }}
+            />
           ) : navView === 'files' ? (
-            <FilesPage room={snap.room} />
+            <FilesPage room={snap.room} initialFile={ideFile} />
           ) : navView === 'tools' ? (
             <ToolsPage room={snap.room} token={snap.token} />
           ) : navView === 'metrics' ? (

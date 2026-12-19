@@ -158,7 +158,7 @@ export function Sidebar({
                 onCloseMobile();
               }}
             >
-              <span>{item.label}</span>
+              <span><i className="sb-shape" aria-hidden>{item.glyph}</i>{item.label}</span>
               <kbd>{item.shortcut}</kbd>
             </button>
           ))}

@@ -11,11 +11,13 @@ import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { State, Who } from './glyph';
 import { agentNames, components, hhmm, lanes, markSeen, nameOf, timeLabel, WORK_LANES, type Component, type GraphNode, type Snapshot, type WorkLane } from './api';
 import { Segmented } from './astryx/Segmented';
+import { CodebaseGraph } from './components/CodebaseGraph';
 
-type Lens = 'work' | 'code' | 'time';
+type Lens = 'codebase' | 'work' | 'code' | 'time';
 const LENSES = [
+  { value: 'codebase' as const, label: 'Codebase', hint: 'Obsidian-style force-directed file & import graph' },
   { value: 'work' as const, label: 'Work', hint: 'What is happening, and who it is waiting on' },
-  { value: 'code' as const, label: 'Code', hint: 'Where in the code the work lands' },
+  { value: 'code' as const, label: 'Routing', hint: 'Where in the code the work lands' },
   { value: 'time' as const, label: 'Time', hint: 'When each step happened, per participant' },
 ];
 const DONE_HOURS = 24;
@@ -53,12 +55,12 @@ function wire(y1: number, y2: number) {
   return `M0,${y1} C${m},${y1} ${m},${y2} ${GAP},${y2}`;
 }
 
-export function Graph({ snap, selected, onSelect }: { snap: Snapshot; selected: string | null; onSelect: (p: Pick, el: Element, pointer: boolean) => void }) {
+export function Graph({ snap, selected, onSelect, onOpenFile }: { snap: Snapshot; selected: string | null; onSelect: (p: Pick, el: Element, pointer: boolean) => void; onOpenFile?: (relPath: string) => void }) {
   const [scope, setScope] = useState<'active' | 'all'>('active');
   const [hover, setHover] = useState<string | null>(null);
-  const [lens, setLensState] = useState<Lens>(() => stored('trio.lens', 'work', ['work', 'code', 'time']));
+  const [lens, setLensState] = useState<Lens>(() => stored('trio.lens.v2', 'codebase', ['codebase', 'work', 'code', 'time']));
   const [explainPref, setExplainPref] = useState<'on' | 'off' | ''>(() => stored('trio.explain', '', ['on', 'off', '']));
-  const setLens = (l: Lens) => { setLensState(l); store('trio.lens', l); };
+  const setLens = (l: Lens) => { setLensState(l); store('trio.lens.v2', l); };
   // Explain is on by default while the room is empty: the empty state is where people learn.
   const explain = explainPref === '' ? snap.graph.items.length === 0 : explainPref === 'on';
   useEffect(() => {
@@ -187,6 +189,7 @@ export function Graph({ snap, selected, onSelect }: { snap: Snapshot; selected: 
       </div>
       {explain && <p className="explain lens-explain">{LENS_EXPLAIN[lens]}</p>}
 
+      {lens === 'codebase' && <CodebaseGraph room={snap.room} onOpenFile={onOpenFile} />}
       {lens === 'work' && snap.catchup && <CatchupStrip snap={snap} onSelect={onSelect} />}
       {lens === 'work' && <WorkLens snap={snap} scope={scope} explain={explain} selected={selected} onSelect={onSelect} onHover={setHover} />}
       {lens === 'time' && <div className="time-lens"><TimeStrip snap={snap} nodes={snap.graph.items} lit={lit} tall /></div>}
@@ -252,6 +255,7 @@ export function Graph({ snap, selected, onSelect }: { snap: Snapshot; selected: 
 }
 
 const LENS_EXPLAIN: Record<Lens, string> = {
+  codebase: 'Codebase: Obsidian-style interactive file & import graph. Circle = Rust, diamond = TS/JS, triangle = config, square = docs/scripts. Hover to highlight neighbors, drag nodes, scroll to zoom, click to open in IDE.',
   work: 'Work: every item by stage. A card waiting on you has a carmine edge and sorts first. Click a card for its story; nothing here costs a wake.',
   code: 'Code: items (left) link to the branches that implement them (middle); branches link to the parts of the code they change since their merge-base (right). A part that two open branches change is a hot spot, a likely conflict.',
   time: 'Time: one row per participant, one tick per recorded step (a claim, commit, verdict or message). Hover a node in another lens to light its ticks.',

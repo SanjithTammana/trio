@@ -11,7 +11,7 @@ import {
 import { Markdown } from '../Detail';
 import { initCard, runCard, type CardState } from './shared';
 
-export function FilesPage({ room }: { room: string }) {
+export function FilesPage({ room, initialFile }: { room: string; initialFile?: string }) {
   const [files, setFiles] = useState<CardState<string[]>>(initCard);
   const [pr, setPr] = useState<CardState<PrStatus>>(initCard);
   const [filter, setFilter] = useState('');
@@ -44,6 +44,11 @@ export function FilesPage({ room }: { room: string }) {
       docAcRef.current?.abort();
     };
   }, [load, room]);
+
+  useEffect(() => {
+    if (initialFile) openFile(initialFile);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFile]);
 
   const filteredFiles = useMemo(() => {
     const q = filter.trim().toLowerCase();

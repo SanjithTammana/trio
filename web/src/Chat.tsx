@@ -1,23 +1,9 @@
-// The group chat as a lane log: a three-column gutter (you, Claude, Codex) carries each line's
-// sender as a solid glyph in its own lane and anyone it addresses as a hollow one, so who is
-// talking to whom reads down the page without colour. Click a line for its detail.
+// Full-width group chat: scales cleanly from 2 to 12+ models using @handle + model badge + timestamp
+// instead of wide multi-column shape gutters. Click a line for its detail.
 import { useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent } from 'react';
-import { Who } from './glyph';
-import { agentNames, lanes, nameOf, roleNames, rolesOf, send, timeLabel, type Message, type Snapshot } from './api';
+import { agentNames, nameOf, roleNames, send, timeLabel, type Message, type Snapshot } from './api';
 
 const MAX = 140;
-
-function Gutter({ from, to, me }: { from: string; to: string[]; me: string }) {
-  return (
-    <div className="gut" aria-hidden>
-      {lanes(me).map((l) => {
-        const sender = from === l;
-        const addressed = !sender && (to.includes(l) || (l !== me && (to.includes('both') || to.includes('all') || rolesOf(l).some((r) => to.includes(r)))));
-        return <span key={l} className={addressed ? 'to' : ''}>{(sender || addressed) && <Who who={l} me={me} to={addressed} />}</span>;
-      })}
-    </div>
-  );
-}
 
 export function Chat({ snap, onOpen, composerRef, draft, setDraft, error, setError, busy, setBusy }: {
   snap: Snapshot;
@@ -34,10 +20,7 @@ export function Chat({ snap, onOpen, composerRef, draft, setDraft, error, setErr
   const stick = useRef(true);
   const me = snap.me;
   const rows = useMemo(() => snap.messages.filter((m) => !(m.kind === 'status' && m.from !== 'trio')), [snap.messages]);
-  const wideRoster = lanes(me).length > 3;
 
-  // Follow the bottom unless the reader has scrolled up. Keyed on the newest row, not the count:
-  // once the 400-row window is full, the count stops changing while new rows still arrive.
   const newest = rows.length ? `${rows[rows.length - 1].id}@${rows[rows.length - 1].at}` : '';
   useLayoutEffect(() => {
     const el = log.current;
@@ -60,7 +43,6 @@ export function Chat({ snap, onOpen, composerRef, draft, setDraft, error, setErr
       const err = await send(snap.token, value);
       if (err) setError(err);
       else {
-        // Clear only if nothing new was typed while the request was in flight.
         setDraft((cur) => (cur.trim() === value ? '' : cur));
         stick.current = true;
       }
@@ -77,24 +59,14 @@ export function Chat({ snap, onOpen, composerRef, draft, setDraft, error, setErr
   const open = (m: Message) => (e: MouseEvent<HTMLButtonElement>) => onOpen(m, e.currentTarget, e.detail > 0);
 
   return (
-    <div className="chat" style={{ '--lanes': lanes(me).length } as React.CSSProperties}>
+    <div className="chat">
       <div className="log" ref={log} aria-live="polite">
-        {!wideRoster && (
-          <div className="lanes-head">
-            <div className="gut">
-              {lanes(me).map((l) => <span key={l} title={nameOf(l, me)}><Who who={l} me={me} title={nameOf(l, me)} /></span>)}
-            </div>
-            <span>{rows.length === 0 ? '' : lanes(me).map((l) => nameOf(l, me)).join(' · ')}</span>
-          </div>
-        )}
         {rows.length === 0 && <p className="empty">Nothing yet. Say something, or type <code>trio</code> in a Claude Code or Codex session in this folder.</p>}
         {rows.map((m, i) => {
-          const to = m.mentions ?? [];
           const modelTag = m.from !== me ? snap.agents[m.from]?.model : undefined;
           if (m.kind !== 'message' || m.from === 'trio') {
             return (
-              <div key={m.id} className={wideRoster ? 'msg-flat sys' : 'sys'}>
-                {!wideRoster && <Gutter from={m.from} to={to} me={me} />}
+              <div key={m.id} className="msg-flat sys">
                 <div className="txt">{!m.summary.toLowerCase().startsWith(m.from) && <b>{nameOf(m.from, me)} </b>}{m.summary} · {timeLabel(m.at)}</div>
               </div>
             );
@@ -102,8 +74,7 @@ export function Chat({ snap, onOpen, composerRef, draft, setDraft, error, setErr
           const prev = rows[i - 1];
           const head = !prev || prev.from !== m.from || prev.kind !== 'message' || prev.at.slice(0, 15) !== m.at.slice(0, 15);
           return (
-            <div key={m.id} className={wideRoster ? `msg-flat msg ${head ? 'head' : ''} ${m.from === me ? 'mine' : ''}` : `msg ${head ? 'head' : ''} ${m.from === me ? 'mine' : ''}`}>
-              {!wideRoster && <Gutter from={m.from} to={to} me={me} />}
+            <div key={m.id} className={`msg-flat msg ${head ? 'head' : ''} ${m.from === me ? 'mine' : ''}`}>
               <div>
                 {head && (
                   <div className="hdr">

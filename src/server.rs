@@ -600,7 +600,13 @@ async fn codemap_api(State(app): State<Arc<App>>) -> Response {
     let root = app.room.lock().expect("room lock").root.clone();
     let res = tokio::task::spawn_blocking(move || {
         let _p = permit;
-        let map = crate::codemap::load(&root);
+        let mut map = crate::codemap::load(&root);
+        // Auto-build the codebase graph on first view for any newly opened folder.
+        if map.files.is_empty()
+            && let Ok((fresh, _)) = crate::codemap::refresh(&root)
+        {
+            map = fresh;
+        }
         crate::codemap::overview(&map, 15)
     })
     .await;
