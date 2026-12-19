@@ -23,6 +23,9 @@ export default function App() {
   const snap = useSnapshot();
   const [view, setView] = useState<View>(parseHash);
   const [panel, setPanel] = useState<Panel>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
   const [island, setIsland] = useState(false);
   const composer = useRef<HTMLTextAreaElement>(null);
   const panelRef = useRef<Panel>(null);
@@ -100,7 +103,21 @@ export default function App() {
 
       <main id="main-view" role="tabpanel" aria-labelledby={`tab-${view}`} className={`main ${panel && view !== 'harness' ? 'with-panel' : ''}`}>
         {view === 'chat' ? (
-          <Chat snap={snap} composerRef={composer} onOpen={(m, el, pointer) => open({ kind: 'message', m, key: m.id }, el, pointer)} />
+          <Chat
+            snap={snap}
+            composerRef={composer}
+            draft={drafts[snap.room] ?? ''}
+            setDraft={(updater) => setDrafts((prev) => {
+              const cur = prev[snap.room] ?? '';
+              const next = typeof updater === 'function' ? updater(cur) : updater;
+              return { ...prev, [snap.room]: next };
+            })}
+            error={sendError}
+            setError={setSendError}
+            busy={sending}
+            setBusy={setSending}
+            onOpen={(m, el, pointer) => open({ kind: 'message', m, key: m.id }, el, pointer)}
+          />
         ) : view === 'map' ? (
           <Graph snap={snap} selected={panel && panel.kind !== 'message' ? panel.key : null} onSelect={(p, el, pointer) => open({ ...p, key: keyOf(p) }, el, pointer)} />
         ) : (

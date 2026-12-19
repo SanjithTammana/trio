@@ -225,16 +225,39 @@ pub fn handoff(root: &Path) -> Result<HandoffSnapshot, String> {
     let ledger = root.join(".trio").join("room.jsonl");
     let events = crate::spend::read_ledger_events(&ledger)?.unwrap_or_default();
     let mut recent_messages = Vec::new();
-    let mut active_constraints = Vec::new();
+    let mut held_items: BTreeMap<String, String> = BTreeMap::new();
+    let mut item_notes: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for ev in &events {
         match &ev.body {
             Body::Message { summary, .. } => {
                 recent_messages.push(format!("[{}] {}: {}", ev.at, ev.from, summary));
             }
-            Body::Control { verb, item, summary, .. } => {
-                active_constraints.push(format!("{verb} {item}: {summary}"));
-            }
+            Body::Control { verb, item, text, summary } => match verb.as_str() {
+                "hold" => {
+                    held_items.insert(item.clone(), summary.clone());
+                }
+                "resume" => {
+                    held_items.remove(item);
+                }
+                "constrain" => {
+                    let note = text.as_deref().unwrap_or(summary.as_str()).to_string();
+                    item_notes.entry(item.clone()).or_default().push(note);
+                }
+                "clear" => {
+                    item_notes.remove(item);
+                }
+                _ => {}
+            },
             _ => {}
+        }
+    }
+    let mut active_constraints: Vec<String> = Vec::new();
+    for (item, summary) in held_items {
+        active_constraints.push(format!("hold {item}: {summary}"));
+    }
+    for (item, notes) in item_notes {
+        for n in notes {
+            active_constraints.push(format!("constrain {item}: {n}"));
         }
     }
     if recent_messages.len() > 10 {
@@ -302,6 +325,42 @@ pub fn cmd_profile(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Format a `HandoffSnapshot` as clean Markdown (shared by `trio handoff` and `GET /api/handoff`).
+pub fn format_handoff_markdown(snap: &HandoffSnapshot) -> String {
+    let mut out = format!("# Trio Handoff ({} @ {})\n", snap.branch, snap.head_sha);
+    if !snap.dirty_files.is_empty() {
+        out.push_str("\n## Dirty Files\n");
+        for f in &snap.dirty_files {
+            out.push_str(&format!("- {f}\n"));
+        }
+    }
+    if !snap.recent_commits.is_empty() {
+        out.push_str("\n## Recent Commits\n");
+        for c in &snap.recent_commits {
+            out.push_str(&format!("- {c}\n"));
+        }
+    }
+    if !snap.active_constraints.is_empty() {
+        out.push_str("\n## Active Constraints\n");
+        for c in &snap.active_constraints {
+            out.push_str(&format!("- {c}\n"));
+        }
+    }
+    if !snap.recent_messages.is_empty() {
+        out.push_str("\n## Recent Messages\n");
+        for m in &snap.recent_messages {
+            out.push_str(&format!("- {m}\n"));
+        }
+    }
+    if !snap.preflight_proposals.is_empty() {
+        out.push_str("\n## Preflight Proposals\n");
+        for p in &snap.preflight_proposals {
+            out.push_str(&format!("- {p}\n"));
+        }
+    }
+    out
+}
+
 /// CLI entrypoint: `trio handoff [room-dir] [--json]`.
 pub fn cmd_handoff(args: &[String]) -> Result<(), String> {
     let mut room_dir: Option<PathBuf> = None;
@@ -323,37 +382,7 @@ pub fn cmd_handoff(args: &[String]) -> Result<(), String> {
     if as_json {
         println!("{}", serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?);
     } else {
-        println!("# Trio Handoff ({} @ {})", snap.branch, snap.head_sha);
-        if !snap.dirty_files.is_empty() {
-            println!("\n## Dirty Files");
-            for f in &snap.dirty_files {
-                println!("- {f}");
-            }
-        }
-        if !snap.recent_commits.is_empty() {
-            println!("\n## Recent Commits");
-            for c in &snap.recent_commits {
-                println!("- {c}");
-            }
-        }
-        if !snap.active_constraints.is_empty() {
-            println!("\n## Active Constraints");
-            for c in &snap.active_constraints {
-                println!("- {c}");
-            }
-        }
-        if !snap.recent_messages.is_empty() {
-            println!("\n## Recent Messages");
-            for m in &snap.recent_messages {
-                println!("- {m}");
-            }
-        }
-        if !snap.preflight_proposals.is_empty() {
-            println!("\n## Preflight Proposals");
-            for p in &snap.preflight_proposals {
-                println!("- {p}");
-            }
-        }
+        print!("{}", format_handoff_markdown(&snap));
     }
     Ok(())
 }
@@ -439,7 +468,26 @@ mod tests {
         assert_eq!(h.recent_messages.len(), 1);
         assert!(h.recent_messages[0].contains("ship phase 5"));
         assert_eq!(h.active_constraints.len(), 1);
-        assert!(h.active_constraints[0].contains("keep local"));
+        assert!(h.active_constraints[0].contains("no push"));
+
+        // Clearing the constraint must remove it from effective active_constraints.
+        append(
+            &ledger,
+            &Event {
+                id: "c2".into(),
+                at: "2026-12-18T12:03".into(),
+                from: "you".into(),
+                body: Body::Control {
+                    verb: "clear".into(),
+                    item: "t1".into(),
+                    text: None,
+                    summary: "cleared".into(),
+                },
+            },
+        )
+        .unwrap();
+        let h2 = handoff(&root).unwrap();
+        assert!(h2.active_constraints.is_empty(), "cleared constraint leaked: {:?}", h2.active_constraints);
         let _ = std::fs::remove_dir_all(root);
     }
 }

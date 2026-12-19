@@ -115,6 +115,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/codemap", get(codemap_api))
         .route("/api/profile", get(profile_api))
         .route("/api/hygiene", get(hygiene_api))
+        .route("/api/handoff", get(handoff_api))
         .route(
             "/v1/traces",
             post(otel_traces_ingest).layer(axum::extract::DefaultBodyLimit::max(crate::otel::MAX_BODY_BYTES)),
@@ -634,6 +635,29 @@ async fn hygiene_api(State(app): State<Arc<App>>) -> Response {
             (StatusCode::INTERNAL_SERVER_ERROR, "could not analyze hygiene").into_response()
         }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not analyze hygiene").into_response(),
+    }
+}
+
+async fn handoff_api(State(app): State<Arc<App>>) -> Response {
+    let Ok(permit) = REPORT_SEM.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "report busy").into_response();
+    };
+    let root = app.room.lock().expect("room lock").root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        crate::profile::handoff(&root)
+    })
+    .await;
+    match res {
+        Ok(Ok(snap)) => {
+            let markdown = crate::profile::format_handoff_markdown(&snap);
+            Json(serde_json::json!({ "handoff": snap, "markdown": markdown })).into_response()
+        }
+        Ok(Err(e)) => {
+            eprintln!("trio: /api/handoff failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not build handoff").into_response()
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not build handoff").into_response(),
     }
 }
 

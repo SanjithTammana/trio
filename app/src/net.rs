@@ -102,6 +102,12 @@ impl Client {
         &self.room
     }
 
+    /// Loopback HTTP base URL for the room server currently attached.
+    pub fn base_url(&self) -> String {
+        let port = self.shared.lock().expect("shared").target.port;
+        format!("http://127.0.0.1:{port}")
+    }
+
     fn new(room: &Path, port: u16) -> Self {
         Self {
             room: room.to_path_buf(),

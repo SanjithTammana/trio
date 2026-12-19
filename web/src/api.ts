@@ -655,3 +655,9 @@ export interface CodeMapOverview {
 
 export const fetchHygiene = (signal?: AbortSignal) => fetchJson<HygieneReport>('/api/hygiene', signal);
 export const fetchCodeMap = (signal?: AbortSignal) => fetchJson<CodeMapOverview>('/api/codemap', signal);
+
+export interface HandoffResponse {
+  markdown: string;
+}
+
+export const fetchHandoff = (signal?: AbortSignal) => fetchJson<HandoffResponse>('/api/handoff', signal);

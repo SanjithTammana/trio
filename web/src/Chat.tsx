@@ -1,7 +1,7 @@
 // The group chat as a lane log: a three-column gutter (you, Claude, Codex) carries each line's
 // sender as a solid glyph in its own lane and anyone it addresses as a hollow one, so who is
 // talking to whom reads down the page without colour. Click a line for its detail.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent } from 'react';
 import { Who } from './glyph';
 import { agentNames, lanes, nameOf, roleNames, rolesOf, send, timeLabel, type Message, type Snapshot } from './api';
 
@@ -19,14 +19,17 @@ function Gutter({ from, to, me }: { from: string; to: string[]; me: string }) {
   );
 }
 
-export function Chat({ snap, onOpen, composerRef }: {
+export function Chat({ snap, onOpen, composerRef, draft, setDraft, error, setError, busy, setBusy }: {
   snap: Snapshot;
   onOpen: (m: Message, el: Element, pointer: boolean) => void;
   composerRef: React.RefObject<HTMLTextAreaElement | null>;
+  draft: string;
+  setDraft: (updater: string | ((cur: string) => string)) => void;
+  error: string | null;
+  setError: (err: string | null) => void;
+  busy: boolean;
+  setBusy: (b: boolean) => void;
 }) {
-  const [draft, setDraft] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const log = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const me = snap.me;
@@ -52,10 +55,19 @@ export function Chat({ snap, onOpen, composerRef }: {
     if (!value || busy) return;
     setBusy(true);
     setError(null);
-    const err = await send(snap.token, value);
-    setBusy(false);
-    if (err) setError(err);
-    else { setDraft(''); stick.current = true; }
+    try {
+      const err = await send(snap.token, value);
+      if (err) setError(err);
+      else {
+        // Clear only if nothing new was typed while the request was in flight.
+        setDraft((cur) => (cur.trim() === value ? '' : cur));
+        stick.current = true;
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
   };
   const mention = (who: string) => {
     setDraft((d) => (d.includes(`@${who}`) ? d : `@${who} ${d}`.trimEnd() + ' '));
@@ -121,7 +133,7 @@ export function Chat({ snap, onOpen, composerRef }: {
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
-                if (e.key === 'Escape') (e.target as HTMLTextAreaElement).blur();
+                if (e.key === 'Escape') { e.stopPropagation(); (e.target as HTMLTextAreaElement).blur(); }
               }}
             />
             <button className="send" onClick={submit} disabled={!draft.trim() || busy}>Send</button>

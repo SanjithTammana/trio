@@ -7,6 +7,7 @@ import {
   fetchContext,
   fetchGitDiff,
   fetchGroups,
+  fetchHandoff,
   fetchHygiene,
   fetchMarkdownFile,
   fetchMarkdownList,
@@ -66,6 +67,7 @@ export function Harness({ room, token }: { room: string; token: string }) {
   const [inspectorBusy, setInspectorBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
+  const [handoffMsg, setHandoffMsg] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
   const [budget, setBudget] = useState(4000);
@@ -288,6 +290,17 @@ export function Harness({ room, token }: { room: string; token: string }) {
   };
 
   const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
+  const copyHandoff = async () => {
+    setHandoffMsg(null);
+    try {
+      const res = await fetchHandoff();
+      await navigator.clipboard.writeText(res.markdown);
+      setHandoffMsg('Handoff copied.');
+    } catch (err) {
+      setHandoffMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const anyLoading = spend.loading || cache.loading || tools.loading || automate.loading || config.loading || groups.loading || files.loading || pr.loading || otel.loading || version.loading || storage.loading || hygiene.loading || codemap.loading;
   const fmtBytes = (b: number) => b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GiB` : `${(b / 1024 ** 2).toFixed(1)} MiB`;
 
@@ -298,13 +311,19 @@ export function Harness({ room, token }: { room: string; token: string }) {
           <h2>Harness</h2>
           <p className="harness-sub">
             Spend, shared cache, composable tools, automation candidates, and trait context routing for <code>{room}</code>
-            {version.data ? <> · Trio <code>v{version.data.version}</code></> : null}
+            {version.data ? <> · Trio <code>v{version.data.version}</code> (check updates: <code>trio update --check</code>, requires <code>gh</code>)</> : null}
             {storage.data ? <> · Storage <strong>{fmtBytes(storage.data.total_bytes)}</strong></> : null}.
+            {handoffMsg ? <> · <span role="status">{handoffMsg}</span></> : null}
           </p>
         </div>
-        <button type="button" className="harness-btn" onClick={() => void loadAll()} disabled={anyLoading}>
-          {anyLoading ? 'Refreshing…' : 'Refresh'}
-        </button>
+        <div className="harness-form">
+          <button type="button" className="harness-btn" onClick={() => void copyHandoff()}>
+            Copy handoff
+          </button>
+          <button type="button" className="harness-btn" onClick={() => void loadAll()} disabled={anyLoading}>
+            {anyLoading ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
       </div>
 
       <div className="harness-grid">

@@ -101,7 +101,8 @@ fn gutter(p: &Painter, rect: Rect, from: &str, to: &[String], me: &str, t: &Toke
 pub fn show(ui: &mut egui::Ui, app: &mut TrioApp, snap: &Snapshot, t: &Tokens, day: &str) -> Option<Open> {
     let me = snap.me.as_str();
     let area = ui.max_rect();
-    let comp_h = if app.chat.composer_h > 0.0 { app.chat.composer_h } else { 110.0 };
+    let max_comp = (area.height() * 0.45).max(90.0);
+    let comp_h = (if app.chat.composer_h > 0.0 { app.chat.composer_h } else { 110.0 }).min(max_comp);
     let log_rect = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - comp_h));
     let comp_rect = Rect::from_min_max(pos2(area.left(), log_rect.bottom()), area.max);
     let rows: Vec<&Message> = snap.messages.iter().filter(|m| !(m.kind == "status" && m.from != "trio")).collect();

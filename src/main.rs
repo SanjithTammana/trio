@@ -77,6 +77,35 @@ use std::time::Duration;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
+        Some("--version" | "-V" | "version") => {
+            println!("trio {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Some("--help" | "-h" | "help") => {
+            println!(
+                "trio {} — local multi-agent chat, project graph, and dev harness\n\n\
+                 Core:\n  \
+                   trio quickstart [dir] [--agents a,b] [--no-open]\n  \
+                   trio open <room-dir> [--port 8964] [--no-browser] [--web]\n  \
+                   trio init <room-dir>\n  \
+                   trio bind <room-dir> <handle> [--harness h] [--model m] [--effort e] [--roles r,..]\n  \
+                   trio link <room-dir> <repo-folder|owner/name|github-url> [--name <label>]\n  \
+                   trio say --room <dir> --as <who> \"<summary>\" [--detail ..]\n  \
+                   trio doctor [--json] | trio models [--refresh] [--json]\n\n\
+                 Workflow & Quality:\n  \
+                   trio verify [room-dir] [--stage <s>] [--fit-csv <path>] [--fault-check] [--json]\n  \
+                   trio codemap [room-dir] [refresh|hubs|orphans|impact <file>] [--json]\n  \
+                   trio exp [room-dir] new|run|compare|clean <name> [--keep] [--sealed] [--json]\n  \
+                   trio hygiene [room-dir] [--json] | trio storage [room-dir] [--json]\n  \
+                   trio spend [room-dir] [--json] | trio otel [room-dir] [--export] [--json]\n  \
+                   trio profile [room-dir] [refresh|show] [--json] | trio handoff [room-dir] [--json]\n  \
+                   trio context [room-dir] \"<query>\" [--budget N] [--json] | trio route [room-dir] \"<task>\" [--json]\n  \
+                   trio pr [room-dir] status|sync-reviews|create [--json] | trio review-packet [room-dir] [--json]\n  \
+                   trio mcp [room-dir] | trio tools [room-dir] [--json] | trio update [--check|--apply] [--json]",
+                env!("CARGO_PKG_VERSION")
+            );
+            Ok(())
+        }
         Some("open") => cmd_open(&args[1..]),
         Some("say") => cmd_say(&args[1..]),
         Some("init") => cmd_init(&args[1..]),
@@ -648,7 +677,7 @@ fn cmd_link(args: &[String]) -> Result<(), String> {
         println!("already linked");
         return Ok(());
     }
-    std::fs::write(&cfg, after).map_err(|e| e.to_string())?;
+    crate::sys::write_atomic(&cfg, after.as_bytes()).map_err(|e| e.to_string())?;
     if let Some(r) = &repo {
         println!("linked {}", r.display());
     }

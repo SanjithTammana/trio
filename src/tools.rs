@@ -35,6 +35,8 @@ pub const CATALOG: &[ToolSpec] = &[
     ToolSpec { name: "gh", bin: "gh", category: "task", purpose: "GitHub CLI for PRs, CI runs, and repo screening", install_hint: "winget install GitHub.cli" },
     ToolSpec { name: "uv", bin: "uv", category: "task", purpose: "Fast Python package & venv manager with hardlinked cache", install_hint: "powershell -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\"" },
     ToolSpec { name: "pnpm", bin: "pnpm", category: "task", purpose: "Content-addressable Node package manager", install_hint: "corepack enable pnpm" },
+    ToolSpec { name: "agent-browser", bin: "agent-browser", category: "automation", purpose: "Browser automation (host MCP / CLI; compose separately, not embedded in Trio)", install_hint: "npm i -g agent-browser" },
+    ToolSpec { name: "agent-desktop", bin: "agent-desktop", category: "automation", purpose: "Accessibility-tree native desktop control (host MCP / CLI; compose separately)", install_hint: "configure agent-desktop MCP in host" },
 ];
 
 #[derive(Debug, Clone, Serialize)]

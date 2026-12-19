@@ -244,8 +244,11 @@ impl TrioApp {
             return;
         }
         if slash {
-            self.view = View::Chat;
-            self.chat.focus = true;
+            let narrow = ctx.content_rect().width() < 720.0;
+            if !(narrow && self.panel.is_some()) {
+                self.view = View::Chat;
+                self.chat.focus = true;
+            }
         } else if g {
             self.view = View::Map;
         } else if c {
@@ -548,6 +551,15 @@ impl TrioApp {
                                         *slot.lock().expect("rooms") = Some(Err(format!("Could not open a window: {e}")));
                                         close = false;
                                     }
+                                }
+                            }
+                            let hb = egui::Button::new(egui::RichText::new("Harness \u{2197}").size(12.0).color(t.ink2)).frame(false);
+                            if ui.add(hb).clicked() {
+                                close = true;
+                                let url = format!("{}/#harness", self.client.base_url());
+                                if let Err(e) = crate::sys::open_url(&url) {
+                                    *slot.lock().expect("rooms") = Some(Err(format!("Could not open Harness ({url}): {e}")));
+                                    close = false;
                                 }
                             }
                         });

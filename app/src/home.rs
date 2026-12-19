@@ -30,6 +30,9 @@ pub struct Prefs {
     /// The room the window last opened from the home screen or the guide.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_room: Option<PathBuf>,
+    /// Last logical window size `[width, height]`, restored clamped to safe bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<[f32; 2]>,
 }
 
 impl Prefs {
@@ -185,7 +188,14 @@ pub fn bind_args(room: &Path, a: &Agent) -> Vec<String> {
 }
 
 fn shell_line(args: &[String]) -> String {
-    let q = |s: &String| if s.is_empty() || s.contains([' ', '"', '\'']) { format!("\"{s}\"") } else { s.clone() };
+    let q = |s: &String| {
+        if s.is_empty() || s.contains([' ', '"', '\'', '\\']) {
+            let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{escaped}\"")
+        } else {
+            s.clone()
+        }
+    };
     std::iter::once("trio".to_string()).chain(args.iter().map(q)).collect::<Vec<_>>().join(" ")
 }
 
@@ -804,7 +814,11 @@ impl Shell {
         {
             match res {
                 Ok(out) => {
-                    a.log.push((true, format!("Added @{handle}.")));
+                    if self.only_agents {
+                        a.log.push((true, format!("Saved @{handle} to room.toml (restart room to activate in live roster).")));
+                    } else {
+                        a.log.push((true, format!("Added @{handle}.")));
+                    }
                     // Warnings `trio bind` prints (an ACP agent with no read-only mode) are shown too.
                     for w in out.lines().filter_map(|l| l.strip_prefix("warning: ")) {
                         a.log.push((false, format!("@{handle}: {w}")));
@@ -1300,7 +1314,7 @@ mod tests {
         assert_eq!(Prefs::load(&home), Prefs::default());
         std::fs::write(home.join("app.json"), b"not json").unwrap();
         assert!(!Prefs::load(&home).onboarded, "unreadable means first run");
-        let p = Prefs { onboarded: true, last_room: Some(home.join("r")) };
+        let p = Prefs { onboarded: true, last_room: Some(home.join("r")), window_size: Some([1440.0, 900.0]) };
         p.save(&home).unwrap();
         assert_eq!(Prefs::load(&home), p);
         assert!(!home.join("app.json.tmp").exists());
@@ -1314,7 +1328,7 @@ mod tests {
         make_room(&room);
         std::fs::create_dir_all(&plain).unwrap();
         let fresh = Prefs::default();
-        let done = Prefs { onboarded: true, last_room: Some(room.clone()) };
+        let done = Prefs { onboarded: true, last_room: Some(room.clone()), window_size: None };
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(decide(&s(&["x"]), Some(&plain), &fresh), Launch::Room(PathBuf::from("x")));
         assert_eq!(decide(&s(&["--home"]), Some(&room), &fresh), Launch::Home);
@@ -1324,7 +1338,7 @@ mod tests {
         assert_eq!(decide(&[], Some(&room), &fresh), Launch::Room(room.clone()), "a room as the current folder opens as before");
         assert_eq!(decide(&[], Some(&plain), &fresh), Launch::Guide);
         assert_eq!(decide(&[], Some(&plain), &done), Launch::Last(room.clone()));
-        let gone = Prefs { onboarded: true, last_room: Some(base.join("gone")) };
+        let gone = Prefs { onboarded: true, last_room: Some(base.join("gone")), window_size: None };
         assert_eq!(decide(&[], None, &gone), Launch::Home);
         let _ = std::fs::remove_dir_all(base);
     }
@@ -1384,6 +1398,8 @@ mod tests {
         assert_eq!(bind_args(Path::new("/r"), &local)[7..], ["--agent", "qwen-code", "--env", "OPENCODE_CONFIG=/h/.trio/opencode/local.json"]);
         let line = shell_line(&bind_args(Path::new("/my room"), &agent("x", "claude", "", "", "")));
         assert_eq!(line, r#"trio bind "/my room" x --harness claude"#);
+        let quoted = shell_line(&["say".into(), "he said \"hi\"".into()]);
+        assert_eq!(quoted, r#"trio say "he said \"hi\"""#);
     }
 
     #[test]

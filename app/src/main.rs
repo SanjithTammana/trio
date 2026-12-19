@@ -53,11 +53,15 @@ fn main() {
         }
         _ => None,
     };
+    let [w, h] = prefs
+        .window_size
+        .map(|[w, h]| [w.clamp(420.0, 2560.0), h.clamp(360.0, 1600.0)])
+        .unwrap_or([1180.0, 780.0]);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Trio")
             .with_app_id("trio")
-            .with_inner_size([1180.0, 780.0])
+            .with_inner_size([w, h])
             .with_min_inner_size([420.0, 360.0])
             .with_icon(glyph::icon(64)),
         ..Default::default()

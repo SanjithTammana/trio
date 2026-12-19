@@ -2905,7 +2905,10 @@ fn filter_rewound(fresh: Vec<Fresh>, me: &str) -> FilteredBatch {
 
 /// Persist an agent's new session id (from a forked or fresh post-rewind run) into `room.toml`.
 fn save_agent_session(root: &Path, agent: &str, session: &str) {
-    let path = crate::paths::RoomDir::of(root).toml();
+    let dir = crate::paths::RoomDir::of(root);
+    let path = dir.toml();
+    let lock = root.join(".trio").join("room.toml.lock");
+    let Ok(_held) = crate::oslock::hold(&lock, std::time::Duration::from_secs(5)) else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else { return };
     if let Some(table) = doc.get_mut("agents").and_then(|a| a.get_mut(agent)).and_then(|t| t.as_table_like_mut()) {
