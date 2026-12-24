@@ -1,0 +1,34 @@
+<idea-plugin>
+  <id>dev.trio.panel</id>
+  <name>Trio</name>
+  <vendor>Trio</vendor>
+  <description><![CDATA[
+    <p>A group chat with a lead and a team of coding agents, as native tabs in your IDE. You talk to the lead; it hands out the work, and you see who does what.</p>
+    <ul>
+      <li><b>Your own agents.</b> Any agent that speaks the Agent Client Protocol, with your own sign-in. Claude Code runs unchanged in a terminal tab.</li>
+      <li><b>You decide.</b> Read only, Ask or Auto for each agent. What needs you stands at the top.</li>
+      <li><b>Undo.</b> Take back a whole turn or one file, without losing later edits.</li>
+      <li><b>Its own copy.</b> Let a chat work beside your project and put in only what you approve.</li>
+      <li><b>Limits.</b> The team pauses after as many turns or dollars as you allow.</li>
+    </ul>
+    <p>Trio collects nothing: chats stay on your computer. The agents you pick talk to their own providers under your accounts. Undo and copies need Git.</p>
+  ]]></description>
+  <change-notes><![CDATA[
+    <ul><li>New versions now come from GitHub by themselves</li><li>Smaller: only what the group chats need</li><li>Claude Code no longer stops at the second message</li></ul>
+  ]]></change-notes>
+  <depends>com.intellij.modules.platform</depends>
+  <extensions defaultExtensionNs="com.intellij">
+    <toolWindow id="Trio Chats" anchor="left" factoryClass="trio.panel.TrioToolWindow"/>
+    <virtualFileSystem key="trio" implementationClass="trio.panel.TrioFiles"/>
+    <fileEditorProvider implementation="trio.panel.TrioTabs"/>
+    <fileIconProvider implementation="trio.panel.TrioIcons"/>
+    <editorTabTitleProvider implementation="trio.panel.TrioTitles" order="first"/>
+    <!-- check -->
+  </extensions>
+  <projectListeners>
+    <listener class="trio.panel.StarClick" topic="com.intellij.openapi.wm.ex.ToolWindowManagerListener"/>
+  </projectListeners>
+  <actions>
+    <action id="Trio.Open" class="trio.panel.OpenTrio"><add-to-group group-id="ToolsMenu"/></action>
+  </actions>
+</idea-plugin>

@@ -1,0 +1,7 @@
+# Downloads and build output. Nothing here is source.
+/.downloads/
+/.gradle-home/
+/.gradle/
+/.kotlin/
+/.intellijPlatform/
+/build/

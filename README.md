@@ -1,0 +1,41 @@
+# Trio
+
+A group chat with a lead and a team of coding agents, as native tabs in your JetBrains IDE. You talk to the lead; it hands out the work, and you see who does what.
+
+```mermaid
+flowchart LR
+  You --> Lead
+  Lead --> Builder --> Files[Your project, or the chat's own copy]
+  Lead --> Reviewer
+  Files --> Undo[Undo, by turn or by file]
+```
+
+- **Your own agents:** Codex, OpenCode, Antigravity and others over the [Agent Client Protocol](https://agentclientprotocol.com), and Claude Code unchanged in a terminal tab. You use your own sign-ins.
+- **You decide:** Read only, Ask or Auto for each agent.
+- **Undo:** take back a whole turn or one file.
+- **Limits:** the team pauses after as many turns or dollars as you allow.
+
+## Install, with updates
+
+You need a JetBrains IDE of version 2026.3 or later, such as PyCharm or IntelliJ IDEA.
+
+1. Open **Settings > Plugins**, click the gear, choose **Manage Plugin Repositories**, and add:
+   ```
+   https://github.com/SanjithTammana/trio/releases/latest/download/updatePlugins.xml
+   ```
+2. In the **Marketplace** tab, search for **Trio** and click **Install**. Restart the IDE.
+
+From then on the IDE offers each new version by itself. Then read the [guide](plugin/docs/GUIDE.md).
+
+Early version: try it on work you can afford to redo. An agent that may run commands can do what you can do on your computer.
+
+## What is here
+
+| Folder | What |
+|---|---|
+| [plugin/](plugin/) | The plugin, in Kotlin |
+| [service/](service/) | The program inside it, in Rust. It owns the chats and starts the agents |
+
+Every change to `main` is tested on Windows, macOS and Linux and becomes a release once all tests pass. See [releases](plugin/docs/RELEASE.md) and [privacy](plugin/docs/PRIVACY.md).
+
+Apache-2.0. Icons: Tabler, MIT, licence included with the plugin.

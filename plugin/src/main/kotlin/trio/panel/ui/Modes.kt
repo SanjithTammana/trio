@@ -1,0 +1,61 @@
+package trio.panel.ui
+
+import com.intellij.ide.DataManager
+import com.intellij.openapi.actionSystem.*
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.util.ui.JBUI
+import trio.panel.data.*
+import javax.swing.JButton
+import javax.swing.SwingConstants
+
+/** What an agent may do without asking. The agent enforces it with its own settings; in Read only, Trio also refuses what it asks for. */
+object Modes {
+    class Mode(val key: String, val name: String, val what: String)
+    val all = listOf(Mode("read", "Read only", "changes nothing"), Mode("ask", "Ask", "asks before it changes files or runs commands"), Mode("auto", "Auto", "asks only for risky steps"))
+    fun name(key: String) = all.firstOrNull { it.key == key }?.name ?: key
+
+    /** True when the agent runs and has no setting Trio could use: then it decides itself what to ask. */
+    fun loose(s: Seat) = s.started && s.own == null && s.mode != "read"
+
+    fun actions(now: String?, pick: (String) -> Unit): List<AnAction> = all.map { m ->
+        object : ToggleAction("${m.name}  (${m.what})") {
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+            override fun isSelected(e: AnActionEvent) = m.key == now
+            override fun setSelected(e: AnActionEvent, state: Boolean) { if (m.key != now) pick(m.key) }
+        }
+    }
+}
+
+/** When the team pauses and waits for you. Between turns, so nothing is cut off. */
+object Limits {
+    private fun one(name: String, on: Boolean, run: () -> Unit) = object : ToggleAction(name) {
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        override fun isSelected(e: AnActionEvent) = on
+        override fun setSelected(e: AnActionEvent, state: Boolean) { if (!on) run() }
+    }
+    fun name(l: Limit) = "After ${l.turns} turns of its own" + (l.dollars?.let { " or $${money(it)}" } ?: "")
+    fun money(d: Double) = if (d == Math.floor(d)) "%d".format(d.toLong()) else "%.2f".format(java.util.Locale.ROOT, d)
+    fun actions(now: Limit, set: (Int, Double?) -> Unit): List<AnAction> = listOf(
+        DefaultActionGroup("After ${now.turns} Turns of Its Own", true).apply { addAll(listOf(10, 30, 60, 200).map { n -> one("$n turns", n == now.turns) { set(n, now.dollars) } }) },
+        DefaultActionGroup(now.dollars?.let { "After $${money(it)}" } ?: "At No Price Limit", true).apply { addAll(listOf(null, 1.0, 5.0, 20.0).map { d -> one(d?.let { "$${money(it)} since your last message" } ?: "No limit  (some agents report no price)", d == now.dollars) { set(now.turns, d) } }) })
+}
+
+/** Shows the mode of one agent, or of the whole team, and changes it. */
+class ModeButton(private val host: Host, private val seat: String?) : JButton() {
+    init {
+        putClientProperty("JButton.buttonType", "borderless"); isOpaque = false; isContentAreaFilled = false; isBorderPainted = false
+        border = JBUI.Borders.empty(4, 6); margin = JBUI.emptyInsets(); horizontalTextPosition = SwingConstants.LEFT; icon = Mark("chevron-down", 12); foreground = Look.dim
+        addActionListener {
+            val now = mode(host.state)
+            JBPopupFactory.getInstance().createActionGroupPopup(if (seat == null) "The Whole Team" else null, DefaultActionGroup(Modes.actions(now) { host.source.mode(seat, it) }).apply { if (seat == null && !host.source.pretend) { addSeparator("Pause the Team"); addAll(Limits.actions(host.state.limit, host.source::limit)) } }, DataManager.getInstance().getDataContext(this), JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(this)
+        }
+    }
+    private fun mode(s: RoomState) = if (seat != null) s.seat(seat)?.mode else s.seats.map { it.mode }.distinct().singleOrNull()
+    fun show(s: RoomState) {
+        val m = mode(s); val loose = s.seat(seat)?.let(Modes::loose) == true
+        text = if (loose) "Decides itself" else if (m == null) "Mixed" else Modes.name(m)
+        toolTipText = if (loose) "This agent has no mode Trio can set, so it decides itself what to ask you." else if (seat == null) "What the whole team may do without asking. It pauses ${Limits.name(s.limit).replaceFirstChar { it.lowercase() }}." else "What it may do without asking. A change counts from its next turn."
+        getAccessibleContext().accessibleName = "Mode: $text"
+    }
+}

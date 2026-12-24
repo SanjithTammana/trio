@@ -1,0 +1,22 @@
+[package]
+name = "trio"
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.89"
+description = "The program inside the Trio plugin: group chats with your coding agents"
+license = "Apache-2.0"
+repository = "https://github.com/SanjithTammana/trio"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+portable-pty = "0.8"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+toml = "1.2.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }

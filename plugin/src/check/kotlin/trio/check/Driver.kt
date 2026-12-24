@@ -1,0 +1,64 @@
+package trio.check
+
+import com.intellij.ide.ui.LafManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.startup.ProjectActivity
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.WindowManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** Reads command files from a folder and runs them. Only in builds made with -Pcheck, never in the shipped plugin. */
+class Driver : ProjectActivity {
+    override suspend fun execute(project: Project) {
+        val dir = File(System.getProperty("trio.check") ?: return)
+        File(dir, "ready").writeText("ready")
+        while (true) {
+            val next = dir.listFiles { f -> f.name.endsWith(".in") }?.minByOrNull { it.name }
+            if (next == null) { delay(50); continue }
+            val out = StringBuilder()
+            for (line in next.readLines().filter { it.isNotBlank() }) {
+                val said = try { run(project, line.trim()) } catch (e: Throwable) { "FAILED ${e.stackTraceToString().lines().take(4).joinToString(" | ")}" }
+                out.appendLine("$line -> $said")
+            }
+            next.delete()
+            val tmp = File(dir, next.nameWithoutExtension + ".tmp"); tmp.writeText(out.toString())
+            tmp.renameTo(File(dir, next.nameWithoutExtension + ".out"))
+        }
+    }
+
+    private suspend fun run(project: Project, line: String): String {
+        val word = line.substringBefore(' ')
+        val rest = line.substringAfter(' ', "")
+        if (word == "wait") { delay(rest.toLong()); return "ok" }
+        return withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+            when (word) {
+                "size" -> { val (w, h) = rest.split(" ").map { it.toInt() }; WindowManager.getInstance().getFrame(project)!!.apply { extendedState = 0; setSize(w, h) }; "ok" }
+                "theme" -> {
+                    val lm = LafManager.getInstance()
+                    val laf = lm.installedThemes.toList().first { it.name.equals(rest, true) || it.id.equals(rest, true) }
+                    lm.setCurrentLookAndFeel(laf, false); lm.updateUI(); laf.name
+                }
+                "themes" -> LafManager.getInstance().installedThemes.toList().joinToString { it.name }
+                "show" -> { ToolWindowManager.getInstance(project).getToolWindow(rest)!!.show(); "ok" }
+                "hide" -> { ToolWindowManager.getInstance(project).getToolWindow(rest)?.hide(); "ok" }
+                "windows" -> ToolWindowManager.getInstance(project).toolWindowIds.joinToString()
+                "exit" -> { com.intellij.openapi.application.ApplicationManager.getApplication().let { a -> a.invokeLater { a.exit(true, true, false) } }; "ok" }
+                "quiet" -> { com.intellij.notification.NotificationsManager.getNotificationsManager().let { m -> m.getNotificationsOfType(com.intellij.notification.Notification::class.java, project).forEach { it.expire() } }; "ok" }
+                "actions" -> com.intellij.openapi.actionSystem.ActionManager.getInstance().let { m -> m.getActionIdList("").filter { it.contains(rest, true) }.joinToString() }
+                "action" -> { val m = com.intellij.openapi.actionSystem.ActionManager.getInstance(); m.tryToExecute(m.getAction(rest)!!, null, WindowManager.getInstance().getFrame(project)!!.rootPane, "check", true); "asked" }
+                // What Settings, Manage Plugin Repositories, saves.
+                "hosts" -> com.intellij.openapi.updateSettings.impl.UpdateSettings.getInstance().storedPluginHosts.let { h -> if (rest.isNotEmpty() && rest !in h) h.add(rest); h.joinToString() }
+                "shown" -> com.intellij.notification.NotificationsManager.getNotificationsManager().getNotificationsOfType(com.intellij.notification.Notification::class.java, project).joinToString { "${it.title}: ${it.content} [${it.actions.joinToString { a -> a.templateText.orEmpty() }}]" }
+                "files" -> FileEditorManager.getInstance(project).openFiles.joinToString { it.name }
+                else -> PanelCommands.run(project, word, rest)
+            }
+        }
+    }
+}

@@ -1,0 +1,9 @@
+//! What everything else stands on: paths, ids, locks, and the one place programs start and files are replaced.
+
+pub(crate) mod ids;
+pub(crate) mod oslock;
+pub(crate) mod paths;
+pub(crate) mod proctree;
+pub(crate) mod sha;
+pub(crate) mod sys;
+pub(crate) mod text;

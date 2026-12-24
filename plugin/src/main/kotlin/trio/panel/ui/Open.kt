@@ -1,0 +1,137 @@
+package trio.panel.ui
+
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.components.service
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
+import com.intellij.util.ui.JBUI
+import trio.panel.Room
+import trio.panel.TERMINAL
+import trio.panel.TrioRooms
+import trio.panel.data.*
+import trio.panel.icons.IconStore
+import java.awt.*
+import java.awt.event.KeyEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import javax.swing.*
+
+/** The agents you opened, side by side, as many as fit. */
+class OpenAgents(private val host: TrioPanel) : JPanel(null) {
+    private val panes = LinkedHashMap<String, AgentPane>()
+    private val empty = JLabel("Click an agent to see its chat here.", SwingConstants.CENTER).apply { foreground = Look.dim }
+    init { isOpaque = false; add(empty); minimumSize = Dimension(px(120), px(80)) }
+    fun room() = maxOf(1, (if (width > 0) width else px(700)) / px(260))
+
+    fun show(s: RoomState) {
+        val now = host.opened.toList()
+        if (panes.keys.toList() != now) {
+            panes.keys.filter { it !in now }.forEach { remove(panes.remove(it)) }
+            now.forEach { h -> panes.getOrPut(h) { AgentPane(host, h, true).also(::add) } }
+            val sorted = now.associateWith { panes[it]!! }; panes.clear(); panes.putAll(sorted)
+            empty.isVisible = now.isEmpty(); revalidate(); repaint()
+        }
+        panes.values.forEach { it.show(s) }
+    }
+    private var rooms = 0
+    fun focus(seat: String) { panes[seat]?.box?.field?.requestFocusInWindow() }
+    fun pane(seat: String) = panes[seat]
+    override fun doLayout() {
+        if (room() != rooms) { rooms = room(); SwingUtilities.invokeLater { show(host.state); host.team.show(host.state) } }
+        empty.setBounds(0, 0, width, height)
+        val seen = panes.values.toList().takeLast(room()); panes.values.forEach { it.isVisible = it in seen }
+        seen.forEachIndexed { i, p -> val l = width * i / seen.size; p.setBounds(l + if (i > 0) 1 else 0, 0, width * (i + 1) / seen.size - l - if (i > 0) 1 else 0, height) }
+    }
+    override fun paintComponent(g: Graphics) { g.color = Look.line; val n = panes.values.count { it.isVisible }; for (i in 1 until n) g.fillRect(width * i / n, 0, 1, height) }
+}
+
+/** One agent's whole chat, with a box to write to it. */
+class AgentPane(private val host: Host, private val handle: String, closable: Boolean) : JPanel(BorderLayout()) {
+    private val open = HashSet<String>()
+    private val log = Log<Entry> { view(it) }
+    private val icon = JLabel().apply { font = Look.bold; iconTextGap = px(7) }
+    private val mood = JLabel().apply { foreground = Look.dim; minimumSize = Dimension(0, 0) }
+    private val mode = ModeButton(host, handle)
+    private val term = TrioPanel.tool("Open its terminal", "terminal-2") { host.ownTab(handle + TERMINAL) }
+    val box = MessageBox("Message ${host.state.seat(handle)?.name}", "Message to ${host.state.seat(handle)?.name}", host.source::attach) { host.source.say(it, handle) }
+    init {
+        isOpaque = false
+        icon.standsFor(host, handle, false)
+        val tools = centred(); if (!host.source.pretend) tools.add(mode)
+        val name = host.state.seat(handle)?.name
+        tools.add(term.apply { isVisible = false })
+        if (closable) { tools.add(TrioPanel.tool("Open $name in its own tab", "arrow-up-right") { host.ownTab(handle) }); tools.add(TrioPanel.tool("Close $name", "x") { host.toggle(handle) }) }
+        add(object : JPanel(BorderLayout(px(8), 0)) { override fun getPreferredSize() = Dimension(super.getPreferredSize().width, px(36)) }.apply {
+            isOpaque = false; border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(Look.line), JBUI.Borders.empty(0, 10, 0, 4))
+            add(icon, BorderLayout.WEST); add(mood); add(tools, BorderLayout.EAST)
+        }, BorderLayout.NORTH)
+        add(log); add(box, BorderLayout.SOUTH)
+        if (closable) key(KeyEvent.VK_ESCAPE, scope = WHEN_ANCESTOR_OF_FOCUSED_COMPONENT) { (host as? TrioPanel)?.backToTeam(handle) }
+        host.icons.onChange(host) { log.clear() }
+    }
+    fun entries() = host.state.seat(handle)?.let { host.state.thread(it, host.source.journal(handle)) }.orEmpty()
+    fun show(s: RoomState) {
+        val a = s.seat(handle) ?: return; val st = s.status(a)
+        box.field.emptyText.text = "Message ${a.name}"
+        mode.show(s); term.isVisible = a.terminal
+        icon.text = a.name; icon.icon = SeatIcon(host, a)
+        mood.text = if (st.mood == Mood.ASKING) "! needs you" else st.text; mood.foreground = if (st.mood == Mood.ASKING) Look.ask else Look.dim
+        log.show(entries())
+    }
+
+    private fun view(e: Entry): JComponent = when (e) {
+        is Entry.Given -> JPanel(BorderLayout(0, px(1))).apply { isOpaque = false; add(JLabel("Task").apply { font = Look.small; foreground = Look.dim }, BorderLayout.NORTH); add(Words(e.text, Look.bold)) }
+        is Entry.Message -> if (e.from == handle) Rich(host.project, e.text) else Bubble(host, e.from, e.text)
+        is Entry.Step -> StepLine(e.key, if (e.ok == null) "point" else if (e.ok) "check" else "x", e.text, e.detail, e.tool == "edit" && e.detail.lines().size <= 3)
+        is Entry.Loop -> StepLine(e.key, if (e.ok == false) "x" else "repeat", "${e.text}, ${e.count} times", e.detail, false)
+        is Entry.Question -> { val a = e.ask; val on = a.answeredAt == null; line(if (on) "alert-circle" else if (a.allowed == true) "check" else "x", (if (on) "Wants to run: " else if (a.allowed == true) "You allowed: " else "You rejected: ") + a.command, if (on) Look.ask else Look.ink) }
+        is Entry.Moved -> line("arrows-exchange", "Moved from ${e.from} to ${e.to}. Same work, same folder.", Look.dim)
+        is Entry.Finished -> line(if (e.ok) "flag" else "x", e.text, Look.ink)
+    }
+    private fun line(icon: String, text: String, color: Color) = JPanel(BorderLayout(px(7), 0)).apply {
+        isOpaque = false; add(JLabel(Mark(icon, 16, color)).apply { verticalAlignment = SwingConstants.TOP }, BorderLayout.WEST); add(Words(text, color = color))
+    }
+
+    /** A step. Click, Enter or Space shows its text, output or diff. */
+    private inner class StepLine(private val id: String, mark: String, text: String, detail: String, openFirst: Boolean) : JPanel(BorderLayout(0, px(4))) {
+        private val more = detail.isNotEmpty()
+        private val body = object : JPanel(BorderLayout()) {
+            init { isOpaque = false; border = JBUI.Borders.empty(0, 23, 0, 0); add(object : JPanel(BorderLayout()) {
+                init { isOpaque = false; border = JBUI.Borders.empty(5, 8); add(Words(detail, Look.mono)) }
+                override fun paintComponent(g: Graphics) { val q = Look.smooth(g); q.color = Look.raised; q.fillRoundRect(0, 0, width, height, px(6), px(6)); q.dispose() }
+            }) }
+        }
+        private val arrow = JLabel()
+        private var shut = "-$id" in open || !(openFirst || id in open)
+        init {
+            isOpaque = false
+            val head = line(mark, text, Look.ink); if (more) head.add(arrow.apply { verticalAlignment = SwingConstants.TOP }, BorderLayout.EAST)
+            add(head, BorderLayout.NORTH)
+            if (more) {
+                add(body); set(); isFocusable = true; getAccessibleContext().accessibleName = text
+                val flip = object : MouseAdapter() { override fun mouseClicked(e: MouseEvent) = flip() }
+                for (c in listOf(this, head) + head.components) { c.addMouseListener(flip); c.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) }
+                key(KeyEvent.VK_ENTER) { flip() }; key(KeyEvent.VK_SPACE) { flip() }
+                addFocusListener(object : java.awt.event.FocusListener { override fun focusGained(e: java.awt.event.FocusEvent) = repaint(); override fun focusLost(e: java.awt.event.FocusEvent) = repaint() })
+            }
+        }
+        private fun set() { body.isVisible = !shut; arrow.icon = Mark(if (shut) "chevron-right" else "chevron-down", 14, Look.dim) }
+        private fun flip() { shut = !shut; open -= id; open -= "-$id"; open += if (shut) "-$id" else id; set(); revalidate(); repaint() }
+        override fun paintBorder(g: Graphics) { super.paintBorder(g); if (isFocusOwner) { g.color = Look.dim; g.drawRoundRect(0, 0, width - 1, height - 1, px(6), px(6)) } }
+    }
+}
+
+/** One agent in its own IDE tab. Only ever opened by the user. */
+class AgentTab(override val project: Project, private val room: Room, private val handle: String, parent: Disposable) : JPanel(BorderLayout()), Host {
+    override val source = room.source
+    override val icons = project.service<IconStore>()
+    override var state = source.state()
+    override val opened: List<String> get() = listOf(handle)
+    override val hover = HoverCard(this)
+    private val pane = AgentPane(this, handle, false)
+    init { Disposer.register(parent, this); background = Look.back; add(pane); pane.show(state); val draw = { state = source.state(); pane.show(state); hover.refresh() }; source.onChange(this, draw); icons.onChange(this, draw) }
+    override fun toggle(seat: String, focus: Boolean) { if (seat != handle) ownTab(seat) }
+    override fun ownTab(seat: String?) = project.service<TrioRooms>().open(room, seat)
+    override fun number(seat: Seat) = icons.numbers(state.seats)[seat.handle] ?: 0
+    override fun dispose() = hover.hide()
+}

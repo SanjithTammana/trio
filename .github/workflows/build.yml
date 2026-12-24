@@ -1,0 +1,112 @@
+name: build
+
+# Tests everything on Windows, macOS and Linux and builds the plugin with the service for six kinds
+# of computer. A change that reaches main and passes becomes a release, and installed plugins update
+# from it: the IDE reads updatePlugins.xml from the latest release. Other branches release nothing.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  VERSION: 0.5.${{ github.run_number }}
+
+jobs:
+  service:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, kind: windows-x86_64 }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, kind: windows-aarch64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, kind: macos-aarch64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, kind: macos-x86_64, other: true }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, kind: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, kind: linux-aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: service
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Lint and unit tests
+        if: ${{ !matrix.other }}
+        run: |
+          cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
+          cargo test --locked --target ${{ matrix.target }}
+      - name: Chats, undo, copies and limits, with pretend agents
+        if: ${{ !matrix.other }}
+        run: |
+          exe="target/${{ matrix.target }}/release/trio"; [[ "$RUNNER_OS" == Windows ]] && exe="$exe.exe"
+          node tests/team/team.mjs "$exe"
+          node tests/team/work.mjs "$exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.kind }}
+          path: |
+            service/target/${{ matrix.target }}/release/trio
+            service/target/${{ matrix.target }}/release/trio.exe
+          if-no-files-found: error
+
+  plugin:
+    needs: service
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: programs
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Test, build and verify the plugin
+        working-directory: plugin
+        run: |
+          # An artifact keeps no execute bit. The plugin sets it again when it copies the program.
+          list=""; for d in ../programs/*/; do k=$(basename "$d"); f=$(ls "$d"trio*); list="$list;$k=$PWD/$f"; done
+          chmod +x gradlew
+          ./gradlew test buildPlugin verifyPlugin "-PpluginVersion=$VERSION" "-PtrioPrograms=${list#;}" -PideHome= -PverifyWith=
+      - name: The list an IDE reads to update
+        run: node tools/update-list.mjs "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/trio-panel-$VERSION.zip" plugin/build/distributions/updatePlugins.xml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: trio-plugin
+          path: plugin/build/distributions/*
+          if-no-files-found: error
+
+  release:
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    needs: plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: trio-plugin
+          path: out
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$VERSION" "out/trio-panel-$VERSION.zip" out/updatePlugins.xml --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Trio $VERSION" --generate-notes --latest
