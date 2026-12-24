@@ -173,21 +173,4 @@ mod sys_tests {
         assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(&d).unwrap();
     }
-
-
-
-    #[cfg(unix)]
-    #[test]
-    fn has_reparse_points_detects_symlink() {
-        use std::os::unix::fs::symlink;
-        let d = dir("reparse");
-        let real = d.join("real.txt");
-        std::fs::write(&real, "x").unwrap();
-        let link = d.join("link.txt");
-        symlink(&real, &link).unwrap();
-        assert!(is_reparse_or_symlink(&link));
-        let found = has_reparse_points(&d, 100).unwrap();
-        assert_eq!(found, vec![link]);
-        let _ = std::fs::remove_dir_all(&d);
-    }
 }

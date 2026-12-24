@@ -33,7 +33,6 @@ pub fn display(p: &Path) -> String {
     s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
 }
 
-
 /// As `trio_home`, as an error message where one is wanted.
 pub fn trio_home_or_err() -> Result<PathBuf, String> {
     trio_home().ok_or_else(|| "no home folder".to_string())
