@@ -36,7 +36,7 @@ pub struct Cost {
 impl Limit {
     fn over(&self, turns: u32, cost: &Cost) -> Option<String> {
         if turns > self.turns {
-            return Some(format!("The team took {} turns on its own, so I paused it. Write to go on.", self.turns));
+            return Some(format!("The team took {} on its own, so I paused it. Write to go on.", if self.turns == 1 { "1 turn".into() } else { format!("{} turns", self.turns) }));
         }
         let (max, spent) = (self.dollars?, cost.spent - cost.before);
         (spent >= max).then(|| format!("The team spent ${spent:.2} since your last message (your limit is ${max:.2}), so I paused it. Write to go on."))

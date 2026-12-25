@@ -45,7 +45,8 @@ fun RoomState.status(seat: Seat): Status {
     asks.firstOrNull { it.seat == seat.handle && it.answeredAt == null }?.let { return Status(Mood.ASKING, "asks") }
     talks.firstOrNull { it.opener == seat.handle && it.to == null }?.let { return Status(Mood.TALKING, "talks to ${seat(it.other)?.name ?: it.other}") }
     mine.firstOrNull { it.startedAt != null && it.endedAt == null }?.let { return Status(Mood.WORKING, seat.doing ?: it.goal) }
-    mine.firstOrNull { it.startedAt == null }?.let { return Status(Mood.WAITING, if (it.after != null) "waits for ${seat(it.after)?.name ?: it.after}" else "waits to start") }
+    // Work that a pause ended before it began waits for nothing.
+    mine.firstOrNull { it.startedAt == null && it.endedAt == null }?.let { return Status(Mood.WAITING, if (it.after != null) "waits for ${seat(it.after)?.name ?: it.after}" else "waits to start") }
     if (seat.lead && seats.any { !it.lead && tasks.any { t -> t.seat == it.handle && t.endedAt == null } }) return Status(Mood.BETWEEN, "waits for the team")
     if (mine.isEmpty()) return Status(Mood.NOT_STARTED, "not started")
     return Status(Mood.DONE, if (mine.last().ok == false) "stopped" else "done")

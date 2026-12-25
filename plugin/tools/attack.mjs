@@ -46,7 +46,7 @@ else if (scenes) {
   // One picture for each state: [name, what leads to it…].
   const only = arg('only', ''); fs.mkdirSync(at('pictures'), { recursive: true });
   for (const [name, ...lines] of (await import('./scenes.mjs')).default[scenes]) { const shot = name.endsWith('-') ? [] : [`shotframe ${slash(at('pictures', name + '.png'))}`];
-    const said = await drive(['show Trio Chats', ...(name.includes('alert') ? [] : ['quiet']), ...lines, ...(name.includes(only) ? shot : [])], 90000); if (said === null) { no(`${name}: no answer`); break; } fs.appendFileSync(at('said.txt'), `== ${name}\n${said}\n`); const wrong = said.split('\n').filter((l) => /FAILED/.test(l)); if (wrong.length) no(`${name}: ${wrong.join(' ').slice(0, 400)}`); }
+    const said = await drive(['show Trio Chats', ...(name.includes('alert') ? [] : ['quiet']), ...lines, ...(name.includes(only) ? shot : [])], 90000); if (said === null) { no(`${name}: no answer`); break; } fs.appendFileSync(at('said.txt'), `== ${name}\n${said}\n`); const wrong = said.split('\n').filter((l) => /FAILED|^press .* -> 0 found/.test(l)); if (wrong.length) no(`${name}: ${wrong.join(' ').slice(0, 400)}`); }
 }
 else if (process.argv.includes('--plain')) console.log(await drive(['size 1400 860', 'wait 3000', `plain ${seconds}${process.argv.includes('--cards') ? ' cards' : ''}`, 'wait 1000'], (seconds + 30) * 1000));
 else {

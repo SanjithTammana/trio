@@ -28,7 +28,7 @@ const main = [
   ['23-sub-menu', 'closemenus', 'subbutton', 'wait 900'],
   ['24-rename', 'closemenus', 'menuat ', 'wait 600', 'menupick Rename', 'wait 1200'],
   ['25-keep-team', 'press Cancel', 'wait 1500', 'closemenus', 'menuat ', 'wait 1200', 'menupick Keep as Team', 'wait 1200'],
-  ['26-remove', 'press Cancel', 'wait 500', 'closemenus', 'menuat ', 'wait 600', 'menupick Remove', 'wait 1200'],
+  ['26-remove', 'press Cancel', 'wait 1500', 'closemenus', 'menuat ', 'wait 1200', 'menupick Remove', 'wait 1200'],
   ['27-tree', 'press Cancel', 'wait 500', 'closemenus', 'layout all', 'view tree', 'wait 1500'],
   ['28-view-rows', 'view rows', 'layout chat', 'wait 900'],
   ['29-agents-only', 'layout agents', 'wait 900'],
@@ -73,10 +73,10 @@ const crowd = [
 const bare = [['70-no-agent', 'size 1400 860', 'wait 12000', 'show Trio Chats', 'setup on', 'wait 2500'], ['71-no-agent-menu', 'setup off', 'newchat', 'wait 1000']];
 // The dead ends and the own copy, step by step: a minute instead of four.
 const quick = [
-  ['80-broken', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Broken', 'wait 2000', 'say hello', 'wait 4000'],
+  ['80-broken', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Broken', 'wait 3000', 'say hello', told('not signed in'), 'wait 1500'],
   ['81-change-agent', 'press Change Agent', 'wait 1200'],
-  ['82-again', 'closemenus', 'press Try Again', 'wait 3000'],
-  ['83-spent', 'new own:Spent', 'wait 2000', 'say hello', 'wait 4000'],
+  ['82-again', 'closemenus', 'press Try Again', 'wait 6000'],
+  ['83-spent', 'new own:Spent', 'wait 3000', 'say hello', told('out of usage'), 'wait 1500'],
   ['84-opening', 'new copy own:Beta', 'wait 150'],
   ['84a-copy-empty', 'wait 7000'],
   ['84b-copy', 'mode all auto', 'say WRITE src/copy.py y = 2', 'wait 6000'],
@@ -84,5 +84,7 @@ const quick = [
   ['86-put-1s', 'press Put into Project', 'wait 1000'],
   ['87-put-3s', 'wait 2000'],
   ['88-put-8s', 'wait 5000'],
+  ['89-paused', 'new own:Alpha', 'wait 3000', 'mode all auto', 'limit 1', 'sub Builder own:Beta', 'wait 2500', 'say GIVE builder: WRITE src/p.py p = 1', 'wait 7000'],
+  ['90-went-on', 'press Go On', 'wait 4000'],
 ];
 export default { main, crowd, bare, quick };

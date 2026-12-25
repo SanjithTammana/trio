@@ -221,15 +221,17 @@ private class Start(host: Host) : JPanel(GridBagLayout()) {
     }
 }
 
-/** The lead cannot go on: what happened, and what you can do about it right here. [again] is what you last asked for. */
-private data class Stuck(val line: ChatLine, val again: String?)
+/** Nobody goes on: what happened, and what you can do about it right here. [again] is what you last asked the lead for; [paused]: a word from you is enough. */
+private data class Stuck(val line: ChatLine, val again: String?, val paused: Boolean)
 private class StuckCard(host: Host, s: Stuck) : JPanel(BorderLayout(0, px(4))) {
     init {
         isOpaque = false; add(Bubble(host, s.line.from, s.line.text, alarm = true))
         add(Flow().apply {
             border = JBUI.Borders.emptyLeft(21)
-            if (s.again != null) add(JButton("Try Again").apply { isOpaque = false; toolTipText = "Sends your last message again"; addActionListener { host.source.say(s.again) } })
-            if (host.source.agents.isNotEmpty()) add(JButton("Change Agent").apply { isOpaque = false; toolTipText = "Another agent takes the lead's place and sees what was done so far"; addActionListener { host.changeLead(this) } })
+            // Pressed twice it still sends once; what did not arrive can be sent again.
+            fun send(name: String, tip: String, text: String) = add(JButton(name).apply { isOpaque = false; toolTipText = tip; addActionListener { isEnabled = false; host.source.say(text) { isEnabled = true } } })
+            if (s.paused) send("Go On", "Tells the team to go on from here", "Go on.") else if (s.again != null) send("Try Again", "Sends your last message to the lead again", s.again)
+            if (!s.paused && host.source.agents.isNotEmpty()) add(JButton("Change Agent").apply { isOpaque = false; toolTipText = "Another agent takes the lead's place and sees what was done so far"; addActionListener { host.changeLead(this) } })
         }, BorderLayout.SOUTH)
     }
 }
@@ -253,9 +255,13 @@ class ChatView(private val host: Host) : JPanel(BorderLayout()) {
         box.field.emptyText.text = "Message the lead" + (s.seats.firstOrNull { !it.lead }?.let { ", or @${it.handle}" } ?: "")
         val last = s.finishes.lastOrNull()?.id
         val all: List<Any> = if (s.changes.isEmpty()) s.chat else (s.chat.map { it.at to it } + s.changes.map { it.at to it } + s.finishes.map { it.at to Done(it, undone(s, it), s.copy != null, it.id != last) }).sortedBy { it.first }.map { it.second }
-        val end = all.lastOrNull(); val mine = s.tasks.filter { it.seat == "lead" }
-        val stuck = end is ChatLine && end.alarm && !host.source.pretend && s.seats.none { s.status(it).mood in setOf(Mood.WORKING, Mood.TALKING, Mood.ASKING) } && mine.lastOrNull()?.let { it.ok == false || it.startedAt == null } == true
-        log.show(if (stuck) all.dropLast(1) + Stuck(end as ChatLine, if (mine.last().ok == false) s.chat.lastOrNull { it.from == null }?.text else null) else all)
+        val end: Any? = s.chat.lastOrNull(); val mine = s.tasks.filter { it.seat == "lead" }
+        val still = end is ChatLine && end.alarm && !host.source.pretend && s.seats.none { s.status(it).mood in setOf(Mood.WORKING, Mood.TALKING, Mood.ASKING) }
+        // The service ends every such line with these words. Otherwise it is about one agent, named first; only the lead's trouble stops the chat.
+        val paused = still && (end as ChatLine).text.endsWith("Write to go on.")
+        val stuck = still && s.seats.firstOrNull { it.lead }?.let { (end as ChatLine).text.startsWith(it.name) } == true && mine.lastOrNull()?.let { it.ok == false || it.startedAt == null } == true
+        val way = if (paused || stuck) Stuck(end as ChatLine, if (mine.lastOrNull()?.ok == false) s.chat.lastOrNull { it.from == null && (it.to == null || it.to == "lead") }?.text else null, paused) else null
+        log.show(if (way == null) all else all.map { if (it === end) way else it })
     }
     private fun undone(s: RoomState, f: Finish) = f.changes.all { id -> s.changes.firstOrNull { it.id == id }?.let { it.undone.size >= it.files.size } == true }
 }

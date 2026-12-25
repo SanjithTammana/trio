@@ -35,6 +35,14 @@ class ReadingTest {
         val x = s.copy(now = at(9), tasks = listOf(Task("t", "builder", "work", null, at(1), at(1), null)), talks = emptyList(), asks = listOf(Ask("a", "builder", "ls", at(3), at(5), true)))
         assertEquals(listOf("1.0-3.0 work", "3.0-5.0 asked", "5.0-9.0 work"), x.blocks("builder").map { "${it.from}-${it.to} ${it.text}" })
     }
+    @Test fun `work a pause ended before it began waits no more`() {
+        val r = Rehearsal(); r.seek(4.0); val s = r.state(); val t = s.startedAt; val b = s.seat("builder")!!
+        fun at(m: Long) = t.plusSeconds(m * 60)
+        val cut = Task("t", "builder", "work", null, at(1), null, at(2), false)
+        fun of(vararg w: Task) = s.copy(now = at(9), tasks = w.toList(), talks = emptyList(), asks = emptyList())
+        assertEquals("stopped", of(cut).status(b).text); assertTrue(of(cut).blocks("builder").none { it.running })
+        assertEquals("done", of(cut, Task("u", "builder", "more", null, at(3), at(3), at(4), true)).status(b).text)
+    }
     @Test fun `edit and test loops fold with a count`() { val r = Rehearsal(); r.seek(9.0); val s = r.state(); val a = s.seat("tester")!!; assertEquals(3, s.thread(a, r.journal("tester")).filterIsInstance<Entry.Loop>().single().count) }
     @Test fun `several of a kind, also below each other`() { val r = Rehearsal(); r.seek(4.0); val got = ArrayList<String>(); r.add("Tester", "tester") { got += it }; r.add("Tester", "tester2") { got += it }; assertEquals(listOf("tester2", "tester3"), got); assertEquals(listOf("tester2", "tester3"), r.state().below("tester").map { it.handle }); val s = r.state(); assertEquals("tester2", s.dependsOn(s.seat("tester3")!!)!!.handle); assertTrue(r.journal("tester2").isNotEmpty()); assertTrue(r.journal("tester").none { it.text.contains("extra") }); assertEquals(listOf("lead", "builder", "tester", "tester2", "tester3", "writer"), s.nested().map { it.first.handle }); r.cast(3); assertEquals(5, r.state().seats.size); r.cast(1); assertEquals(1, r.state().seats.size) }
     @Test fun `removing an agent takes the ones below it along`() { val r = Rehearsal(); r.add("Tester", "tester"); r.add("Tester", "tester2"); r.add("Reviewer"); r.remove("tester2"); assertEquals(listOf("lead", "builder", "tester", "writer", "reviewer"), r.state().seats.map { it.handle }) }
