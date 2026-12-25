@@ -24,7 +24,6 @@ internal class PlainIde(private val project: Project, private val rnd: Random) {
     private val report = Report()
 
     suspend fun run(seconds: Int, cards: Boolean): String {
-        val thieves = Thieves()
         val sent = ArrayDeque<com.intellij.notification.Notification>()
         val ui = Dispatchers.EDT + ModalityState.nonModal().asContextElement()
         val m = FileEditorManager.getInstance(project)
@@ -36,33 +35,39 @@ internal class PlainIde(private val project: Project, private val rnd: Random) {
         }
         val files =
             (0..11).mapNotNull { com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByIoFile(File(dir, "f$it.txt")) }
+        val counts = Counts(frame, report)
         val end = System.nanoTime() + seconds * 1_000_000_000L
         var n = 0
         while (System.nanoTime() < end) {
             report.later(ModalityState.nonModal()) {
-                when (rnd.nextInt(if (cards) 5 else 3)) {
-                    3 ->
+                when (rnd.nextInt(if (cards) 25 else 15)) {
+                    in 15..19 ->
                         com.intellij.notification
                             .Notification("Trio", "Plain", "Card ${n}", com.intellij.notification.NotificationType.INFORMATION)
                             .let {
                                 sent += it
                                 it.notify(project)
                             }
-                    4 -> if (sent.size > 4) sent.removeFirst().expire()
-                    0 -> {
+                    in 20..23 -> if (sent.size > 4) sent.removeFirst().expire()
+                    in 0..4 -> {
                         frame.setSize(rnd.nextInt(320, 1700), rnd.nextInt(240, 1100))
                         frame.validate()
                     }
-                    1 -> m.openFile(files.random(rnd), true)
+                    in 5..9 -> m.openFile(files.random(rnd), true)
+                    24 ->
+                        com.intellij.ide.ui.LafManager.getInstance().let {
+                            it.setCurrentLookAndFeel(it.installedThemes.toList().random(rnd), false)
+                            it.updateUI()
+                        }
                     else -> m.openFiles.toList().randomOrNull(rnd)?.let { m.closeFile(it) }
                 }
+                counts.check()
             }
             n++
             delay(rnd.nextLong(5, 60))
         }
         val mine = withContext(ui) { UIUtil.uiTraverser(frame.rootPane).count { it.javaClass.name.startsWith("trio.") } }
         return "$n moves with ${files.size} plain files, parts of Trio in the window: $mine, cards: ${if (cards) "yes" else "no"}\n" +
-            thieves +
             report
     }
 }

@@ -39,3 +39,12 @@ The window checks need a plugin built with `-Pcheck`. They use their own setting
 - A test never starts a program itself. `lib/world.mjs` does, and always puts it away again.
 - A changed word in the service may be read by any test: run all of them, not the one you think of.
 - A file over 450 lines took on a second job. Split it there, not in the middle.
+
+## Whose fault is it?
+
+The IDE has faults of its own. One is set apart only after it was shown with nothing of Trio in the window (`tools/attack.mjs --plain --cards`), and only by its exact cause. Two are known in 2026.3.1:
+
+| Fault | Cause |
+|---|---|
+| "Index 8 out of bounds for length 8" on resize | The theme changes while one of the IDE's cards is up; `Counts.kt` measures it |
+| "Balloon is already disposed" | A card is shown and folded at the same moment |

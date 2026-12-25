@@ -30,11 +30,11 @@ class Attack(private val project: Project, seed: Int) {
     private val report = Report()
     private val moves = Moves(project, rnd, report)
     private val rules = Rules(frame)
+    private val counts = Counts(frame, report)
     private val since = HashMap<String, Long>()
     private var looks = 0
 
     suspend fun run(seconds: Int): String {
-        val thieves = Thieves()
         val ui = Dispatchers.EDT + ModalityState.any().asContextElement()
         NotificationsConfigurationImpl.getInstanceImpl().SYSTEM_NOTIFICATIONS = false
         val watch = Watch().apply { start(ui) }
@@ -65,7 +65,7 @@ class Attack(private val project: Project, seed: Int) {
         watch.end()
         val left = withContext(ui) { moves.over().filter { it is Dialog || moves.popups().isNotEmpty() }.map { it.javaClass.simpleName } }
         val fine = after(ui)
-        return "steps=$steps paints=${moves.paints} looks=$looks $watch\n   did ${report.moves()}\n   left open: $left\n   $fine\n$thieves$report"
+        return "steps=$steps paints=${moves.paints} looks=$looks $watch\n   did ${report.moves()}\n   left open: $left\n   $fine\n$report"
     }
 
     /**
@@ -73,6 +73,7 @@ class Attack(private val project: Project, seed: Int) {
      * up.
      */
     private fun look() {
+        counts.check()
         val now = rules.broken().toSet()
         looks++
         val at = System.nanoTime()

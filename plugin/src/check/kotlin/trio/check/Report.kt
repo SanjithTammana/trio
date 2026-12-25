@@ -20,7 +20,19 @@ internal class Report {
         if (trail.size > 6) trail.removeFirst()
     }
 
+    private val ide = LinkedHashMap<String, Int>()
+
+    /** Proven to be the IDE's own fault. */
+    fun theirs(what: String) {
+        ide.merge(what, 1, Int::plus)
+    }
+
     fun fault(t: Throwable) {
+        // What a wrong count in the IDE's layer of cards leads to (`Counts`).
+        val walk =
+            t is IndexOutOfBoundsException &&
+                t.stackTrace.any { it.className == "java.awt.Container" && "HierarchyEvents" in it.methodName }
+        if (walk && ide.isNotEmpty()) return theirs("${t.message} while Java walks through the window")
         val at = t.stackTrace.firstOrNull { it.className.startsWith("trio.panel") }
         wrong.merge("${t.javaClass.simpleName}: ${t.message?.take(120)} at $at after ${trail.joinToString(" > ")}", 1, Int::plus)
     }
@@ -50,5 +62,7 @@ internal class Report {
 
     fun moves() = did.entries.sortedByDescending { it.value }.joinToString { "${it.key} ${it.value}" }
 
-    override fun toString() = wrong.entries.joinToString("") { "   WRONG x${it.value} ${it.key}\n" }
+    override fun toString() =
+        wrong.entries.joinToString("") { "   WRONG x${it.value} ${it.key}\n" } +
+            ide.entries.joinToString("") { "   the IDE's own fault x${it.value}: ${it.key}\n" }
 }
