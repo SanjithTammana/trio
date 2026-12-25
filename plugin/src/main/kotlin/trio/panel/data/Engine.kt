@@ -43,6 +43,8 @@ class Engine : Disposable {
     @Volatile var problem: String? = null; private set
     @Volatile var up = false; private set
     @Volatile var agents: List<AgentChoice> = emptyList(); private set
+    /** The teams that were kept, to start a chat with. */
+    @Volatile var teams: List<KeptTeam> = emptyList(); private set
 
     interface Listener { fun linked() {}; fun changed(chats: Set<String>) {} }
     fun listen(parent: Disposable, l: Listener) { listeners += l; Disposer.register(parent) { listeners -= l } }
@@ -76,8 +78,10 @@ class Engine : Disposable {
             waiting.keys.toList().forEach { waiting.remove(it)?.completeExceptionally(IllegalStateException("Trio's service stopped")) }
             retry()
         }
-        refreshAgents()
+        refreshAgents(); refreshTeams()
     }
+    fun refreshTeams() = ask("teams").thenAccept { t -> teams = t.asJsonArray.map { it.asJsonObject }.map { KeptTeam(it("name")!!, it.list("seats").joinToString { s -> "${s("role")}: ${s("provider")}" }) } }
+    fun dropTeam(name: String) = ask("drop_team", "name" to name).thenRun { refreshTeams() }
     fun refreshAgents() = ask("agents").thenAccept { a -> agents = a.asJsonArray.map { it.asJsonObject }.map { AgentChoice(it["key"].asString, it["name"].asString, it["ready"].asBoolean, it["here"].asBoolean, it["note"].asString) } }
 
     private fun retry() { if (!gone) AppExecutorUtil.getAppScheduledExecutorService().schedule({ connect() }, 3, TimeUnit.SECONDS) }

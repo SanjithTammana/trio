@@ -41,6 +41,26 @@ object Limits {
         DefaultActionGroup(now.dollars?.let { "After $${money(it)}" } ?: "At No Price Limit", true).apply { addAll(listOf(null, 1.0, 5.0, 20.0).map { d -> one(d?.let { "$${money(it)} since your last message" } ?: "No limit  (some agents report no price)", d == now.dollars) { set(now.turns, d) } }) })
 }
 
+/** Who goes on when an agent runs out of usage. Only the ones you tick here ever get another agent's work. */
+object StandIns {
+    fun name(s: RoomState, all: List<AgentChoice>) = if (s.standIns.isEmpty()) "Nobody: It Waits" else s.standIns.joinToString(", then ") { k -> all.firstOrNull { it.key == k }?.name ?: k } + " Takes Over"
+    fun actions(host: Host): List<AnAction> {
+        val all = host.source.agents; val now = host.state.standIns.toMutableList()
+        val may = all.filter { it.here && it.ready || it.key in now }
+        return listOf(DefaultActionGroup(name(host.state, all), true).apply {
+            templatePresentation.setText(name(host.state, all), false)
+            addSeparator("In the Order You Tick Them. It Sees What the One Before Did")
+            addAll(may.map { a -> object : ToggleAction() {
+                init { templatePresentation.setText(a.name, false); templatePresentation.keepPopupOnPerform = KeepPopupOnPerform.Always }
+                override fun getActionUpdateThread() = ActionUpdateThread.EDT
+                override fun update(e: AnActionEvent) { super.update(e); val i = now.indexOf(a.key); e.presentation.setText(if (i < 0) a.name else "${a.name}  (${i + 1})", false) }
+                override fun isSelected(e: AnActionEvent) = a.key in now
+                override fun setSelected(e: AnActionEvent, state: Boolean) { if (state) { if (a.key !in now) now += a.key } else now -= a.key; host.source.lineUp(now.toList()) }
+            } })
+        })
+    }
+}
+
 /** Shows the mode of one agent, or of the whole team, and changes it. */
 class ModeButton(private val host: Host, private val seat: String?) : JButton() {
     init {
@@ -48,7 +68,7 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
         border = JBUI.Borders.empty(4, 6); margin = JBUI.emptyInsets(); horizontalTextPosition = SwingConstants.LEFT; icon = Mark("chevron-down", 12); foreground = Look.dim
         addActionListener {
             val now = mode(host.state)
-            JBPopupFactory.getInstance().createActionGroupPopup(if (seat == null) "The Whole Team" else null, DefaultActionGroup(Modes.actions(now) { host.source.mode(seat, it) }).apply { if (seat == null && !host.source.pretend) { addSeparator("Pause the Team"); addAll(Limits.actions(host.state.limit, host.source::limit)) } }, DataManager.getInstance().getDataContext(this), JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(this)
+            JBPopupFactory.getInstance().createActionGroupPopup(if (seat == null) "The Whole Team" else null, DefaultActionGroup(Modes.actions(now) { host.source.mode(seat, it) }).apply { if (seat == null && !host.source.pretend) { addSeparator("Pause the Team"); addAll(Limits.actions(host.state.limit, host.source::limit)); addSeparator("When One Runs Out"); addAll(StandIns.actions(host)) } }, DataManager.getInstance().getDataContext(this), JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(this)
         }
     }
     private fun mode(s: RoomState) = if (seat != null) s.seat(seat)?.mode else s.seats.map { it.mode }.distinct().singleOrNull()

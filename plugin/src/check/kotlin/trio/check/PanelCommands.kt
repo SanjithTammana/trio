@@ -48,6 +48,11 @@ object PanelCommands {
         return when (word) {
             // Real chats
             "new" -> { rooms.new(rest.removePrefix("copy "), rest.startsWith("copy ")); "ok" }
+            "newteam" -> { rooms.new(null, false, rest); "ok" }
+            "keepteam" -> { side().keep(room, rest); "ok" }
+            "teams" -> rooms.teams.joinToString { "${it.name}: ${it.who}" }
+            "standins" -> { if (rest.isNotEmpty()) live.lineUp(if (rest == "none") emptyList() else rest.split("|")); live.state().standIns.joinToString("|") }
+            "finishes" -> live.state().let { s -> s.finishes.joinToString("\n   ", "\n   ") { "$it" } + " settled=${s.settled}" }
             "mode" -> { live.mode(a[0].takeIf { it != "all" }, a[1]); "ok" }
             "changes" -> live.state().let { s -> "copy=${s.copy?.work} " + s.changes.joinToString("\n   ", "\n   ") { "${it.id} ${it.seat}: ${it.files} undone=${it.undone}" } }
             "undo" -> { live.undo(a[0], a.drop(1).ifEmpty { null }, false); "ok" }
@@ -128,6 +133,10 @@ object PanelCommands {
             "cancel" -> { picker!!.close(1); "ok" }
             "shot" -> shot(panel(p), rest)
             "shotframe" -> shot(WindowManager.getInstance().getFrame(p)!!.rootPane, rest)
+            // The menus that are open, each as a picture, and a click on one of their lines.
+            "shotpopup" -> Window.getWindows().filter { it.isShowing && it !is JFrame && it is RootPaneContainer }.mapIndexed { i, w -> shot((w as RootPaneContainer).rootPane, rest.replace(".png", "$i.png")) }.joinToString()
+            "pickright" -> { val l = Window.getWindows().filter { it.isShowing && it !is JFrame }.flatMap { UIUtil.findComponentsOfType((it as RootPaneContainer).rootPane, JList::class.java) }.last(); l.selectedIndex = (0 until l.model.size).first { l.model.getElementAt(it).toString().contains(rest) }; l.actionMap.get("selectNextColumn")?.actionPerformed(ActionEvent(l, 0, "")); "ok" }
+            "pickline" -> { val l = Window.getWindows().filter { it.isShowing && it !is JFrame }.flatMap { UIUtil.findComponentsOfType((it as RootPaneContainer).rootPane, JList::class.java) }.last(); val i = (0 until l.model.size).first { l.model.getElementAt(it).toString().contains(rest) }; val b = l.getCellBounds(i, i); val x = b.x + 30; val y = b.y + b.height - 8; for (id in listOf(MouseEvent.MOUSE_MOVED, MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED)) l.dispatchEvent(MouseEvent(l, id, System.currentTimeMillis(), if (id == MouseEvent.MOUSE_PRESSED) InputEvent.BUTTON1_DOWN_MASK else 0, x, y, 1, false, if (id == MouseEvent.MOUSE_MOVED) 0 else 1)); "ok" }
             "shotpicker" -> shot(SwingUtilities.getRootPane(picker!!.contentPane), rest)
             "panelsize" -> panel(p).let { "${it.width}x${it.height}" }
             "smooth" -> { gaps.clear(); var last = System.nanoTime(); beat?.stop(); cpu = cpuNow(); began = System.nanoTime(); beat = Timer(10) { val t = System.nanoTime(); gaps += (t - last) / 1e6; last = t }.apply { isCoalesce = true; start() }; "ok" }

@@ -9,7 +9,7 @@
 //!   tools ──┘        └ saved files  └── …
 //!
 //! Files: `snap` saves states of a folder, `changes` is undo and the chat's own copy, `modes` is what
-//! an agent may do without asking. One agent of a chat writes at a time (`run`).
+//! an agent may do without asking, `stand` who goes on when one runs out, `finish` the summing up. One agent of a chat writes at a time (`run`).
 //!
 //! Agents start on their first message, not when a chat is opened or listed, and stop when idle.
 
@@ -20,16 +20,20 @@ mod claude_words;
 mod clean;
 mod door;
 mod files;
+mod finish;
 mod hear;
 mod hub;
 mod limits;
+mod mcp;
 mod modes;
 mod roster;
 mod run;
 mod seat;
 mod setup;
 mod snap;
+mod stand;
 mod store;
+mod teams;
 mod tools;
 mod window;
 mod wire;

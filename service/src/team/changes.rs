@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
+/// One undo or apply at a time.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Files listed for one change. Undo still takes all of them back.
 const LISTED: usize = 400;
 
@@ -147,6 +150,8 @@ impl Hub {
 
     /// Take a turn's change back, or with `again` do it again. Without `paths`, all of it.
     pub fn undo(&self, chat: &str, id: &str, paths: Option<Vec<String>>, again: bool) -> Result<String, String> {
+        // Requests run side by side: pressed twice, the second sees what the first did.
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let c = self.with(chat, |r| r.still().map(|()| r.chat.clone())).ok_or("That chat is gone")??;
         let ch = c.changes.iter().find(|x| x.id == id).ok_or("That change is gone")?;
         let snap = Snap::of(&c.cwd, if ch.project { &c.cwd } else { c.place() })?;
@@ -194,6 +199,7 @@ impl Hub {
 
     /// Put the copy's work into the project. `state` is what the person looked at; anything else is refused.
     pub fn apply(&self, chat: &str, state: &str) -> Result<String, String> {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         self.with(chat, |r| r.still()).ok_or("That chat is gone")??;
         let (have, files) = self.review(chat)?;
         if have != state {
@@ -216,6 +222,7 @@ impl Hub {
             if let Some(x) = r.chat.copy.as_mut() {
                 x.base = state.into();
             }
+            r.chat.finishes.iter_mut().for_each(|f| f.accepted = true);
             if !done.is_empty() {
                 r.changed("you", before, after, done, true);
             }
@@ -234,8 +241,8 @@ impl Hub {
                 (s, copy.base.clone(), now)
             }
             _ => {
-                let ch = c.changes.iter().find(|x| x.id == id).ok_or("That change is gone")?;
-                (Snap::of(&c.cwd, &c.cwd)?, ch.before.clone(), ch.after.clone())
+                let (a, b) = c.changes.iter().find(|x| x.id == id).map(|x| (&x.before, &x.after)).or_else(|| c.finishes.iter().find(|x| x.id == id).map(|x| (&x.before, &x.after))).ok_or("That change is gone")?;
+                (Snap::of(&c.cwd, &c.cwd)?, a.clone(), b.clone())
             }
         };
         let text = |b: Option<Vec<u8>>| match b {

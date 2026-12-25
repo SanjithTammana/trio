@@ -3,7 +3,7 @@
 //! it: whatever a browser sends first is not that line, and the connection is closed.
 
 use super::hub::Hub;
-use super::{choose, door, modes, seat, setup, store};
+use super::{choose, door, mcp, modes, seat, setup, stand, store, teams};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
@@ -328,8 +328,9 @@ fn one(s: TcpStream, lines: BufReader<TcpStream>, hello: &Value, hub: &Arc<Hub>)
                 }
             });
             lines.for_each(|l| {
-                // Trying an agent can take minutes; the rest goes on meanwhile.
-                if l.contains("\"check\"") {
+                // Some of these take seconds or minutes. Stop, and everything else, never waits for them.
+                let slow = |l: &str| serde_json::from_str::<Value>(l).is_ok_and(|m| matches!(m["op"].as_str(), Some("check" | "agents" | "setup" | "clean" | "tools" | "try_tool" | "review" | "sides" | "apply" | "undo" | "undo_finish" | "new")));
+                if slow(&l) {
                     let (out, hub) = (out.clone(), hub.clone());
                     std::thread::spawn(move || answer(&l, &out, &hub));
                 } else {
@@ -369,11 +370,24 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
         "limit" => hub.limit(need("chat")?, m["turns"].as_u64(), m["dollars"].as_f64()).map(done),
         "clean" => hub.clean(true).map(done),
         "list" => Ok(hub.list(get("cwd")).into_iter().map(|c| json!({ "id": c.id, "title": c.title, "created": c.created })).collect()),
+        "new" if get("team").is_some() => hub.new_with(need("cwd")?, need("team")?, None, get("mode"), m["copy"] == true).map(Value::from),
+        "teams" => Ok(json!(teams::all()?)),
+        "keep_team" => hub.keep_team(need("chat")?, need("name")?).map(done),
+        "drop_team" => teams::drop(need("name")?).map(done),
+        "next" => hub.line_up(need("chat")?, &stand::listed(m)?).map(done),
+        "tools" => {
+            let (all, wrong) = mcp::look(get("cwd").unwrap_or(""))?;
+            Ok(json!({ "tools": all, "wrong": wrong, "file": store::home()?.join(mcp::FILE) }))
+        }
+        "use_tool" => hub.use_tool(get("cwd").unwrap_or(""), need("tool")?, m["on"] == true).map(done),
+        "try_tool" => mcp::try_it(get("cwd").unwrap_or(""), need("tool")?).map(Value::from),
+        "accept" => hub.accept(need("chat")?, need("finish")?).map(done),
+        "undo_finish" => hub.undo_finish(need("chat")?, need("finish")?).map(done),
         "new" => hub.new_chat(need("cwd")?, get("agent"), None, get("mode"), m["copy"] == true).map(Value::from),
         "modes" => Ok(modes::ALL.iter().map(|(k, n, w)| json!({ "key": k, "name": n, "what": w })).collect()),
         "get" => {
             let l = hub.look(need("chat")?, m["after"].as_u64().unwrap_or(0)).ok_or("That chat is gone")?;
-            Ok(json!({ "chat": l.chat, "lines": l.lines, "rev": l.rev, "working": l.working, "now": store::now() }))
+            Ok(json!({ "chat": l.chat, "lines": l.lines, "rev": l.rev, "working": l.working, "settled": l.settled, "now": store::now() }))
         }
         "say" => hub.say(need("chat")?, need("text")?, get("to")).map(Value::from),
         "answer" => Ok(json!(hub.answer(need("chat")?, need("ask")?, m["allow"] == true))),

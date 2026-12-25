@@ -1,0 +1,29 @@
+package trio.panel
+
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import trio.panel.data.*
+import java.time.Instant
+
+/** What you hear about when you look elsewhere, and what you do not. */
+class AlertsTest {
+    private val base = Rehearsal().let { it.cast(4); it.seek(Rehearsal.END); it.state() }.copy(asks = emptyList(), finishes = emptyList(), settled = false)
+    private fun says(id: String, from: String?, text: String, to: String? = null, alarm: Boolean = false) = base.chat.first().copy(id = id, from = from, to = to, text = text, alarm = alarm)
+    private fun finish(tests: List<Tested>, review: Reviewed? = null) = Finish("f1", Instant.now(), listOf("c1"), listOf(Changed("a.txt", "M", 1, 0)), tests, review, false)
+
+    @Test fun `nothing new, nothing told`() = assertTrue(Alerts.news(base, base).isEmpty())
+    @Test fun `work in between is not told`() = assertTrue(Alerts.news(base, base.copy(chat = base.chat + says("n1", base.seats[1].handle, "Half way", base.seats[0].handle))).isEmpty())
+    @Test fun `a team that stands still is told, and not also as done`() {
+        val now = base.copy(chat = base.chat + says("n1", "trio", "Builder is out of usage.", alarm = true), settled = true)
+        assertEquals(listOf("stuck"), Alerts.news(base, now).map { it.key })
+    }
+    @Test fun `the end is told once, with what was found`() {
+        val now = base.copy(chat = base.chat + says("n1", base.seats[0].handle, "All done."), finishes = listOf(finish(listOf(Tested("pytest", "b", false, false)))), settled = true)
+        assertEquals("1 file changed, tests failed, nobody reviewed it.", Alerts.news(base, now).single().text); assertTrue(Alerts.news(now, now).isEmpty())
+    }
+    @Test fun `an old test never sounds like a passed one`() {
+        assertTrue(Alerts.sum(finish(listOf(Tested("pytest", "b", true, true))), base).contains("before the last edit"))
+        assertTrue(Alerts.sum(finish(listOf(Tested("pytest", "b", null, false))), base).contains("no result"))
+        assertTrue(Alerts.sum(finish(emptyList()), base).contains("no test was run"))
+    }
+}

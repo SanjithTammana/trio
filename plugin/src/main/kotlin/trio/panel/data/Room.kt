@@ -24,6 +24,14 @@ interface RoomSource {
     fun attach(path: String, then: (String) -> Unit) = then("Attached file: ${path.replace('\\', '/').substringAfterLast('/')}")
     /** When the team pauses: after so many turns of its own, and after so many dollars (null: never). */
     fun limit(turns: Int, dollars: Double?) {}
+    /** Who takes over a seat whose agent runs out of usage, in this order. New chats start with the same. */
+    fun lineUp(agents: List<String>) {}
+    /** Keeps this team under a name, to start other chats with. */
+    fun keepTeam(name: String, then: () -> Unit = {}) {}
+    /** The team's finished work is good. */
+    fun accept(finish: String) {}
+    /** Takes back every turn a finish stands for. */
+    fun undoFinish(finish: String) {}
     /** `POST /api/ask`. */
     fun answer(askId: String, allow: Boolean)
     /** The kinds of agent you can add. */
@@ -55,6 +63,14 @@ interface RoomSource {
 data class Changed(val path: String, val how: String, val add: Int?, val del: Int?)
 /** What one turn changed in the files. [seat] is "you" for work you put into the project. */
 data class Change(val id: String, val seat: String, val at: Instant, val files: List<Changed>, val undone: Set<String>)
+/** A command that ran tests. [ok] is null when it did not end; [old]: files changed after it. */
+data class Tested(val command: String, val seat: String, val ok: Boolean?, val old: Boolean)
+/** What a reviewer said first. [same]: its agent wrote some of it too. */
+data class Reviewed(val seat: String, val words: String, val same: Boolean)
+/** What a team hands over when it is done, from what Trio recorded. */
+data class Finish(val id: String, val at: Instant, val changes: List<String>, val files: List<Changed>, val tests: List<Tested>, val review: Reviewed?, val accepted: Boolean)
+/** A team that was kept, and which agents are in it. */
+data class KeptTeam(val name: String, val who: String)
 data class Limit(val turns: Int = 60, val dollars: Double? = null)
 /** The chat's own copy of the project. */
 data class OwnCopy(val work: String, val branch: String)
@@ -74,6 +90,10 @@ data class RoomState(
     val limit: Limit = Limit(),
     /** Dollars so far, as the agents report them. */
     val spent: Double = 0.0,
+    val standIns: List<String> = emptyList(),
+    val finishes: List<Finish> = emptyList(),
+    /** Nobody works, nothing waits, and a finish is there if there is one. */
+    val settled: Boolean = true,
 ) {
     fun seat(handle: String?) = seats.firstOrNull { it.handle == handle }
     fun minutes(at: Instant) = java.time.Duration.between(startedAt, at).toMillis() / 60000.0
@@ -90,7 +110,7 @@ data class Task(val id: String, val seat: String, val goal: String, val after: S
 data class Talk(val opener: String, val other: String, val from: Instant, val to: Instant?)
 data class Ask(val id: String, val seat: String, val command: String, val at: Instant, val answeredAt: Instant? = null, val allowed: Boolean? = null)
 /** [from] is null for you, and "trio" for a note from Trio itself. */
-data class ChatLine(val id: String, val at: Instant, val from: String?, val text: String, val to: String? = null)
+data class ChatLine(val id: String, val at: Instant, val from: String?, val text: String, val to: String? = null, /** The team is stuck or paused. */ val alarm: Boolean = false)
 
 enum class Line { START, TEXT, TOOL, TOOL_END, ASK, ANSWER, END }
 data class JournalLine(val n: Int, val at: Instant, val kind: Line, val id: String? = null, val tool: String? = null, val text: String = "", val path: String? = null, val ok: Boolean? = null)

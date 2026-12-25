@@ -29,6 +29,8 @@ interface Host : Disposable {
     fun toggle(seat: String, focus: Boolean = false)
     fun ownTab(seat: String?)
     fun number(seat: Seat): Int
+    /** Asks whether the chat's own copy may go into the project. */
+    fun bring() {}
 }
 
 /** The whole panel: what needs you, the group chat, the team and the agents you opened. */
@@ -132,6 +134,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         if (before != state.seats.size || opened.isEmpty() != bare) fit()
     }
 
+    override fun bring() = copy.bring()
     override fun number(seat: Seat) = numbers[seat.handle] ?: 0
 
     override fun toggle(seat: String, focus: Boolean) {

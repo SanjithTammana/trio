@@ -112,7 +112,10 @@ impl Claude {
         let t = &tools[0];
         let env: serde_json::Map<String, Value> = t["env"].as_array().into_iter().flatten().filter_map(|e| Some((e["name"].as_str()?.to_string(), e["value"].clone()))).collect();
         let mut args = t["args"].clone();
-        let team = json!({ "mcpServers": { "trio": { "type": "stdio", "command": t["command"], "args": args, "env": env } } });
+        let mut team = json!({ "mcpServers": { "trio": { "type": "stdio", "command": t["command"], "args": args, "env": env } } });
+        if let (Some(all), Some(more)) = (team["mcpServers"].as_object_mut(), tools[1]["claude"].as_object()) {
+            all.extend(more.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
         // The same program and seat, as a hook.
         args[1] = json!("hook");
         let word = |i: usize| t["args"][i].as_str().unwrap_or("");

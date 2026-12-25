@@ -131,7 +131,7 @@ pub(crate) fn plain(s: &str) -> String {
 }
 
 /// "test result: FAILED", "3 failed", "Tests: 2 failed": what the usual runners print.
-fn says_failed(s: &str) -> bool {
+pub(crate) fn says_failed(s: &str) -> bool {
     let words: Vec<&str> = s.split_whitespace().collect();
     s.contains("test result: FAILED")
         || words.windows(2).any(|w| w[1].trim_end_matches([',', ';', '.', ')']).eq_ignore_ascii_case("failed") && w[0].trim_start_matches('(').parse::<u32>().is_ok_and(|n| n > 0))
@@ -140,7 +140,7 @@ fn says_failed(s: &str) -> bool {
 /// A command that runs tests, by the usual runners' names.
 pub(crate) fn is_test(cmd: &str) -> bool {
     let c = cmd.to_ascii_lowercase();
-    ["cargo test", "cargo nextest", "pytest", "npm test", "npm run test", "pnpm test", "yarn test", "go test", "jest", "vitest", "mvn test", "gradle test", "ctest", "dotnet test", "unittest", "check.mjs"]
+    ["cargo test", "cargo nextest", "pytest", "npm test", "npm run test", "pnpm test", "yarn test", "go test", "jest", "vitest", "mvn test", "gradle test", "ctest", "dotnet test", "node --test", "bun test", "deno test", "tox", "rspec", "phpunit", "swift test", "unittest", "check.mjs"]
         .iter()
         .any(|t| c.contains(t))
 }

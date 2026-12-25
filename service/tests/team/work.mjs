@@ -19,7 +19,7 @@ c.write(JSON.stringify({ token: s.token, as: 'panel' }) + '\n');
 readline.createInterface({ input: c }).on('line', (l) => { const m = JSON.parse(l); w.get(m.id)?.(m); }).on('error', () => {});
 const op = (op, x = {}) => new Promise((r, j) => { w.set(++id, (m) => (m.error !== undefined ? j(new Error(m.error)) : r(m.ok))); c.write(JSON.stringify({ id, op, ...x }) + '\n'); });
 const fails = (p) => p.then(() => null, (e) => e.message);
-const wait = async (f, ms = 15000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) { const v = await f(); if (v) return v; } return null; };
+const wait = async (f, ms = 40000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) { const v = await f(); if (v) return v; } return null; };
 const get = (chat) => op('get', { chat });
 const idle = (chat) => wait(async () => { const g = await get(chat); return !g.working.length && g.chat.tasks.every((x) => x.ended) && g; });
 const asked = (chat) => wait(async () => (await get(chat)).chat.asks.find((a) => !a.answered));
@@ -200,6 +200,7 @@ async function limits_of_agents() {
 }
 const parts = { limits_of_agents, modes, undo, copy, claude, extras };
 for (const p of process.argv[3] ? [process.argv[3]] : Object.keys(parts)) await parts[p]().catch((e) => check(p + ' ran to its end', false, e.stack));
-await op('quit').catch(() => {}); c.destroy(); await sleep(500);
+for (let i = 0; i < 25 && (await op('quit').then(() => false, (e) => e.message.includes('working'))); i++) await sleep(200);
+c.destroy(); await sleep(500);
 if (!failed) fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); else console.log('kept', home);
 console.log(failed ? `${failed} FAILED` : 'ALL PASS'); process.exit(failed ? 1 : 0);

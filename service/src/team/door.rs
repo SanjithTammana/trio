@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 struct Shown {
     rev: u64,
     says: usize,
+    finishes: usize,
     title: String,
     /// Bytes of each text line sent, or that a step was announced.
     sent: HashMap<(String, u64), usize>,
@@ -30,6 +31,7 @@ struct Draft {
     lead: Option<String>,
     mode: String,
     copy: bool,
+    team: Option<String>,
 }
 
 struct Door {
@@ -149,14 +151,16 @@ impl Door {
             "session/new" => {
                 let cwd = p["cwd"].as_str().ok_or((-32602, "no cwd".to_string()))?;
                 let chat = crate::base::ids::uuid_v4();
-                let draft = Draft { cwd: cwd.into(), lead: choose::first().ok(), mode: modes::ASK.into(), copy: false };
+                let draft = Draft { cwd: cwd.into(), lead: choose::first().ok(), mode: modes::ASK.into(), copy: false, team: None };
                 let options = draft.options();
                 self.drafts.insert(chat.clone(), draft);
+                self.hub.hand(&chat, &p["mcpServers"]);
                 json!({ "sessionId": chat, "configOptions": options })
             }
             "session/load" | "session/resume" => {
                 let chat = session()?.to_string();
                 let c = self.look(&chat)?;
+                self.hub.hand(&chat, &p["mcpServers"]);
                 self.replay(&c, method == "session/load");
                 json!({ "configOptions": of_chat(&c) })
             }
@@ -166,7 +170,13 @@ impl Door {
                 let odd = || (-32602, "unknown option".to_string());
                 if let Some(d) = self.drafts.get_mut(&chat) {
                     match what {
-                        "lead" => d.lead = Some(to.into()),
+                        "lead" => (d.lead, d.team) = (Some(to.into()), None),
+                        "team" => {
+                            d.team = Some(to.to_string()).filter(|t| !t.is_empty());
+                            if let Some(l) = d.kept().and_then(|t| t.seats.into_iter().next()) {
+                                (d.lead, d.mode) = (Some(l.agent), l.mode);
+                            }
+                        }
                         "mode" => d.mode = modes::known(to).map_err(bad)?.into(),
                         "place" => d.copy = to == "copy",
                         _ => return Err(odd()),
@@ -184,7 +194,11 @@ impl Door {
             "session/prompt" => {
                 let chat = session()?.to_string();
                 if let Some(d) = self.drafts.get(&chat).cloned() {
-                    self.hub.new_chat(&d.cwd, d.lead.as_deref(), Some(chat.clone()), Some(&d.mode), d.copy).map_err(bad)?;
+                    match &d.team {
+                        // Another mode than the team was kept with: you chose it.
+                        Some(t) => self.hub.new_with(&d.cwd, t, Some(chat.clone()), Some(d.mode.as_str()).filter(|m| d.kept().is_none_or(|t| t.seats[0].mode != *m)), d.copy),
+                        None => self.hub.new_chat(&d.cwd, d.lead.as_deref(), Some(chat.clone()), Some(&d.mode), d.copy),
+                    }.map_err(bad)?;
                     self.drafts.remove(&chat);
                     self.open.insert(chat.clone(), Shown::default());
                 }
@@ -217,7 +231,7 @@ impl Door {
             }
         }
         let l = self.hub.look(&c.id, 0);
-        let mut shown = Shown { title: c.title.clone(), says: c.says.len(), ..Shown::default() };
+        let mut shown = Shown { title: c.title.clone(), says: c.says.len(), finishes: c.finishes.len(), ..Shown::default() };
         if let Some(l) = l {
             shown.rev = l.rev;
             shown.sent = l.lines.iter().map(|x| ((x.seat.clone(), x.n), if x.kind == "text" { x.text.len() } else { 1 })).collect();
@@ -289,6 +303,10 @@ impl Door {
             self.said(c, s, false);
         }
         shown.says = c.says.len();
+        for f in c.finishes.get(shown.finishes..).unwrap_or_default() {
+            self.update(chat, text("agent_message_chunk", format!("{chat}-{}", f.id), &super::finish::words(c, f)));
+        }
+        shown.finishes = c.finishes.len();
         for a in &c.asks {
             if a.answered.is_none() && shown.asked.insert(a.id.clone()) {
                 self.next += 1;
@@ -355,11 +373,21 @@ impl Door {
 }
 
 impl Draft {
+    fn kept(&self) -> Option<super::teams::Team> {
+        super::teams::all().ok()?.into_iter().find(|t| Some(&t.name) == self.team.as_ref() && !t.seats.is_empty())
+    }
+
     fn options(&self) -> Value {
         let mut all = options(self.lead.as_deref(), &self.mode);
         if let Some(a) = all.as_array_mut() {
             a.push(json!({ "id": "place", "name": "Works in", "description": "A copy changes nothing in your project until you say so", "type": "select", "currentValue": if self.copy { "copy" } else { "project" },
                 "options": [{ "value": "project", "name": "My project" }, { "value": "copy", "name": "Its own copy" }] }));
+            let teams = super::teams::all().unwrap_or_default();
+            if !teams.is_empty() {
+                let mut of = vec![json!({ "value": "", "name": "Only the lead" })];
+                of.extend(teams.iter().map(|t| json!({ "value": t.name, "name": t.name, "description": t.seats.iter().map(|s| format!("{} ({})", s.role, s.provider)).collect::<Vec<_>>().join(", ") })));
+                a.push(json!({ "id": "team", "name": "Team", "description": "Start with a team you kept", "type": "select", "currentValue": self.team.as_deref().unwrap_or(""), "options": of }));
+            }
         }
         all
     }

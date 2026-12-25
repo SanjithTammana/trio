@@ -101,5 +101,5 @@ const web = await new Promise((r) => { const c = net.connect(t.port, '127.0.0.1'
 check('a web page gets nothing', web === '', web);
 await t.op('quit'); t.close(); await sleep(300);
 console.log(failed ? `${failed} FAILED (${home})` : 'ALL PASS');
-if (!failed) fs.rmSync(home, { recursive: true, force: true });
+if (!failed) try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* a program that is ending still holds it */ }
 process.exit(failed ? 1 : 0);

@@ -117,7 +117,7 @@ class Name(host: Host, seat: Seat) : JLabel(seat.name, SeatIcon(host, seat), LEF
 
 class ChatView(host: Host) : JPanel(BorderLayout()) {
     // What agents tell each other shows its first line here; all of it is in the chat of the one it went to.
-    private val log = Log<Any> { if (it is Change) ChangeCard(host, it) else line(host, it as ChatLine) }
+    private val log = Log<Any> { if (it is Change) ChangeCard(host, it) else if (it is Done) FinishCard(host, it) else line(host, it as ChatLine) }
     private fun line(host: Host, it: ChatLine): JComponent { val among = it.from != null && host.state.seat(it.to) != null && it.to != it.from; return Bubble(host, it.from, if (among && !host.source.pretend) Marks.first(it.text) else it.text, if (among) it.to else null) }
     private val names = host.icons.onChange(host) { log.clear() }
     private val box = MessageBox("Message the lead", "Message to the group", host.source::attach) { host.source.say(it) }
@@ -126,5 +126,6 @@ class ChatView(host: Host) : JPanel(BorderLayout()) {
         add(Title("Group chat"), BorderLayout.NORTH); add(log)
         add(box, BorderLayout.SOUTH)
     }
-    fun show(s: RoomState) { box.field.emptyText.text = "Message the lead" + (s.seats.firstOrNull { !it.lead }?.let { ", or @${it.handle}" } ?: ""); log.show(if (s.changes.isEmpty()) s.chat else (s.chat.map { it.at to it } + s.changes.map { it.at to it }).sortedBy { it.first }.map { it.second }) }
+    fun show(s: RoomState) { box.field.emptyText.text = "Message the lead" + (s.seats.firstOrNull { !it.lead }?.let { ", or @${it.handle}" } ?: ""); log.show(if (s.changes.isEmpty()) s.chat else (s.chat.map { it.at to it } + s.changes.map { it.at to it } + s.finishes.map { it.at to Done(it, undone(s, it), s.copy != null) }).sortedBy { it.first }.map { it.second }) }
+    private fun undone(s: RoomState, f: Finish) = f.changes.all { id -> s.changes.firstOrNull { it.id == id }?.let { it.undone.size >= it.files.size } == true }
 }

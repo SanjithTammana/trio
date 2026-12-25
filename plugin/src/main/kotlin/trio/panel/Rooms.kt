@@ -26,6 +26,10 @@ class TrioRooms(private val project: Project) : Disposable {
     /** False until the service has said which chats there are. */
     var ready = PRETEND; private set
     val problem get() = if (PRETEND) null else engine.problem
+    val teams get() = if (PRETEND) emptyList() else engine.teams
+    fun refreshTeams() { engine.refreshTeams() }
+    fun dropTeam(name: String) { engine.dropTeam(name) }
+    private val alerts = Alerts(project, this)
     val agents get() = if (PRETEND) PRETEND_AGENTS else engine.agents
 
     init {
@@ -62,7 +66,7 @@ class TrioRooms(private val project: Project) : Disposable {
     private fun room(r: Rehearsal) = Room(r.also { Disposer.register(this, it) })
     private fun team(id: String): Room {
         val t = TeamRoom(id, engine) { say(it) }; Disposer.register(this, t)
-        return Room(t).also { r -> t.gone = { all = all - r; drop(r); changed() }; t.onChange(this) { names(r) }; t.fetch() }
+        return Room(t).also { r -> t.gone = { all = all - r; drop(r); changed() }; t.onChange(this) { names(r); alerts.look(r) }; t.fetch() }
     }
     /** Tabs carry the chat's or agent's name, also those not looked at yet. */
     private fun names(r: Room) = FileEditorManager.getInstance(project).openFiles.forEach { f -> if (f is TrioFile && f.chat == r.id) TrioFiles.name(project, f, if (f.seat == null) short(r.title) else named(r, f.seat)) }
@@ -76,10 +80,11 @@ class TrioRooms(private val project: Project) : Disposable {
     /** The chat with this id. A tab from before a restart may ask before the list has come. */
     fun find(id: String): Room = all.firstOrNull { it.id == id } ?: (if (PRETEND) all.first() else team(id).also { all = all + it })
 
-    fun new(agent: String? = null, copy: Boolean = false) {
+    /** A new chat, led by [agent], or with everybody of the kept [team] in it. */
+    fun new(agent: String? = null, copy: Boolean = false, team: String? = null) {
         if (PRETEND) { all = listOf(room(Rehearsal(spare.removeFirst().also { spare.addLast(it) }))) + all; changed(); open(all.first()); return }
         val here = project.basePath ?: return
-        engine.ask("new", "cwd" to here, "agent" to agent, "copy" to copy).whenComplete { r, e -> ApplicationManager.getApplication().invokeLater({
+        engine.ask("new", "cwd" to here, "agent" to agent, "copy" to copy, "team" to team).whenComplete { r, e -> ApplicationManager.getApplication().invokeLater({
             if (e != null) say((e.cause ?: e).message ?: "Trio could not start a chat") else {
                 agent?.let { service<Everywhere>().state.agent = it }
                 val id = r.asString; val room = all.firstOrNull { it.id == id } ?: team(id).also { all = listOf(it) + all; changed() }

@@ -40,6 +40,12 @@ pub struct Chat {
     pub limit: super::limits::Limit,
     #[serde(default)]
     pub cost: super::limits::Cost,
+    /// Agents that may take over a seat whose agent runs out of usage, in this order.
+    #[serde(default)]
+    pub stand_ins: Vec<String>,
+    /// What the team handed over each time it was done.
+    #[serde(default)]
+    pub finishes: Vec<super::finish::Finish>,
 }
 
 /// A Git worktree of the project that belongs to one chat.
@@ -144,6 +150,9 @@ pub struct Say {
     pub from: Option<String>,
     pub to: Option<String>,
     pub text: String,
+    /// The team is stuck or paused: worth an alert.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alarm: bool,
 }
 
 /// One line of an agent's work. Kinds: start, text, tool, tool_end, ask, answer, end.

@@ -71,7 +71,8 @@ impl Room {
     /// What a new agent in a used seat needs: what the seat was doing, its last words and the files it touched.
     pub(super) fn packet(&self, seat: &str) -> Option<String> {
         let d = self.desks.get(seat)?;
-        let last = d.lines.iter().rev().find(|l| l.kind == "text" && l.id.as_deref() != Some("trio"))?;
+        let last = d.lines.iter().rev().find(|l| l.kind == "text" && l.id.as_deref() != Some("trio"));
+        d.lines.first()?;
         let mut out = String::from("This seat has worked here before you. You take over where it was; check the files before you trust this.\n");
         let tasks: Vec<String> = self.chat.tasks.iter().rev().filter(|t| t.seat == seat && t.ended.is_some()).take(5).map(|t| format!("- {} ({})", t.goal, if t.ok == Some(true) { "done" } else { "not finished" })).collect();
         if !tasks.is_empty() {
@@ -86,7 +87,19 @@ impl Room {
         if !files.is_empty() {
             out += &format!("Files it changed: {}\n", files.join(", "));
         }
-        out += &format!("Its last words: {}", crate::base::text::prune_detail(&last.text, 1500));
+        // Cut off in the middle of a turn: what it had already done in it.
+        if d.lines.last().is_some_and(|l| l.kind == "end" && l.ok == Some(false)) {
+            let from = d.lines.iter().rposition(|l| l.kind == "start").unwrap_or(0);
+            let end = |l: &super::store::Line| d.lines[from..].iter().find(|e| e.kind == "tool_end" && e.id == l.id).and_then(|e| e.ok);
+            let steps: Vec<String> = d.lines[from..].iter().filter(|l| l.kind == "tool").map(|l| format!("- {} ({})", short(&l.text, 160), match end(l) { Some(true) => "done", Some(false) => "failed", None => "cut off" })).collect();
+            if !steps.is_empty() {
+                out += &format!("It was stopped in the middle of the work below. Its steps in that turn:\n{}\n", steps[steps.len().saturating_sub(20)..].join("\n"));
+            }
+        }
+        if let Some(l) = last {
+            out += &format!("Its last words: {}\n", crate::base::text::prune_detail(&l.text, 1500));
+        }
+        out += &format!("All of its steps: `read_chat` with \"{seat}\".");
         Some(out)
     }
 }

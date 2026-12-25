@@ -72,14 +72,14 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
     }
 
     private val cards = CardLayout(); private val body = JPanel(cards).apply { isOpaque = false }
-    val setup = SetupView { setup(false) }
+    val setup = SetupView(project) { setup(false) }
     private var settingUp = false; private var asked = false
     /** Shows what is on this computer instead of the list, or the list again. */
     fun setup(on: Boolean) { settingUp = on; asked = true; cards.show(body, if (on) "setup" else "chats"); if (on) setup.look(rooms.all.isNotEmpty()) }
 
     init {
         Disposer.register(parent, this)
-        val new = JButton("New Chat", Mark("plus", 14)).apply { addActionListener { if (TrioRooms.PRETEND) rooms.new() else choose("Who Leads?", rooms.agents.sortedByDescending { it.key == service<Everywhere>().state.agent }, listOf(Separator.create(), ownCopy)) { rooms.new(it, copy.also { copy = false }) }.showUnderneathOf(this) } }
+        val new = JButton("New Chat", Mark("plus", 14)).apply { addActionListener { if (TrioRooms.PRETEND) rooms.new() else choose(if (rooms.teams.isEmpty()) "Who Leads?" else "Your Team, or Who Leads?", rooms.agents.sortedByDescending { it.key == service<Everywhere>().state.agent }, listOf(Separator.create(), ownCopy) + dropTeams(), teamActions()) { rooms.new(it, copy.also { copy = false }) }.showUnderneathOf(this) } }
         val sub = JButton("Sub-session", Mark("plus", 14)).apply { toolTipText = "Adds an agent to the marked chat, or below the marked agent"; addActionListener { item(tree.selectionPath)?.let { kinds(it).showUnderneathOf(this) } } }
         tree.addTreeSelectionListener { sub.isEnabled = item(tree.selectionPath) != null }; sub.isEnabled = false
         add(Flow(false, 2, 32).apply { border = JBUI.Borders.empty(6, 8); add(new); add(sub) }, BorderLayout.NORTH)
@@ -142,7 +142,11 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
         override fun isSelected(e: AnActionEvent) = copy
         override fun setSelected(e: AnActionEvent, state: Boolean) { copy = state }
     }
-    private fun choose(title: String, all: List<AgentChoice>, more: List<AnAction> = emptyList(), then: (String) -> Unit) = JBPopupFactory.getInstance().createActionGroupPopup(title, DefaultActionGroup(agentActions(all, then)).apply { if (all.isEmpty()) add(act(rooms.problem ?: "Still connecting to Trio…") {}) else addAll(more) }, DataManager.getInstance().getDataContext(tree), JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+    /** Teams you kept: one click starts a chat with everybody in it. */
+    private fun teamActions(): List<AnAction> = rooms.teams.map { t -> act("${t.name}  (${trio.panel.data.Marks.first(t.who, 70)})") { rooms.new(null, copy.also { copy = false }, t.name) } }.let { if (it.isEmpty()) it else it + Separator.create("Only a Lead") }
+    private fun dropTeams(): List<AnAction> = if (rooms.teams.isEmpty()) emptyList() else listOf(DefaultActionGroup("Remove a Team", true).apply { addAll(rooms.teams.map { t -> act(t.name) { rooms.dropTeam(t.name) } }) })
+    fun keep(room: Room, name: String) = room.source.keepTeam(name) { rooms.refreshTeams() }
+    private fun choose(title: String, all: List<AgentChoice>, more: List<AnAction> = emptyList(), first: List<AnAction> = emptyList(), then: (String) -> Unit) = JBPopupFactory.getInstance().createActionGroupPopup(title, DefaultActionGroup(first + agentActions(all, then)).apply { if (all.isEmpty()) add(act(rooms.problem ?: "Still connecting to Trio…") {}) else addAll(more) }, DataManager.getInstance().getDataContext(tree), JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
     private fun kinds(at: Item) = JBPopupFactory.getInstance().createActionGroupPopup(if (at.seat == null) "Add to This Chat" else "Add Below ${at.name}", DefaultActionGroup(kindActions(at)), DataManager.getInstance().getDataContext(tree), JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
     fun add(at: Item, role: String, agent: String? = null) = at.room.source.add(role, at.seat?.handle, agent) { handle ->
         redraw()
@@ -172,6 +176,7 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
         if (i.seat == null && AirDoor.here) { group.add(act("Open in Air") { AirDoor.open(project, i.room) }); group.add(object : ToggleAction("Open New Chats in Air Too") { override fun getActionUpdateThread() = ActionUpdateThread.EDT; override fun isSelected(e: AnActionEvent) = AirDoor.on; override fun setSelected(e: AnActionEvent, state: Boolean) { AirDoor.on = state } }) }
         group.addSeparator()
         if (i.seat == null) group.add(act("Rename…") { Messages.showInputDialog(project, "Name of the chat:", "Rename Chat", null, i.name, null)?.trim()?.takeIf { it.isNotEmpty() }?.let { src.rename(it) } })
+        if (i.seat == null && !src.pretend) group.add(act("Keep as Team…") { Messages.showInputDialog(project, "Name of the team. It keeps who is in it, their modes, the limits and who steps in:", "Keep as Team", null, "My team", null)?.trim()?.takeIf { it.isNotEmpty() }?.let { n -> if (rooms.teams.none { it.name == n } || sure("Replace \"$n\"?", "A team with this name is kept already.", "Replace")) keep(i.room, n) } })
         group.add(act("Stop") { src.stop(i.seat?.handle) })
         if (i.seat?.lead != true) group.add(act("Remove…") { remove(i) })
         ActionManager.getInstance().createActionPopupMenu("Trio", group).component.show(tree, e.x, e.y)

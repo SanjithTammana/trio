@@ -30,7 +30,13 @@ impl Hub {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let (port, key) = super::wire::key("tools", chat, seat);
         let env = json!([{ "name": "TRIO_PORT", "value": port.to_string() }, { "name": "TRIO_KEY", "value": key }]);
-        let tools = json!([{ "name": "trio", "command": exe, "args": ["team", "tools", "--chat", chat, "--seat", seat], "env": env }]);
+        let mut tools = json!([{ "name": "trio", "command": exe, "args": ["team", "tools", "--chat", chat, "--seat", seat], "env": env }]);
+        // One that only reads gets none: Trio cannot tell which of their tools change something.
+        if s.mode != super::modes::READ {
+            let given = self.handed(chat);
+            let more = if s.agent == super::claude::KEY { vec![json!({ "claude": super::mcp::claude(&cwd, &given) })] } else { super::mcp::acp(&cwd, &given) };
+            tools.as_array_mut().into_iter().for_each(|t| t.extend(more.clone()));
+        }
         let got = a.clone().session(s.session.as_deref(), tools, s.model.as_deref()).inspect_err(|_| a.stop())?;
         let kept = self.with(chat, |r| {
             if let Some(m) = &got.moved {
@@ -109,10 +115,18 @@ impl Hub {
             Ok((why?, from))
         });
         marks.after(self, chat, seat);
-        let limit = result.as_ref().err().and_then(|e| crate::agents::limits::limit_stop(e, chrono::Local::now()));
-        if let Some(stop) = limit
+        let mut limit = true;
+        let stop = result.as_ref().err().and_then(|e| {
+            // One that just took over and cannot even start is as good as out: the next one tries.
+            let stands = || self.with(chat, |r| r.desks.get(seat).is_some_and(|d| d.stands)).unwrap_or(false);
+            let out = crate::agents::limits::limit_stop(e, chrono::Local::now());
+            limit = out.is_some();
+            out.or_else(|| stands().then(|| crate::agents::limits::Stop { until: chrono::Utc::now().timestamp() + super::stand::BROKEN, reason: e.clone(), model_only: false }))
+        });
+        if let Some(stop) = stop
             && self.with(chat, |r| r.keep_for_later(seat, &notes, &stop)).unwrap_or(false)
         {
+            self.stand_in(chat, seat, stop.until.max(chrono::Utc::now().timestamp() + 30), &stop.reason, limit);
             self.go_on(chat);
             return;
         }
@@ -139,8 +153,9 @@ impl Hub {
                 l.text = end.clone();
             });
             r.end_tasks(&ids, ok);
+            r.wrapping += 1;
             if let Some(d) = r.desks.get_mut(seat) {
-                (d.working, d.writes, d.stopping, d.used) = (false, false, false, Some(Instant::now()));
+                (d.working, d.writes, d.stopping, d.stands, d.used) = (false, false, false, false, Some(Instant::now()));
                 if std::mem::take(&mut d.renew)
                     && let Some(a) = d.agent.take()
                 {
@@ -164,7 +179,7 @@ impl Hub {
                 }
                 if !ok && !stopped {
                     let who = r.chat.name(seat);
-                    r.say(Some("trio"), None, &format!("{who}: {end}"));
+                    r.alarm(&format!("{who}: {end}"));
                 }
             }
             let givers: BTreeSet<String> = notes.iter().filter(|n| n.work).filter_map(|n| n.from.clone()).filter(|g| r.chat.seat(g).is_some()).collect();
@@ -173,12 +188,16 @@ impl Hub {
                 r.say(Some(seat), Some(&g), &text);
                 if talk > ONLY_TALK {
                     let note = format!("{} and {} went back and forth {ONLY_TALK} times without doing anything, so I stopped them. Write to go on.", r.chat.name(seat), r.chat.name(&g));
-                    r.say(Some("trio"), None, &note);
+                    r.alarm(&note);
                     continue;
                 }
                 r.queue(&g, Some(seat), &text, false);
             }
         });
+        if let (Ok(_), Some(s)) = (&result, self.chat(chat).and_then(|c| c.seat(seat).cloned())) {
+            self.is_back(&s.agent);
+        }
         self.go_on(chat);
+        self.wrap(chat);
     }
 }

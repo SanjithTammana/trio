@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 /// Nothing is started and nothing is downloaded for this.
 pub fn look() -> Value {
+    choose::forget();
     let has = |t: &str| crate::agents::registry::which(t).is_some();
     json!({ "git": has("git"), "node": has("node"), "agents": choose::agents(), "version": env!("CARGO_PKG_VERSION") })
 }

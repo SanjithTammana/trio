@@ -178,7 +178,27 @@ fn registry() -> Vec<Value> {
     crate::agents::registry::cached_registry().ok().and_then(|r| r["agents"].as_array().cloned()).unwrap_or_default()
 }
 
+/// What was found last, for a moment: looking takes seconds, and every chat asks.
+static FOUND: std::sync::Mutex<Option<(std::time::Instant, Vec<Choice>)>> = std::sync::Mutex::new(None);
+
 pub fn agents() -> Vec<Choice> {
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, all)) = found.as_ref()
+        && at.elapsed() < std::time::Duration::from_secs(20)
+    {
+        return all.clone();
+    }
+    let all = find();
+    *found = Some((std::time::Instant::now(), all.clone()));
+    all
+}
+
+/// Look anew the next time: something was installed, or you asked.
+pub fn forget() {
+    *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn find() -> Vec<Choice> {
     let key = std::env::var_os(CLAUDE_KEY).is_some();
     let mut out: Vec<Choice> = own().into_iter().map(|(name, _)| Choice { key: format!("own:{name}"), name, ready: true, here: true, note: "yours, from Air".into() }).collect();
     let installed = crate::agents::registry::installed().unwrap_or_default();
@@ -247,6 +267,7 @@ pub fn start(key: &str) -> Result<Start, String> {
         }
         if e["distribution"].get("uvx").is_none() {
             install(e)?;
+            forget();
             return from_copy(e).ok_or_else(|| format!("{} could not be started", name(key)));
         }
     }

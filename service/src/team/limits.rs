@@ -50,7 +50,7 @@ impl Room {
         let Some(why) = self.chat.limit.over(self.alone, &self.chat.cost) else { return true };
         let waiting: Vec<String> = self.desks.values_mut().flat_map(|d| d.queue.drain(..)).map(|n| n.task).collect();
         self.end_tasks(&waiting, false);
-        self.say(Some("trio"), None, &why);
+        self.alarm(&why);
         false
     }
 
@@ -77,7 +77,7 @@ impl Room {
         self.touch();
     }
 
-    /// The agent ran out of usage: keep its messages for when it is back, and say so.
+    /// The agent ran out of usage: keep its messages, for the next agent or for when it is back (`stand_in`).
     pub(super) fn keep_for_later(&mut self, seat: &str, notes: &[Note], stop: &crate::agents::limits::Stop) -> bool {
         let Some(d) = self.desks.get_mut(seat).filter(|d| !d.stopping) else { return false };
         for n in notes.iter().rev() {
@@ -92,9 +92,6 @@ impl Room {
             l.ok = Some(false);
             l.text = stop.reason.clone();
         });
-        let when = chrono::DateTime::from_timestamp(stop.until, 0).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
-        let note = format!("{} is out of usage ({}). Your message is kept and runs at about {when}. To go on now, give {} another agent.", self.chat.name(seat), self.chat.seat(seat).map(|s| s.provider.clone()).unwrap_or_default(), self.chat.name(seat));
-        self.say(Some("trio"), None, &note);
         true
     }
 }

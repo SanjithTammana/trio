@@ -49,6 +49,8 @@ pub(super) struct Desk {
     pub(super) told: bool,
     /// Results in a row it gave without having done anything.
     pub(super) talk: u32,
+    /// Its agent just took over by itself and has not finished a turn yet.
+    pub(super) stands: bool,
 }
 
 type Open = (Option<Arc<dyn Agent>>, Value, Value, Value);
@@ -60,6 +62,8 @@ pub(super) struct Room {
     pub(super) alone: u32,
     /// Open questions: the agent and its request, and what allows and refuses it.
     pub(super) open: HashMap<String, Open>,
+    /// Turns that ended and are still being summed up.
+    pub(super) wrapping: u32,
     pub(super) dirty: bool,
     pub(super) unsaved: BTreeSet<(String, u64)>,
 }
@@ -68,6 +72,10 @@ pub(super) struct Room {
 pub(super) struct Inner {
     pub(super) rooms: BTreeMap<String, Room>,
     ears: Vec<Sender<String>>,
+    /// Agents out of usage, in any chat, and until when (epoch seconds). True: it could not start.
+    pub(super) out: HashMap<String, (i64, bool)>,
+    /// Tool servers the editor handed to a chat (`mcp`).
+    pub(super) given: HashMap<String, Vec<serde_json::Value>>,
 }
 
 pub struct Hub {
@@ -113,7 +121,7 @@ impl Room {
             l.rev = rev;
             desks.entry(l.seat.clone()).or_default().lines.push(l);
         }
-        Self { chat, desks, rev, alone: 0, open: HashMap::new(), dirty: false, unsaved: BTreeSet::new() }
+        Self { chat, desks, rev, alone: 0, open: HashMap::new(), wrapping: 0, dirty: false, unsaved: BTreeSet::new() }
     }
 
     /// Who else is changing files now, when `seat` may change some too: one writes at a time.
@@ -153,7 +161,7 @@ impl Room {
 
     pub(super) fn settled(&self) -> bool {
         // Work kept for an agent that is out of usage is nothing to wait for now.
-        self.desks.values().all(|d| !d.working && (d.queue.is_empty() || d.out.is_some())) && self.open.is_empty()
+        self.desks.values().all(|d| !d.working && (d.queue.is_empty() || d.out.is_some())) && self.open.is_empty() && self.wrapping == 0
     }
 
     pub(super) fn touch(&mut self) {
@@ -192,9 +200,17 @@ impl Room {
     pub(super) fn say(&mut self, from: Option<&str>, to: Option<&str>, text: &str) -> String {
         let id = self.chat.id_for("m");
         self.rev += 1;
-        self.chat.says.push(Say { id: id.clone(), at: now(), from: from.map(str::to_string), to: to.map(str::to_string), text: clip(text) });
+        self.chat.says.push(Say { id: id.clone(), at: now(), from: from.map(str::to_string), to: to.map(str::to_string), text: clip(text), alarm: false });
         self.touch();
         id
+    }
+
+    /// A note from Trio that the person should hear about even when they look elsewhere.
+    pub(super) fn alarm(&mut self, text: &str) {
+        self.say(Some("trio"), None, text);
+        if let Some(s) = self.chat.says.last_mut() {
+            s.alarm = true;
+        }
     }
 
     pub(super) fn queue(&mut self, seat: &str, from: Option<&str>, text: &str, work: bool) {
@@ -308,7 +324,7 @@ impl Hub {
                         l.text = "Interrupted: Trio stopped".into();
                     });
                 }
-                room.say(Some("trio"), None, &format!("Trio stopped while {} worked. Write to go on.", who.into_iter().collect::<Vec<_>>().join(", ")));
+                room.alarm(&format!("Trio stopped while {} worked. Write to go on.", who.into_iter().collect::<Vec<_>>().join(", ")));
             }
             inner.rooms.insert(room.chat.id.clone(), room);
         }

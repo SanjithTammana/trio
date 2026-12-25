@@ -251,7 +251,7 @@ impl Room {
         d.told = true;
         let what = if repeats >= AGAIN { format!("the same step failed the same way {repeats} times") } else { format!("{rounds} rounds of edits and the tests still fail") };
         let note = format!("{}: {what}. It goes on; stop it or write to it if that is wrong.", self.chat.name(seat));
-        self.say(Some("trio"), None, &note);
+        self.alarm(&note);
     }
 
     fn asked(&mut self, seat: &str, request: Value, p: &Value) {

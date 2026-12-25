@@ -66,7 +66,7 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
         fun ahead(t: JsonObject): String? { if (t.time("started") != null || t.time("ended") != null || t("seat") in works) return null; return seats.firstOrNull { it.handle in works && it.mode != "read" && seats.any { m -> m.handle == t("seat") && m.mode != "read" } }?.handle }
         val tasks = c.list("tasks").map { Task(it("id")!!, it("seat")!!, it("goal")!!, ahead(it), it.time("queued")!!, it.time("started"), it.time("ended")) }
         val asks = c.list("asks").map { Ask(it("id")!!, it("seat")!!, it("command")!!, it.time("at")!!, it.time("answered"), it.yes("allowed")) }
-        val says = c.list("says").map { ChatLine(it("id")!!, it.time("at")!!, it("from"), it("text")!!, it("to")) }
+        val says = c.list("says").map { ChatLine(it("id")!!, it.time("at")!!, it("from"), it("text")!!, it("to"), it.yes("alarm") == true) }
         val lines = r.list("lines").mapNotNull { l ->
             val kind = Line.entries.firstOrNull { it.name.equals(l("kind"), true) } ?: return@mapNotNull null
             l("seat")!! to JournalLine(l["n"].asInt, l.time("at")!!, kind, l("id"), l("tool"), l("text").orEmpty(), l("path"), l.yes("ok"))
@@ -76,7 +76,8 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
         val now = if (busy) Instant.now() else tasks.mapNotNull { it.endedAt }.maxOrNull() ?: c.time("started")!!
         val changes = c.list("changes").map { x -> Change(x("id")!!, x("seat")!!, x.time("at")!!, files(x), x["undone"].asJsonArray.map { it.asString }.toSet()) }
         val copy = c["copy"]?.takeIf { it.isJsonObject }?.asJsonObject?.let { OwnCopy(it("work")!!, it("branch")!!) }
-        return Read(RoomState(c("request").orEmpty(), c.time("started")!!, now, seats, tasks, emptyList(), asks, says, changes, copy, c["limit"].asJsonObject.let { Limit(it["turns"].asInt, it("dollars")?.toDouble()) }, c["cost"].asJsonObject["spent"].asDouble), c("title")!!, lines, r["rev"].asLong, busy)
+        val done = c.list("finishes").map { f -> Finish(f("id")!!, f.time("at")!!, f["changes"].asJsonArray.map { it.asString }, files(f), f.list("tests").map { Tested(it("command")!!, it("seat")!!, it.yes("ok"), it.yes("old") == true) }, f["review"]?.takeIf { it.isJsonObject }?.asJsonObject?.let { Reviewed(it("seat")!!, it("words")!!, it.yes("same") == true) }, f.yes("accepted") == true) }
+        return Read(RoomState(c("request").orEmpty(), c.time("started")!!, now, seats, tasks, emptyList(), asks, says, changes, copy, c["limit"].asJsonObject.let { Limit(it["turns"].asInt, it("dollars")?.toDouble()) }, c["cost"].asJsonObject["spent"].asDouble, c["stand_ins"].asJsonArray.map { it.asString }, done, r["settled"].asBoolean), c("title")!!, lines, r["rev"].asLong, busy)
     }
 
     private fun files(x: JsonObject) = x.list("files").map { f -> Changed(f("path")!!, f("how")!!, f("add")?.toInt(), f("del")?.toInt()) }
@@ -87,6 +88,10 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
     override fun say(text: String, to: String?) = send("say", "text" to text, "to" to to)
     override fun attach(path: String, then: (String) -> Unit) = send("attach", "path" to path, then = then)
     override fun limit(turns: Int, dollars: Double?) = send("limit", "turns" to turns, "dollars" to dollars)
+    override fun lineUp(agents: List<String>) = send("next", "agents" to agents)
+    override fun keepTeam(name: String, then: () -> Unit) = send("keep_team", "name" to name) { then() }
+    override fun accept(finish: String) = send("accept", "finish" to finish)
+    override fun undoFinish(finish: String) = send("undo_finish", "finish" to finish) { onDisk() }
     override fun answer(askId: String, allow: Boolean) = send("answer", "ask" to askId, "allow" to allow)
     override fun add(role: String, under: String?, agent: String?, then: (String) -> Unit) = send("add", "role" to role, "under" to under, "agent" to agent, then = then)
     override fun remove(seat: String) = send("remove", "seat" to seat)

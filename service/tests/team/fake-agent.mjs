@@ -22,7 +22,10 @@ function connect(server) {
 }
 async function turn(text) {
   const last = text.split('\n\n---\n\n').at(-1);
-  if (last.includes('LIMIT')) throw new Error("You've hit your usage limit. Try again later.");
+  if (last.includes('TOOLS')) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tools: ' + JSON.stringify(globalThis.given) } });
+  if (process.argv.includes('spent')) throw new Error("You've hit your usage limit. Try again later.");
+  if (process.argv.includes('broken')) throw new Error('not signed in');
+  if (last.includes('LIMIT') && !process.argv.includes('fresh')) throw new Error("You've hit your usage limit. Try again later.");
   if (last.includes('SLOW')) { for (let i = 0; i < 300 && !cancelled; i++) await sleep(50); return cancelled ? 'cancelled' : 'end_turn'; }
   if (last.includes('FAILS')) for (let i = 0; i < 4; i++) { update({ sessionUpdate: 'tool_call', toolCallId: 'f' + i, title: 'pytest -q', kind: 'execute', status: 'in_progress' }); update({ sessionUpdate: 'tool_call_update', toolCallId: 'f' + i, status: 'failed', content: [{ type: 'content', content: { type: 'text', text: 'ImportError: no module named quiet here' } }] }); }
   const give = /GIVE (\w+): (.*)/.exec(last);
@@ -35,6 +38,8 @@ async function turn(text) {
     say(yes ? 'Removed it.' : 'You said no.');
     return 'end_turn';
   }
+  const test = /TEST (\w+) (.*)/.exec(last);
+  if (test) { update({ sessionUpdate: 'tool_call', toolCallId: 't' + next, title: test[2], kind: 'execute', status: 'in_progress' }); update({ sessionUpdate: 'tool_call_update', toolCallId: 't' + next, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: test[1] === 'bad' ? '2 failed, 1 passed' : '3 passed' } }] }); }
   const write = /WRITE (\S+) (.*)/.exec(last);
   if (write) {
     if (mode === 'plan' || mode === 'default') {
@@ -65,8 +70,10 @@ readline.createInterface({ input: process.stdin }).on('line', async (l) => {
   const m = JSON.parse(l);
   if (!m.method) return waiting.get(m.id)?.(m);
   const ok = (result) => send({ id: m.id, result });
-  if (m.method === 'initialize') return ok({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
+  if (m.method === 'initialize') return ok({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} }, ...(process.argv.includes('web') ? { mcpCapabilities: { http: true } } : {}) } });
   if (m.method === 'session/new' || m.method === 'session/resume') {
+    globalThis.given = m.params.mcpServers.slice(1);
+    if (process.argv.includes('picky') && globalThis.given.length) return send({ id: m.id, error: { code: -32603, message: 'a tool server did not start' } });
     session = m.params.sessionId ?? 'fake-' + process.pid;
     if (m.params.mcpServers[0]) await connect(m.params.mcpServers[0]);
     return ok({ sessionId: session, configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'claude-fable-5-2', options: [{ value: 'claude-fable-5-2' }, { value: 'cheap-1' }] }, ...(process.argv.includes('nomodes') ? [] : [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'yolo', options: ['yolo', 'plan', 'default', 'auto'].map((value) => ({ value })) }])] });

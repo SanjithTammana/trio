@@ -58,6 +58,9 @@ jobs:
           exe="target/${{ matrix.target }}/release/trio"; [[ "$RUNNER_OS" == Windows ]] && exe="$exe.exe"
           node tests/team/team.mjs "$exe"
           node tests/team/work.mjs "$exe"
+          node tests/team/hand.mjs "$exe"
+          node tests/team/mcp.mjs "$exe"
+          node tests/team/break.mjs "$exe" 7
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.kind }}

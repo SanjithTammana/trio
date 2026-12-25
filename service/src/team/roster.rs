@@ -1,7 +1,7 @@
 //! Which chats there are and who sits in them: new, added below another, moved to another agent, removed.
 
 use super::hub::{Desk, Hub, Room};
-use super::store::{self, Chat, LEAD, Seat, Switch, now, short};
+use super::store::{self, Chat, LEAD, Seat, now, short};
 use super::{changes, choose, modes};
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ impl Hub {
         let (copy, note) = if copy { changes::cut(cwd, &id).map(|(c, n)| (Some(c), Some(n)))? } else { (None, None) };
         let lead = Seat { handle: LEAD.into(), name: "Lead".into(), role: "Lead".into(), provider: choose::name(&agent), agent, under: None, session: None, model: None, on: None, seen: 0, switches: Vec::new(), mode, own: None, look: false, full: None, bill: 0.0 };
         let at = now();
-        let chat = Chat { id: id.clone(), title: "New chat".into(), cwd: cwd.into(), created: at, updated: at, request: String::new(), started: at, seats: vec![lead], tasks: Vec::new(), asks: Vec::new(), says: Vec::new(), next: 0, copy, changes: Vec::new(), limit: Default::default(), cost: Default::default() };
+        let chat = Chat { id: id.clone(), title: "New chat".into(), cwd: cwd.into(), created: at, updated: at, request: String::new(), started: at, seats: vec![lead], tasks: Vec::new(), asks: Vec::new(), says: Vec::new(), next: 0, copy, changes: Vec::new(), limit: Default::default(), cost: Default::default(), stand_ins: super::teams::usual(), finishes: Vec::new() };
         let mut room = Room::new(chat, Vec::new());
         room.dirty = true;
         if let Some(n) = note {
@@ -140,25 +140,11 @@ impl Hub {
             if r.desks.get(seat).is_none_or(|d| d.working) {
                 return Err("It is working. Stop it first.".to_string());
             }
-            let old = r.desks.get_mut(seat).and_then(|d| d.agent.take());
-            let s = r.chat.seat_mut(seat).ok_or("It was removed")?;
+            let s = r.chat.seat(seat).ok_or("It was removed")?;
             if s.agent == agent && s.model.as_deref() == model {
                 return Ok(());
             }
-            if let Some(a) = old {
-                a.stop();
-            }
-            if s.provider != name && s.session.is_some() {
-                s.switches.push(Switch { at: now(), from: s.provider.clone(), to: name.clone() });
-            }
-            (s.agent, s.provider, s.session, s.model, s.on, s.own) = (agent.into(), name, None, model.map(str::to_string), None, None);
-            (s.full, s.bill) = (None, 0.0);
-            if let Some(d) = r.desks.get_mut(seat) {
-                d.out = None;
-            }
-            r.rev += 1;
-            r.touch();
-            Ok(())
+            r.reseat(seat, agent, &name, model)
         }).ok_or("That chat is gone")??;
         // What waited for the agent before it goes to this one.
         self.pump(chat, seat);

@@ -7,12 +7,16 @@ flowchart LR
   You --> Lead
   Lead --> Builder --> Files[Your project, or the chat's own copy]
   Lead --> Reviewer
-  Files --> Undo[Undo, by turn or by file]
+  Files --> Card[One card: changes, tests, review] --> You
 ```
 
 - **Your own agents:** Codex, OpenCode, Antigravity and others over the [Agent Client Protocol](https://agentclientprotocol.com), and Claude Code unchanged in a terminal tab. You use your own sign-ins.
 - **You decide:** Read only, Ask or Auto for each agent.
-- **Undo:** take back a whole turn or one file.
+- **Walk away:** Trio tells you when an agent needs you, is stuck or is done.
+- **No dead stops:** when an agent runs out of usage, the next one you listed goes on in its place.
+- **One card at the end:** what changed, which tests ran, who reviewed it. Accept it or take it all back, by turn or by file.
+- **Shared tools:** one list of MCP servers for the whole team, each used only after you say yes.
+- **Your teams:** keep a team and start chats with it.
 - **Limits:** the team pauses after as many turns or dollars as you allow.
 
 ## Install, with updates

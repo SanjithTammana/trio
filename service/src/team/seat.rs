@@ -222,6 +222,9 @@ impl Acp {
     fn open(&self, earlier: Option<&str>, tools: &Value, wanted: Option<&str>) -> Result<Session, String> {
         let cwd = &self.cwd;
         let can = self.can.lock().unwrap().clone();
+        // Every agent can start a program; a web address only some can use.
+        let (mut tools, cannot): (Vec<Value>, Vec<Value>) = tools.as_array().cloned().unwrap_or_default().into_iter().partition(|t| t["type"].as_str().is_none_or(|k| k == "stdio" || can["mcpCapabilities"][k] == true));
+        let mut without = (!cannot.is_empty()).then(|| format!("{} cannot use {}: it takes no tool servers at a web address.", self.name, cannot.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ")));
         let mut got = None;
         if let Some(id) = earlier {
             let resume = can["sessionCapabilities"].get("resume").is_some_and(|r| !r.is_null());
@@ -233,11 +236,24 @@ impl Acp {
         let (id, info, continued) = match got {
             Some(g) => g,
             None => {
-                let r = self.call("session/new", json!({ "cwd": cwd, "mcpServers": tools }), Some(SETUP))?;
+                let mut r = self.call("session/new", json!({ "cwd": cwd, "mcpServers": tools }), Some(SETUP));
+                // A tool server that does not work must not keep the agent from working.
+                if let Err(e) = &r
+                    && tools.len() > 1
+                    && self.alive()
+                    && !e.contains("is not signed in")
+                {
+                    let why = format!("{} did not start with your tool servers, so it goes on without them. {e}", self.name);
+                    tools.truncate(1);
+                    r = self.call("session/new", json!({ "cwd": cwd, "mcpServers": tools }), Some(SETUP));
+                    without = Some(why);
+                }
+                let r = r?;
                 (r["sessionId"].as_str().ok_or_else(|| format!("{} opened no session", self.name))?.to_string(), r, false)
             }
         };
         let (model, moved) = self.settle_model(&id, &info, wanted)?;
+        let moved = moved.into_iter().chain(without).reduce(|a, b| format!("{a}\n{b}"));
         let own = self.settle_mode(&id, &info)?;
         // An agent that cannot be told to only read may change files without asking anybody.
         if self.mode == modes::READ && own.is_none() && !self.told {

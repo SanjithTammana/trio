@@ -103,7 +103,7 @@ class CopyBar(private val host: Host) : JPanel(BorderLayout()) {
         revalidate(); repaint(); then()
     }
     /** Looks again first, so that what is confirmed is what goes in. The service refuses anything newer. */
-    private fun bring(): Unit = look {
+    fun bring(): Unit = look {
         if (found.isEmpty()) return@look
         val list = found.take(12).joinToString("\n") { "  ${it.path}" } + if (found.size > 12) "\n  and ${found.size - 12} more" else ""
         if (MessageDialogBuilder.yesNo("Put ${files(found.size)} into Your Project?", "$list\n\nYour own changes stay. Nothing is committed, and you can undo it here.").yesText("Put into Project").noText("Cancel").ask(host.project)) {
