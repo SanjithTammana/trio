@@ -136,6 +136,19 @@ fn unwrap_shell(command: &str) -> String {
     }
 }
 
+/// The start of a long output, and more of its end: that is where it says how it went.
+fn both_ends(text: &str) -> String {
+    const START: usize = 1000;
+    const END: usize = 3000;
+    let all = text.chars().count();
+    if all <= START + END {
+        return text.to_string();
+    }
+    let start: String = text.chars().take(START).collect();
+    let end: String = text.chars().skip(all - END).collect();
+    format!("{start}\n… {} characters left out …\n{end}", all - START - END)
+}
+
 impl Room {
     /// `path` as the person knows it: from the chat's folder.
     fn near(&self, path: &str) -> String {
@@ -253,12 +266,8 @@ impl Room {
                 match at {
                     None => {
                         let (tool, what) = (kind.clone().unwrap_or_else(|| "other".into()), title.clone().unwrap_or_default());
-                        let mut step = crate::agents::trouble::Step::new(
-                            &tool,
-                            &what,
-                            tool == "execute" && crate::agents::trouble::is_test(&what),
-                            "",
-                        );
+                        let mut step =
+                            crate::agents::trouble::Step::new(&tool, &what, tool == "execute" && super::finish::runs_tests(&what), "");
                         step.edits = path.clone().filter(|_| tool == "edit");
                         if let Some(d) = self.desks.get_mut(seat) {
                             d.trouble.begin(id, step);
@@ -289,14 +298,16 @@ impl Room {
                     if text.is_empty() {
                         text = u["rawOutput"].as_str().or_else(|| u["rawOutput"]["output"].as_str()).unwrap_or("").to_string();
                     }
+                    let step = self.desks[seat].lines.iter().rev().find(|l| l.kind == "tool" && l.id.as_deref() == Some(id));
+                    let ok = step.map_or(done == "completed", |l| super::finish::worked(l, done == "completed", &text));
                     if let Some(d) = self.desks.get_mut(seat) {
-                        d.trouble.result(id, done == "failed", &text);
+                        d.trouble.result(id, !ok, &text);
                     }
                     self.watch(seat);
                     self.line(seat, "tool_end", |l| {
                         l.id = Some(id.into());
-                        l.ok = Some(done == "completed");
-                        l.text = text.chars().take(4000).collect();
+                        l.ok = Some(ok);
+                        l.text = both_ends(&text);
                     });
                 }
             }

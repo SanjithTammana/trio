@@ -26,10 +26,12 @@ await test(async () => {
   );
   await op('accept', { chat, finish: f.id });
   check('accepted', (await get(chat)).chat.finishes[0].accepted === true);
-  await op('say', { chat, text: '@builder WRITE c.txt three TEST bad pytest -q | tail' });
+  await op('say', { chat, text: '@builder WRITE c.txt three TEST badlong pytest -q | tail' });
   g = await finish(chat, 2);
   f = g?.chat.finishes[1];
   check('a pipe does not hide a failed test', f?.tests.length === 1 && f.tests[0].ok === false && f.files.length === 1, f);
+  const ends = g.lines.filter((l) => l.kind === 'tool_end' && /2 failed/.test(l.text));
+  check('its step says the same, and keeps the end of a long output', ends.length === 2 && ends.every((l) => l.ok === false), ends);
   await op('say', { chat, text: '@reviewer look' });
   g = await idle(chat);
   await sleep(300);

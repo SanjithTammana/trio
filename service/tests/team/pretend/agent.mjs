@@ -129,7 +129,17 @@ async function turn(text) {
       sessionUpdate: 'tool_call_update',
       toolCallId: 't' + next,
       status: 'completed',
-      content: [{ type: 'content', content: { type: 'text', text: test[1] === 'bad' ? '2 failed, 1 passed' : '3 passed' } }],
+      content: [
+        {
+          type: 'content',
+          content: {
+            type: 'text',
+            text:
+              (test[1] === 'badlong' ? 'a line of the log\n'.repeat(900) : '') +
+              (test[1].startsWith('bad') ? '2 failed, 1 passed' : '3 passed'),
+          },
+        },
+      ],
     });
   }
   const remove = /REMOVE (\S+)/.exec(last);

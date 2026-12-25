@@ -48,7 +48,7 @@ pub struct Review {
 }
 
 /// Whether this command runs tests, and does not only name a test tool.
-fn runs_tests(command: &str) -> bool {
+pub(super) fn runs_tests(command: &str) -> bool {
     const OTHER: [&str; 16] =
         ["pip", "pip3", "cat", "type", "grep", "rg", "ls", "dir", "find", "sed", "head", "tail", "echo", "which", "where", "get-content"];
     command.split(['&', ';', '|', '\n']).any(|part| {
@@ -56,6 +56,12 @@ fn runs_tests(command: &str) -> bool {
         let installs = part.split_whitespace().take(5).any(|w| matches!(w, "install" | "add" | "--version"));
         !OTHER.contains(&first.as_str()) && !installs && crate::agents::trouble::is_test(part)
     })
+}
+
+/// Whether a step worked. Decided once, when it ends and all of its output is there, and written down with it: a pipe hides how the tests
+/// before it ended, so what they print counts too.
+pub(super) fn worked(step: &Line, completed: bool, output: &str) -> bool {
+    completed && !(step.tool.as_deref() == Some("execute") && runs_tests(&step.text) && crate::agents::trouble::says_failed(output))
 }
 
 /// Whether this command may have changed a file. Too often yes is fine: it only makes an earlier test count for less.
@@ -93,18 +99,13 @@ fn tests(lines: &[&Line], from: i64, changed: i64) -> Vec<Test> {
     let mut out: Vec<Test> = Vec::new();
     for l in lines.iter().filter(|l| l.at >= from && l.kind == "tool" && l.tool.as_deref() == Some("execute") && runs_tests(&l.text)) {
         let end = lines.iter().find(|e| e.seat == l.seat && e.kind == "tool_end" && e.id == l.id && e.n > l.n);
-        // A pipe hides how the tests ended, so what they print counts too.
-        let ok = end.and_then(|e| e.ok).map(|ok| ok && !crate::agents::trouble::says_failed(&e_text(end)));
+        let ok = end.and_then(|e| e.ok);
         out.retain(|t| t.command != l.text);
         out.push(Test { command: l.text.clone(), seat: l.seat.clone(), ok, old: l.at < changed });
     }
     out.sort_by_key(|t| t.ok != Some(false));
     out.truncate(TESTS);
     out
-}
-
-fn e_text(l: Option<&&Line>) -> String {
-    l.map(|l| l.text.clone()).unwrap_or_default()
 }
 
 fn reviews(role: &str) -> bool {
@@ -316,14 +317,24 @@ mod tests {
     }
 
     #[test]
-    fn the_last_run_counts_and_a_hidden_failure_shows() {
+    fn a_failure_shows_even_behind_a_pipe_and_a_long_output() {
+        let long = format!("{}2 failed, 1 passed", "a line of the log\n".repeat(900));
+        let run = |command: &str| line(1, "tool", "a", command, None);
+        assert!(!worked(&run("cargo test | tail -1"), true, &long));
+        assert!(worked(&run("cargo test"), true, "3 passed, 0 failed"));
+        assert!(!worked(&run("cargo test"), false, "3 passed"));
+        assert!(worked(&run("cat log.txt"), true, "2 failed"), "only read about it");
+    }
+
+    #[test]
+    fn the_last_run_counts() {
         let all = [
             line(1, "tool", "a", "pytest -q", None),
             line(2, "tool_end", "a", "1 failed", Some(false)),
             line(3, "tool", "b", "pytest -q", None),
             line(4, "tool_end", "b", "3 passed", Some(true)),
             line(5, "tool", "c", "cargo test | tail -1", None),
-            line(6, "tool_end", "c", "2 failed, 1 passed", Some(true)),
+            line(6, "tool_end", "c", "2 failed, 1 passed", Some(false)),
             line(7, "tool", "d", "go test", None),
         ];
         let t = tests(&all.iter().collect::<Vec<_>>(), 0, 4);
