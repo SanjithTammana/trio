@@ -3,14 +3,18 @@
 //!   turn ──▶ change (before, after) ──▶ undo / redo, whole or by file
 //!   copy ──▶ review ──▶ the person says yes ──▶ project      (never commits, merges or pushes)
 
-use super::hub::{Hub, Room};
+use super::hub::Hub;
+use super::modes;
+use super::room::Room;
 use super::snap::{File, Snap};
 use super::store::{Change, Chat, Copy, LEAD, now};
-use super::modes;
 use crate::git::gitwatch::git_result;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
+
+/// One undo or apply at a time.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Files listed for one change. Undo still takes all of them back.
 const LISTED: usize = 400;
@@ -25,7 +29,19 @@ fn all(files: &[File]) -> Vec<String> {
 
 fn same_lines(stuck: &[String], what: &str) -> String {
     let more = if stuck.len() > 5 { format!(" and {} more", stuck.len() - 5) } else { String::new() };
-    format!("Nothing was changed: the same lines were edited {what} in {}{more}.", stuck.iter().take(5).cloned().collect::<Vec<_>>().join(", "))
+    format!(
+        "Nothing was changed: the same lines were edited {what} in {}{more}.",
+        stuck.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+    )
+}
+
+fn off(hub: &Hub, chat: &str, why: &str) {
+    hub.with(chat, |r| {
+        let note = format!("Undo is off in this chat: {why}.");
+        if !r.chat.says.iter().any(|s| s.text == note) {
+            r.say(Some("trio"), None, &note);
+        }
+    });
 }
 
 /// The folder as it was when a turn began.
@@ -37,12 +53,7 @@ impl Marks {
         match Snap::of(&c.cwd, c.place()).and_then(|s| s.save().map(|t| (s, t))) {
             Ok(m) => Self(Some(m)),
             Err(why) => {
-                hub.with(chat, |r| {
-                    let note = format!("Undo is off in this chat: {why}.");
-                    if !r.chat.says.iter().any(|s| s.text == note) {
-                        r.say(Some("trio"), None, &note);
-                    }
-                });
+                off(hub, chat, &why);
                 Self(None)
             }
         }
@@ -50,7 +61,10 @@ impl Marks {
 
     pub(super) fn after(self, hub: &Hub, chat: &str, seat: &str) {
         let Some((snap, before)) = self.0 else { return };
-        let Ok((after, files)) = snap.save().and_then(|t| snap.changed(&before, &t).map(|f| (t, f))) else { return };
+        let (after, files) = match snap.save().and_then(|t| snap.changed(&before, &t).map(|f| (t, f))) {
+            Ok(x) => x,
+            Err(why) => return off(hub, chat, &why),
+        };
         if !files.is_empty() {
             hub.with(chat, |r| {
                 r.unasked(seat);
@@ -62,11 +76,29 @@ impl Marks {
 
 impl Room {
     fn changed(&mut self, seat: &str, before: String, after: String, mut files: Vec<File>, project: bool) {
+        let total = files.len();
         files.truncate(LISTED);
+        let agent = self.chat.seat(seat).map(|s| s.agent.clone()).unwrap_or_default();
         let id = self.chat.id_for("c");
-        self.chat.changes.push(Change { id, seat: seat.into(), at: now(), project, before, after, files, undone: Vec::new() });
+        self.chat.changes.push(Change {
+            id,
+            seat: seat.into(),
+            at: now(),
+            project,
+            before,
+            after,
+            files,
+            undone: Vec::new(),
+            total,
+            agent,
+        });
         self.rev += 1;
         self.touch();
+    }
+
+    /// Which agent made a change, also when another one sits there now.
+    pub(super) fn wrote_by<'a>(&'a self, c: &'a Change) -> Option<&'a str> {
+        Some(c.agent.as_str()).filter(|a| !a.is_empty()).or_else(|| self.chat.seat(&c.seat).map(|s| s.agent.as_str()))
     }
 
     /// Some agents call it asking and change files all the same. The person should know once.
@@ -76,14 +108,18 @@ impl Room {
         if self.chat.asks.iter().any(|a| a.seat == seat && a.at >= since) {
             return;
         }
-        let note = format!("{} changes files without asking first, though it is set to Ask. You can undo each turn, or let a chat work in its own copy.", s.provider);
+        let note = format!(
+            "{} changes files without asking first, though it is set to Ask. You can undo each turn, or let a chat work in its own copy.",
+            s.provider
+        );
         if !self.chat.says.iter().any(|s| s.text == note) {
             self.say(Some("trio"), None, &note);
         }
     }
 
-    fn still(&self) -> Result<(), String> {
-        let busy = self.chat.seats.iter().find(|s| self.desks.get(&s.handle).is_some_and(|d| d.working && (d.writes || s.mode != modes::READ)));
+    pub(super) fn still(&self) -> Result<(), String> {
+        let busy =
+            self.chat.seats.iter().find(|s| self.desks.get(&s.handle).is_some_and(|d| d.working && (d.writes || s.mode != modes::READ)));
         busy.map_or(Ok(()), |s| Err(format!("{} is still working. Wait for it or stop it first.", s.name)))
     }
 }
@@ -91,7 +127,8 @@ impl Room {
 /// Cut a copy of the project for a chat: a Git worktree on a branch of its own, from the last commit.
 pub(super) fn cut(cwd: &str, chat: &str) -> Result<(Copy, String), String> {
     let at = Path::new(cwd);
-    let repo = git_result(at, &["rev-parse", "--show-toplevel"]).map_err(|_| "A copy needs a Git project. Work in the project itself, or run `git init` first.")?;
+    let repo = git_result(at, &["rev-parse", "--show-toplevel"])
+        .map_err(|_| "A copy needs a Git project. Work in the project itself, or run `git init` first.")?;
     git_result(at, &["rev-parse", "--verify", "HEAD"]).map_err(|_| "A copy starts from your last commit, and there is none yet.")?;
     let inside = git_result(at, &["rev-parse", "--show-prefix"])?;
     let short: String = chat.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
@@ -140,16 +177,51 @@ pub(super) fn discard(c: &Copy) -> Result<(), String> {
     Ok(())
 }
 
+/// While this lives, nobody begins to change files in that folder.
+pub(super) struct Held {
+    hub: Arc<Hub>,
+    place: String,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        {
+            let mut i = self.hub.lock();
+            if let Some(n) = i.held.iter().position(|h| *h == self.place) {
+                i.held.swap_remove(n);
+            }
+        }
+        self.hub.go_on_at(Some(&self.place));
+    }
+}
+
 impl Hub {
+    /// Keep a folder for an undo or for putting work into it. Not while somebody changes files there.
+    fn hold(self: &Arc<Self>, place: &str) -> Result<Held, String> {
+        let mut i = self.lock();
+        if let Some(r) =
+            i.rooms.values().find(|r| r.desks.values().any(|d| d.working && d.writes) && super::hub::overlap(r.chat.place(), place))
+        {
+            return Err(format!("The chat \"{}\" is changing files in the same folder. Wait for it or stop it first.", r.chat.title));
+        }
+        i.held.push(place.into());
+        drop(i);
+        Ok(Held { hub: self.clone(), place: place.into() })
+    }
+
     pub(super) fn chat(&self, chat: &str) -> Option<Chat> {
         self.lock().rooms.get(chat).map(|r| r.chat.clone())
     }
 
     /// Take a turn's change back, or with `again` do it again. Without `paths`, all of it.
-    pub fn undo(&self, chat: &str, id: &str, paths: Option<Vec<String>>, again: bool) -> Result<String, String> {
+    pub fn undo(self: &Arc<Self>, chat: &str, id: &str, paths: Option<Vec<String>>, again: bool) -> Result<String, String> {
+        // Requests run side by side: pressed twice, the second sees what the first did.
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let c = self.with(chat, |r| r.still().map(|()| r.chat.clone())).ok_or("That chat is gone")??;
         let ch = c.changes.iter().find(|x| x.id == id).ok_or("That change is gone")?;
-        let snap = Snap::of(&c.cwd, if ch.project { &c.cwd } else { c.place() })?;
+        let place = if ch.project { &c.cwd } else { c.place() };
+        let _held = self.hold(place)?;
+        let snap = Snap::of(&c.cwd, place)?;
         let paths: Vec<String> = match paths {
             Some(p) => p,
             None => all(&snap.changed(&ch.before, &ch.after)?).into_iter().filter(|p| ch.undone.contains(p) == again).collect(),
@@ -170,7 +242,15 @@ impl Hub {
             // Said, so that the agents know too.
             let what = if again { "put back" } else { "took back" };
             let of = if ch.seat == "you" { "that went into the project".into() } else { format!("{name} changed") };
-            r.say(Some("trio"), None, &format!("You {what} {} {of}: {}.", count(paths.len()), paths.iter().take(4).cloned().collect::<Vec<_>>().join(", ") + if paths.len() > 4 { ", …" } else { "" }));
+            r.say(
+                Some("trio"),
+                None,
+                &format!(
+                    "You {what} {} {of}: {}.",
+                    count(paths.len()),
+                    paths.iter().take(4).cloned().collect::<Vec<_>>().join(", ") + if paths.len() > 4 { ", …" } else { "" }
+                ),
+            );
         });
         Ok(count(paths.len()))
     }
@@ -193,8 +273,11 @@ impl Hub {
     }
 
     /// Put the copy's work into the project. `state` is what the person looked at; anything else is refused.
-    pub fn apply(&self, chat: &str, state: &str) -> Result<String, String> {
+    pub fn apply(self: &Arc<Self>, chat: &str, state: &str) -> Result<String, String> {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         self.with(chat, |r| r.still()).ok_or("That chat is gone")??;
+        let c = self.chat(chat).ok_or("That chat is gone")?;
+        let (_project, _copy) = (self.hold(&c.cwd)?, self.hold(c.place())?);
         let (have, files) = self.review(chat)?;
         if have != state {
             return Err("The copy changed after you looked at it. Look again first.".into());
@@ -216,6 +299,7 @@ impl Hub {
             if let Some(x) = r.chat.copy.as_mut() {
                 x.base = state.into();
             }
+            r.chat.finishes.iter_mut().for_each(|f| f.accepted = true);
             if !done.is_empty() {
                 r.changed("you", before, after, done, true);
             }
@@ -234,8 +318,14 @@ impl Hub {
                 (s, copy.base.clone(), now)
             }
             _ => {
-                let ch = c.changes.iter().find(|x| x.id == id).ok_or("That change is gone")?;
-                (Snap::of(&c.cwd, &c.cwd)?, ch.before.clone(), ch.after.clone())
+                let (a, b) = c
+                    .changes
+                    .iter()
+                    .find(|x| x.id == id)
+                    .map(|x| (&x.before, &x.after))
+                    .or_else(|| c.finishes.iter().find(|x| x.id == id).map(|x| (&x.before, &x.after)))
+                    .ok_or("That change is gone")?;
+                (Snap::of(&c.cwd, &c.cwd)?, a.clone(), b.clone())
             }
         };
         let text = |b: Option<Vec<u8>>| match b {
@@ -254,10 +344,27 @@ impl Hub {
             _ => return None,
         };
         let said = self.with(chat, |r| r.say(None, None, what))?;
-        let list = |files: &[File]| files.iter().take(20).map(|f| format!("- {} {}", match f.how.as_str() { "A" => "new", "D" => "gone", _ => "changed" }, f.path)).collect::<Vec<_>>().join("\n");
+        let list = |files: &[File]| {
+            files
+                .iter()
+                .take(20)
+                .map(|f| {
+                    format!(
+                        "- {} {}",
+                        match f.how.as_str() {
+                            "A" => "new",
+                            "D" => "gone",
+                            _ => "changed",
+                        },
+                        f.path
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         let answer = match what {
             "/undo" => {
-                let last = self.chat(chat)?.changes.iter().rev().find(|c| c.files.iter().any(|f| !c.undone.contains(&f.path))).map(|c| c.id.clone());
+                let last = self.chat(chat)?.changes.iter().rev().find(|c| c.stands()).map(|c| c.id.clone());
                 match last {
                     None => "There is nothing to take back.".into(),
                     // It says itself what it did.
@@ -274,9 +381,15 @@ impl Hub {
                 Err(e) => e,
                 Ok((_, f)) if f.is_empty() => "There is nothing new to put into your project.".into(),
                 Ok((state, f)) => {
-                    let (hub, chat, ask) = (self.clone(), chat.to_string(), format!("Put {} into your project?\n{}", count(f.len()), list(&f)));
+                    let (hub, chat, ask) =
+                        (self.clone(), chat.to_string(), format!("Put {} into your project?\n{}", count(f.len()), list(&f)));
+                    // Asked before this returns, so that nobody takes the chat for finished.
+                    let id = match self.put_question(&chat, LEAD, &ask) {
+                        Ok(id) => id,
+                        Err(e) => return Some(Err(e)),
+                    };
                     std::thread::spawn(move || {
-                        let done = hub.ask_person(&chat, LEAD, &ask).and_then(|yes| if yes { hub.apply(&chat, &state).map(|_| ()) } else { Ok(()) });
+                        let done = hub.answered(&chat, &id).and_then(|yes| if yes { hub.apply(&chat, &state).map(|_| ()) } else { Ok(()) });
                         if let Err(e) = done {
                             hub.with(&chat, |r| r.say(Some("trio"), None, &e));
                         }

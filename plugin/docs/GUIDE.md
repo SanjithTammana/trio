@@ -7,35 +7,68 @@ flowchart LR
   You --> Lead
   Lead --> Builder --> Files[Your project, or the chat's own copy]
   Lead --> Reviewer
-  Files --> Undo[Undo, by turn or by file]
+  Files --> Card[One card: changes, tests, review] --> You
 ```
 
 ## Start
 1. Click the star in the left bar. **Set-up** shows which agents you have. **Try** checks that one starts and is signed in; it sends no message.
 2. **New Chat**, pick who leads, write what you want.
-3. If an agent needs you, a pink bar says so at the top.
+3. Do something else. Trio tells you when an agent needs you, is stuck, or is done.
+4. Look at the **Ready for you** card: **Accept**, **See Changes** or **Undo All**.
 
 | Agent | What it needs |
 |---|---|
 | Codex, OpenCode, Antigravity, and others | Your own sign-in in that agent. Trio downloads the ones you do not have when you first pick them |
-| Claude Code | Installed and signed in by you. It runs unchanged in a terminal tab; the first time in a folder it asks there whether you trust it |
+| Claude Code | Installed and signed in by you. It runs unchanged in a terminal tab, under your own account; the first time in a folder it asks there whether you trust it. If `ANTHROPIC_API_KEY` is set, it bills that key and not your plan. With such a key you can also pick **Claude Agent**, which needs no terminal |
 
 ## Do
 | To | Do this |
 |---|---|
-| Add an agent | **Sub-session**, or right-click a chat or agent |
+| Add an agent | **Add Agent**, or right-click a chat or agent |
+| Write several lines | Shift+Enter. Enter sends |
+| Stop | **Stop** over the message box ends everybody's turn; □ on an agent only its own |
 | Write to one agent | Click it, or start with `@tester`. `@all` reaches everybody |
 | Attach files or pictures | Paper clip, drop them on the message box, or paste a picture |
 | Decide what agents may do | **Ask ▾** at the top: Read only, Ask, Auto |
 | Make the team pause | **Ask ▾**, *Pause the Team*: after so many turns of its own, or so many dollars |
+| Let another agent go on when one runs out of usage | **Ask ▾**, *When One Runs Out*: tick the agents, in your order |
+| Use the same team again | Right-click the chat, **Keep as Team…**. It is then at the top of **New Chat** |
 | Take a turn back | ↶ on its card, for all files or one |
 | Keep your files out of it | **New Chat**, tick **Work in Its Own Copy**. Then **Review** and **Put into Project** |
 | Use your phone | Say yes to Air at the first new chat. In Air you can type `/changes`, `/undo`, `/apply` |
 
+## Tools and connectors (MCP)
+**Set-up** (gear) > **Tools for the Team** lists MCP servers every agent can share. Click **Use**; **Try** counts its tools.
+
+| From | Where |
+|---|---|
+| Yours | **Edit Your List** (`~/.trio/team/mcp.json`) |
+| The project | `.mcp.json` in its folder |
+| Claude Code, Codex, Antigravity, Cursor | Their own lists. **Use** shares a server with the whole team; the agent it came from has it anyway |
+| Air | What Air hands to a chat is used in that chat |
+
+```json
+{ "mcpServers": {
+  "docs": { "command": "npx", "args": ["-y", "@upstash/context7-mcp"] },
+  "mine": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer ${MY_KEY}" } }
+} }
+```
+
+- **Nothing runs before you click Use.** If a server's command or address changes later, Trio asks again.
+- An agent that only reads gets none of them: Trio cannot tell which tools change something.
+- **Connectors of an account** (Gmail, Notion and so on, added in Claude, ChatGPT or another service) belong to that sign-in, so only that agent can have them, when its own program offers them. For the whole team, add the service's own MCP server.
+- A service that wants you to sign in: each agent does that itself. For one that cannot, `mcp-remote` can sign in for it: `"command": "npx", "args": ["-y", "mcp-remote", "https://…"]`.
+- Not every agent takes a server at a web address. Its chat says so, and it goes on without.
+
 ## Good to know
 - **Read only, Ask and Auto are kept by the agent itself**, with its own settings. Trio refuses what a read-only agent asks for, and does not start one that has no such setting. An agent that may run commands can do what you can do on this computer. For work you do not trust, use the agent's own sandbox.
 - **Undo covers what changed in the folder during a turn.** If you edited files yourself in that time, take back single files.
+- **Taking over:** only agents you ticked ever take over. The new one sees the task, the files and what was done so far, so its company sees that too. A reviewer is never replaced by an agent that wrote the work. With nobody ticked, the seat waits until its usage is back.
+- **The card shows what Trio recorded, not what agents say.** It knows the usual test commands (pytest, unittest, cargo test, npm test and so on); tests run another way are not on it. Tests that ran before the last edit are marked.
+- **Alerts** are in Settings > Notifications > Trio.
+- A new mode holds from the agent's next turn on; Read only is kept by Trio at once.
 - One agent at a time changes files in a folder. The others wait or read.
+- **Claude Code on a Pro or Max plan:** Trio types messages into your own Claude Code, also those of other agents. Anthropic's published rules do not name that case; for tools like this they prefer an API key.
 - Dollars are what agents report. Codex and Claude Code in its terminal report none; the turn limit always works.
 - Files over 10 MB and files Git ignores are not in undo.
 - A removed chat is kept 30 days in `~/.trio/team/removed`.

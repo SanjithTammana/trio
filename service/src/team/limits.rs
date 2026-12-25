@@ -2,8 +2,9 @@
 //! usage is back, or as soon as another agent takes the seat. And what the person allows the team to
 //! do by itself: so many turns, so many dollars. That pauses it between turns, never within one.
 
-use super::hub::{Hub, Note, Room};
-use super::store::now;
+use super::hub::Hub;
+use super::room::{Note, Room};
+use super::store::{End, Kind, Trouble, now};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -36,10 +37,15 @@ pub struct Cost {
 impl Limit {
     fn over(&self, turns: u32, cost: &Cost) -> Option<String> {
         if turns > self.turns {
-            return Some(format!("The team took {} turns on its own, so I paused it. Write to go on.", self.turns));
+            return Some(format!(
+                "The team took {} on its own, so I paused it. Write to go on.",
+                if self.turns == 1 { "1 turn".into() } else { format!("{} turns", self.turns) }
+            ));
         }
         let (max, spent) = (self.dollars?, cost.spent - cost.before);
-        (spent >= max).then(|| format!("The team spent ${spent:.2} since your last message (your limit is ${max:.2}), so I paused it. Write to go on."))
+        (spent >= max).then(|| {
+            format!("The team spent ${spent:.2} since your last message (your limit is ${max:.2}), so I paused it. Write to go on.")
+        })
     }
 }
 
@@ -49,14 +55,15 @@ impl Room {
         self.alone += 1;
         let Some(why) = self.chat.limit.over(self.alone, &self.chat.cost) else { return true };
         let waiting: Vec<String> = self.desks.values_mut().flat_map(|d| d.queue.drain(..)).map(|n| n.task).collect();
-        self.end_tasks(&waiting, false);
-        self.say(Some("trio"), None, &why);
+        self.end_tasks(&waiting, End::Paused);
+        self.alarm(&why, Trouble::paused());
         false
     }
 
     /// The person wrote: the team may go on from here.
     pub(super) fn afresh(&mut self) {
         self.alone = 0;
+        self.clear_trouble(|t| t.kind == Kind::Paused);
         self.chat.cost.before = self.chat.cost.spent;
         self.desks.values_mut().for_each(|d| d.talk = 0);
     }
@@ -67,7 +74,9 @@ impl Room {
         if let (Some(used), Some(size)) = (u["used"].as_f64(), u["size"].as_f64().filter(|s| *s > 0.0)) {
             s.full = Some((used / size * 100.0).clamp(0.0, 100.0) as u8);
         }
-        if let Some(now) = u["cost"]["amount"].as_f64().filter(|a| a.is_finite() && *a >= 0.0 && u["cost"]["currency"].as_str().is_none_or(|c| c == "USD")) {
+        if let Some(now) =
+            u["cost"]["amount"].as_f64().filter(|a| a.is_finite() && *a >= 0.0 && u["cost"]["currency"].as_str().is_none_or(|c| c == "USD"))
+        {
             // A new session counts from nothing.
             let more = if now >= s.bill { now - s.bill } else { now };
             s.bill = now;
@@ -77,7 +86,7 @@ impl Room {
         self.touch();
     }
 
-    /// The agent ran out of usage: keep its messages for when it is back, and say so.
+    /// The agent ran out of usage: keep its messages, for the next agent or for when it is back (`stand_in`).
     pub(super) fn keep_for_later(&mut self, seat: &str, notes: &[Note], stop: &crate::agents::limits::Stop) -> bool {
         let Some(d) = self.desks.get_mut(seat).filter(|d| !d.stopping) else { return false };
         for n in notes.iter().rev() {
@@ -92,9 +101,6 @@ impl Room {
             l.ok = Some(false);
             l.text = stop.reason.clone();
         });
-        let when = chrono::DateTime::from_timestamp(stop.until, 0).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
-        let note = format!("{} is out of usage ({}). Your message is kept and runs at about {when}. To go on now, give {} another agent.", self.chat.name(seat), self.chat.seat(seat).map(|s| s.provider.clone()).unwrap_or_default(), self.chat.name(seat));
-        self.say(Some("trio"), None, &note);
         true
     }
 }
@@ -109,17 +115,27 @@ impl Hub {
             r.chat.limit = Limit { turns, dollars };
             r.rev += 1;
             r.touch();
-        }).ok_or_else(|| "That chat is gone".into())
+        })
+        .ok_or_else(|| "That chat is gone".into())
     }
 
     /// Agents whose usage is back get what was kept for them.
     pub(super) fn back(self: &Arc<Self>) {
         let due: Vec<(String, String)> = {
             let mut i = self.lock();
-            i.rooms.iter_mut().flat_map(|(c, r)| r.desks.iter_mut().filter(|(_, d)| d.out.is_some_and(|u| u <= now() / 1000)).map(|(h, d)| {
-                d.out = None;
-                (c.clone(), h.clone())
-            }).collect::<Vec<_>>()).collect()
+            i.rooms
+                .iter_mut()
+                .flat_map(|(c, r)| {
+                    r.desks
+                        .iter_mut()
+                        .filter(|(_, d)| d.out.is_some_and(|u| u <= now() / 1000))
+                        .map(|(h, d)| {
+                            d.out = None;
+                            (c.clone(), h.clone())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect()
         };
         due.iter().for_each(|(c, h)| self.pump(c, h));
     }

@@ -26,7 +26,8 @@ fn slug(s: &str) -> Result<String, String> {
             c => out.push_str(&format!("={:x}=", c as u32)),
         }
     }
-    if out.is_empty() || out.len() > 80 || out.starts_with(['-', '.']) || out.ends_with('.') || out.contains("..") || out.ends_with(".lock") {
+    if out.is_empty() || out.len() > 80 || out.starts_with(['-', '.']) || out.ends_with('.') || out.contains("..") || out.ends_with(".lock")
+    {
         return Err(format!("{s}: not usable in a branch name"));
     }
     Ok(out)
@@ -74,8 +75,14 @@ impl Worktree {
             owned(&wt.repo, &wt.branch, owner)?;
         }
         if wt.path.join(".git").exists() {
-            let common = |p: &Path| git_result(p, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().and_then(|d| std::fs::canonicalize(d).ok());
-            if !exists || wt.head().as_deref() != Ok(wt.branch.as_str()) || common(&wt.path).is_none() || common(&wt.path) != common(&wt.repo) {
+            let common = |p: &Path| {
+                git_result(p, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().and_then(|d| std::fs::canonicalize(d).ok())
+            };
+            if !exists
+                || wt.head().as_deref() != Ok(wt.branch.as_str())
+                || common(&wt.path).is_none()
+                || common(&wt.path) != common(&wt.repo)
+            {
                 return Err(format!("{shown} is not Trio's worktree of {}", wt.branch));
             }
             return Ok(wt);
@@ -96,7 +103,6 @@ impl Worktree {
     fn head(&self) -> Result<String, String> {
         git_result(&self.path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
     }
-
 }
 
 #[cfg(test)]

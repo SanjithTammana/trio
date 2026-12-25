@@ -31,6 +31,9 @@ fn removed(dir: &Path, keep: Duration) {
 
 impl Hub {
     pub(super) fn clean(&self, now: bool) -> Result<(), String> {
+        // One at a time: a second one would only do the same again, and make new states wait longer.
+        static NOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Ok(_now) = NOW.try_lock() else { return Ok(()) };
         let home = store::home()?;
         let mark = home.join("cleaned");
         if !now && (self.busy() || mark.exists() && !older(&mark, DAY)) {
@@ -39,7 +42,21 @@ impl Hub {
         std::fs::write(&mark, "").map_err(|e| e.to_string())?;
         removed(&home.join("removed"), REMOVED);
         let mut keep: HashMap<String, snap::Keep> = HashMap::new();
-        let gone = std::fs::read_dir(home.join("removed")).into_iter().flatten().flatten().filter_map(|d| serde_json::from_str::<store::Chat>(&std::fs::read_to_string(d.path().join("chat.json")).ok()?).ok());
+        // A chat that could not be read stays on the disk to be repaired, and then needs its states.
+        let known: std::collections::HashSet<String> = self.list(None).into_iter().map(|c| c.id).collect();
+        if std::fs::read_dir(home.join("chats"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|d| d.path().join("chat.json").is_file() && !known.contains(&*d.file_name().to_string_lossy()))
+        {
+            return Ok(());
+        }
+        let gone = std::fs::read_dir(home.join("removed"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|d| serde_json::from_str::<store::Chat>(&std::fs::read_to_string(d.path().join("chat.json")).ok()?).ok());
         for c in self.list(None).into_iter().chain(gone) {
             let k = keep.entry(snap::name(&c.cwd)).or_default();
             k.states.extend(c.changes.iter().flat_map(|x| [x.before.clone(), x.after.clone()]));

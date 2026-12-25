@@ -10,7 +10,7 @@ That shows pretend data. For real agents, build Trio first (`cargo build --relea
 
 | Do | How |
 |---|---|
-| Pick agents | **New Chat** and **Sub-session** list your own agents and the ones in the ACP registry. "~" means it is downloaded on first use |
+| Pick agents | **New Chat** and **Add Agent** list your own agents and the ones in the ACP registry. "~" means it is downloaded on first use |
 | Remove, rename, stop, change agent | Right-click in the list. Delete removes too; a removed chat is kept in `~/.trio/team/removed` |
 | Choose what agents may do | **Ask ▾** at the top, or right-click an agent, Mode: Read only, Ask, Auto |
 | Take a turn back | ↶ on its change card, for all files or one. ↷ does it again. Click a file to compare |

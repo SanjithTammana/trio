@@ -7,17 +7,36 @@ use std::io::{BufRead, Write};
 
 fn list() -> Value {
     let text = |what: &str| json!({ "type": "string", "description": what });
-    let tool = |name: &str, what: &str, props: Value, need: Value, reads: bool| json!({
-        "name": name, "description": what,
-        "inputSchema": { "type": "object", "properties": props, "required": need, "additionalProperties": false },
-        "annotations": { "readOnlyHint": reads, "destructiveHint": false, "openWorldHint": false },
-    });
+    let tool = |name: &str, what: &str, props: Value, need: Value, reads: bool| {
+        json!({
+            "name": name, "description": what,
+            "inputSchema": { "type": "object", "properties": props, "required": need, "additionalProperties": false },
+            "annotations": { "readOnlyHint": reads, "destructiveHint": false, "openWorldHint": false },
+        })
+    };
     json!([
         tool("team", "Who is in this chat, their handles, and what each does right now.", json!({}), json!([]), true),
-        tool("give_task", "Give a teammate work. Returns at once. When they finish, their result comes to you as a new message, so end your turn when you have nothing else to do.",
-            json!({ "to": text("Their handle, e.g. tester"), "task": text("What to do, which files are theirs, and what done looks like") }), json!(["to", "task"]), false),
-        tool("read_chat", "The latest messages of the chat, or the latest steps of one teammate.", json!({ "seat": text("A handle. Leave out for the chat itself") }), json!([]), true),
-        tool("add_teammate", "Ask the person for one more teammate. Waits for their answer.", json!({ "role": text("One or two words, e.g. Tester"), "why": text("One short sentence"), "only_reads": { "type": "boolean", "description": "True when it only reads, e.g. a reviewer. It can then work while someone else edits." } }), json!(["role", "why"]), false),
+        tool(
+            "give_task",
+            "Give a teammate work. Returns at once. When they finish, their result comes to you as a new message, so end your turn when you have nothing else to do.",
+            json!({ "to": text("Their handle, e.g. tester"), "task": text("What to do, which files are theirs, and what done looks like") }),
+            json!(["to", "task"]),
+            false
+        ),
+        tool(
+            "read_chat",
+            "The latest messages of the chat, or the latest steps of one teammate.",
+            json!({ "seat": text("A handle. Leave out for the chat itself") }),
+            json!([]),
+            true
+        ),
+        tool(
+            "add_teammate",
+            "Ask the person for one more teammate. Waits for their answer.",
+            json!({ "role": text("One or two words, e.g. Tester"), "why": text("One short sentence"), "only_reads": { "type": "boolean", "description": "True when it only reads, e.g. a reviewer. It can then work while someone else edits." } }),
+            json!(["role", "why"]),
+            false
+        ),
     ])
 }
 
@@ -32,8 +51,12 @@ fn call(chat: &str, seat: &str, p: &Value) -> Result<String, String> {
     let request = match p["name"].as_str().unwrap_or("") {
         "team" => json!({ "op": "team", "chat": chat }),
         "read_chat" => json!({ "op": "read", "chat": chat, "seat": a["seat"] }),
-        "give_task" => json!({ "op": "give", "chat": chat, "from": seat, "to": a["to"].as_str().map(|t| t.trim_start_matches('@').to_lowercase()), "text": a["task"] }),
-        "add_teammate" => json!({ "op": "propose", "chat": chat, "from": seat, "role": a["role"], "why": a["why"], "mode": if a["only_reads"] == true { "read" } else { "" } }),
+        "give_task" => {
+            json!({ "op": "give", "chat": chat, "from": seat, "to": a["to"].as_str().map(|t| t.trim_start_matches('@').to_lowercase()), "text": a["task"] })
+        }
+        "add_teammate" => {
+            json!({ "op": "propose", "chat": chat, "from": seat, "role": a["role"], "why": a["why"], "mode": if a["only_reads"] == true { "read" } else { "" } })
+        }
         other => return Err(format!("There is no tool {other:?}")),
     };
     let (port, key) = ours()?;
@@ -41,7 +64,10 @@ fn call(chat: &str, seat: &str, p: &Value) -> Result<String, String> {
 }
 
 /// One event of Claude Code's, from its hook: pass it on and print the answer, if there is one.
-pub fn hook(chat: &str, seat: &str, port: &str, key: &str) -> Result<(), String> {
+/// `pass`: a file with the port and this seat's key. On the command line every program could read them.
+pub fn hook(chat: &str, seat: &str, pass: &str) -> Result<(), String> {
+    let pass = std::fs::read_to_string(pass).map_err(|e| e.to_string())?;
+    let (port, key) = pass.split_once(' ').ok_or("no key")?;
     let port = port.parse().map_err(|_| "no port")?;
     let event: Value = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
     let answer = wire::once("hook", chat, seat, (port, key), &json!({ "op": "hook", "event": event }))?;
@@ -61,7 +87,9 @@ pub fn run(chat: &str, seat: &str) -> Result<(), String> {
         std::thread::spawn(move || {
             let p = &m["params"];
             let answer = match m["method"].as_str().unwrap_or("") {
-                "initialize" => json!({ "result": { "protocolVersion": p["protocolVersion"].as_str().unwrap_or("2025-06-18"), "capabilities": { "tools": {} }, "serverInfo": { "name": "trio", "version": env!("CARGO_PKG_VERSION") } } }),
+                "initialize" => {
+                    json!({ "result": { "protocolVersion": p["protocolVersion"].as_str().unwrap_or("2025-06-18"), "capabilities": { "tools": {} }, "serverInfo": { "name": "trio", "version": env!("CARGO_PKG_VERSION") } } })
+                }
                 "ping" => json!({ "result": {} }),
                 "tools/list" => json!({ "result": { "tools": list() } }),
                 "tools/call" => {

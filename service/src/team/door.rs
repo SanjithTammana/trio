@@ -3,6 +3,7 @@
 //!
 //! An editor asks for the list of sessions every minute, so listing reads memory and starts nothing.
 
+use super::door_options::{Draft, of_chat};
 use super::hub::Hub;
 use super::store::{Chat, LEAD, Line};
 use super::wire::Out;
@@ -16,20 +17,13 @@ use std::sync::{Arc, Mutex};
 struct Shown {
     rev: u64,
     says: usize,
+    finishes: usize,
     title: String,
     /// Bytes of each text line sent, or that a step was announced.
     sent: HashMap<(String, u64), usize>,
     /// Teammates announced, and whether as working.
     kids: HashMap<String, bool>,
     asked: HashSet<String>,
-}
-
-#[derive(Clone)]
-struct Draft {
-    cwd: String,
-    lead: Option<String>,
-    mode: String,
-    copy: bool,
 }
 
 struct Door {
@@ -50,7 +44,15 @@ struct Door {
 
 pub fn run(lines: impl Iterator<Item = String>, out: Out, hub: &Arc<Hub>) {
     let door = Arc::new(Mutex::new(Door {
-        hub: hub.clone(), out, children: false, open: HashMap::new(), drafts: HashMap::new(), mine: HashSet::new(), turns: HashMap::new(), questions: HashMap::new(), next: 0,
+        hub: hub.clone(),
+        out,
+        children: false,
+        open: HashMap::new(),
+        drafts: HashMap::new(),
+        mine: HashSet::new(),
+        turns: HashMap::new(),
+        questions: HashMap::new(),
+        next: 0,
     }));
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     hub.listen(tx);
@@ -89,7 +91,14 @@ impl Door {
 
     /// What can be typed instead of clicked in Trio's own window.
     fn commands(&self, chat: &str) {
-        let all: Vec<Value> = [("changes", "Files changed"), ("undo", "Take the last turn's changes back"), ("apply", "Put this chat's copy into your project (asks first)")].iter().map(|(n, d)| json!({ "name": n, "description": d })).collect();
+        let all: Vec<Value> = [
+            ("changes", "Files changed"),
+            ("undo", "Take the last turn's changes back"),
+            ("apply", "Put this chat's copy into your project (asks first)"),
+        ]
+        .iter()
+        .map(|(n, d)| json!({ "name": n, "description": d }))
+        .collect();
         self.update(chat, json!({ "sessionUpdate": "available_commands_update", "availableCommands": all }));
     }
 
@@ -143,20 +152,27 @@ impl Door {
             }
             "authenticate" => json!({}),
             "session/list" => {
-                let all: Vec<Value> = self.hub.list(p["cwd"].as_str()).iter().map(|c| json!({ "sessionId": c.id, "cwd": c.cwd, "title": c.title, "updatedAt": iso(c.updated) })).collect();
+                let all: Vec<Value> = self
+                    .hub
+                    .list(p["cwd"].as_str())
+                    .iter()
+                    .map(|c| json!({ "sessionId": c.id, "cwd": c.cwd, "title": c.title, "updatedAt": iso(c.updated) }))
+                    .collect();
                 json!({ "sessions": all })
             }
             "session/new" => {
                 let cwd = p["cwd"].as_str().ok_or((-32602, "no cwd".to_string()))?;
                 let chat = crate::base::ids::uuid_v4();
-                let draft = Draft { cwd: cwd.into(), lead: choose::first().ok(), mode: modes::ASK.into(), copy: false };
+                let draft = Draft { cwd: cwd.into(), lead: choose::first().ok(), mode: modes::ASK.into(), copy: false, team: None };
                 let options = draft.options();
                 self.drafts.insert(chat.clone(), draft);
+                self.hub.hand(&chat, &p["mcpServers"]);
                 json!({ "sessionId": chat, "configOptions": options })
             }
             "session/load" | "session/resume" => {
                 let chat = session()?.to_string();
                 let c = self.look(&chat)?;
+                self.hub.hand(&chat, &p["mcpServers"]);
                 self.replay(&c, method == "session/load");
                 json!({ "configOptions": of_chat(&c) })
             }
@@ -166,7 +182,13 @@ impl Door {
                 let odd = || (-32602, "unknown option".to_string());
                 if let Some(d) = self.drafts.get_mut(&chat) {
                     match what {
-                        "lead" => d.lead = Some(to.into()),
+                        "lead" => (d.lead, d.team) = (Some(to.into()), None),
+                        "team" => {
+                            d.team = Some(to.to_string()).filter(|t| !t.is_empty());
+                            if let Some(l) = d.kept().and_then(|t| t.seats.into_iter().next()) {
+                                (d.lead, d.mode) = (Some(l.agent), l.mode);
+                            }
+                        }
                         "mode" => d.mode = modes::known(to).map_err(bad)?.into(),
                         "place" => d.copy = to == "copy",
                         _ => return Err(odd()),
@@ -184,7 +206,18 @@ impl Door {
             "session/prompt" => {
                 let chat = session()?.to_string();
                 if let Some(d) = self.drafts.get(&chat).cloned() {
-                    self.hub.new_chat(&d.cwd, d.lead.as_deref(), Some(chat.clone()), Some(&d.mode), d.copy).map_err(bad)?;
+                    match &d.team {
+                        // Another mode than the team was kept with: you chose it.
+                        Some(t) => self.hub.new_with(
+                            &d.cwd,
+                            t,
+                            Some(chat.clone()),
+                            Some(d.mode.as_str()).filter(|m| d.kept().is_none_or(|t| t.seats[0].mode != *m)),
+                            d.copy,
+                        ),
+                        None => self.hub.new_chat(&d.cwd, d.lead.as_deref(), Some(chat.clone()), Some(&d.mode), d.copy),
+                    }
+                    .map_err(bad)?;
                     self.drafts.remove(&chat);
                     self.open.insert(chat.clone(), Shown::default());
                 }
@@ -217,7 +250,7 @@ impl Door {
             }
         }
         let l = self.hub.look(&c.id, 0);
-        let mut shown = Shown { title: c.title.clone(), says: c.says.len(), ..Shown::default() };
+        let mut shown = Shown { title: c.title.clone(), says: c.says.len(), finishes: c.finishes.len(), ..Shown::default() };
         if let Some(l) = l {
             shown.rev = l.rev;
             shown.sent = l.lines.iter().map(|x| ((x.seat.clone(), x.n), if x.kind == "text" { x.text.len() } else { 1 })).collect();
@@ -230,7 +263,8 @@ impl Door {
         let id = format!("{}-{}", c.id, s.id);
         match (s.from.as_deref(), s.to.as_deref()) {
             (None, to) => {
-                let to = to.filter(|t| *t != LEAD).map(|t| format!("@{t} ")).filter(|t| !s.text.starts_with(t.trim_end())).unwrap_or_default();
+                let to =
+                    to.filter(|t| *t != LEAD).map(|t| format!("@{t} ")).filter(|t| !s.text.starts_with(t.trim_end())).unwrap_or_default();
                 self.update(&c.id, text("user_message_chunk", id, &format!("{to}{}", s.text)));
             }
             (Some(LEAD), None) if !all => {}
@@ -271,7 +305,10 @@ impl Door {
                     if works {
                         self.update(chat, head);
                     } else {
-                        l.lines.iter().filter(|x| x.seat == s.handle).for_each(|x| self.step(&format!("{chat}/{}", s.handle), x, &mut shown));
+                        l.lines
+                            .iter()
+                            .filter(|x| x.seat == s.handle)
+                            .for_each(|x| self.step(&format!("{chat}/{}", s.handle), x, &mut shown));
                         self.update(chat, head);
                     }
                     shown.kids.insert(s.handle.clone(), works);
@@ -289,6 +326,10 @@ impl Door {
             self.said(c, s, false);
         }
         shown.says = c.says.len();
+        for f in c.finishes.get(shown.finishes..).unwrap_or_default() {
+            self.update(chat, text("agent_message_chunk", format!("{chat}-{}", f.id), &super::finish::words(c, f)));
+        }
+        shown.finishes = c.finishes.len();
         for a in &c.asks {
             if a.answered.is_none() && shown.asked.insert(a.id.clone()) {
                 self.next += 1;
@@ -333,7 +374,11 @@ impl Door {
             }
             "start" if had.is_none() && l.seat != LEAD => self.update(session, text("user_message_chunk", id, &l.text)),
             "tool" => {
-                let kind = l.tool.as_deref().filter(|k| ["read", "edit", "delete", "move", "search", "execute", "think", "fetch"].contains(k)).unwrap_or("other");
+                let kind = l
+                    .tool
+                    .as_deref()
+                    .filter(|k| ["read", "edit", "delete", "move", "search", "execute", "think", "fetch"].contains(k))
+                    .unwrap_or("other");
                 let places: Vec<Value> = l.path.iter().map(|p| json!({ "path": p })).collect();
                 let mut u = json!({ "sessionUpdate": if had.is_some() { "tool_call_update" } else { "tool_call" }, "toolCallId": call, "title": l.text, "kind": kind, "locations": places });
                 if had.is_none() {
@@ -352,34 +397,4 @@ impl Door {
         }
         shown.sent.insert((l.seat.clone(), l.n), size);
     }
-}
-
-impl Draft {
-    fn options(&self) -> Value {
-        let mut all = options(self.lead.as_deref(), &self.mode);
-        if let Some(a) = all.as_array_mut() {
-            a.push(json!({ "id": "place", "name": "Works in", "description": "A copy changes nothing in your project until you say so", "type": "select", "currentValue": if self.copy { "copy" } else { "project" },
-                "options": [{ "value": "project", "name": "My project" }, { "value": "copy", "name": "Its own copy" }] }));
-        }
-        all
-    }
-}
-
-fn of_chat(c: &Chat) -> Value {
-    let lead = c.seat(LEAD);
-    options(lead.map(|s| s.agent.as_str()), lead.map_or(modes::ASK, |s| &s.mode))
-}
-
-/// Which agent leads and what the team may do, as choices in the editor (and on the phone).
-fn options(lead: Option<&str>, mode: &str) -> Value {
-    let Some(lead) = lead else { return json!([]) };
-    let mut all: Vec<Value> = choose::agents().into_iter().filter(|a| a.ready && a.here).map(|a| json!({ "value": a.key, "name": a.name })).collect();
-    if !all.iter().any(|a| a["value"] == lead) {
-        all.push(json!({ "value": lead, "name": choose::name(lead) }));
-    }
-    let modes: Vec<Value> = modes::ALL.iter().map(|(k, n, w)| json!({ "value": k, "name": n, "description": w })).collect();
-    json!([
-        { "id": "lead", "name": "Lead", "description": "The agent that leads this chat", "category": "model", "type": "select", "currentValue": lead, "options": all },
-        { "id": "mode", "name": "Mode", "description": "What the whole team may do without asking", "category": "mode", "type": "select", "currentValue": mode, "options": modes },
-    ])
 }

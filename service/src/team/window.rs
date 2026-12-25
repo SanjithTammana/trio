@@ -2,9 +2,11 @@
 
 use super::claude::{Claude, KEY};
 use super::hub::Hub;
+use super::seat::Agent;
 use super::wire::Out;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 impl Hub {
@@ -23,12 +25,15 @@ impl Hub {
     pub fn window(self: &Arc<Self>, hello: &Value, lines: impl Iterator<Item = String>, out: &Out) {
         let (chat, seat) = (hello["chat"].as_str().unwrap_or(""), hello["seat"].as_str().unwrap_or(""));
         let free = self.screen(chat, seat).is_none()
-            && self.with(chat, |r| {
-                r.chat.seat(seat).filter(|s| s.agent == KEY)?;
-                let d = r.desks.get_mut(seat).filter(|d| !d.working)?;
-                d.working = true;
-                Some(())
-            }).flatten().is_some();
+            && self
+                .with(chat, |r| {
+                    r.chat.seat(seat).filter(|s| s.agent == KEY)?;
+                    let d = r.desks.get_mut(seat).filter(|d| !d.working)?;
+                    d.working = true;
+                    Some(())
+                })
+                .flatten()
+                .is_some();
         if free {
             let (hub, c, s) = (self.clone(), chat.to_string(), seat.to_string());
             std::thread::spawn(move || {
@@ -56,10 +61,12 @@ impl Hub {
             }
         };
         let show = claude.watch();
-        let to = out.clone();
+        let (to, open) = (out.clone(), Arc::new(AtomicBool::new(true)));
+        let shut = open.clone();
         std::thread::spawn(move || {
             while let Ok(b) = show.recv() {
-                if !to.raw(&b) {
+                // `watched` sends an empty piece now and then; that wakes this after the window was closed.
+                if !shut.load(Ordering::Relaxed) || !to.raw(&b) {
                     return;
                 }
             }
@@ -74,5 +81,7 @@ impl Hub {
                 claude.resize(c.min(500) as u16, r.min(300) as u16);
             }
         }
+        open.store(false, Ordering::Relaxed);
+        claude.watched();
     }
 }

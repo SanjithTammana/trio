@@ -59,34 +59,44 @@ impl Hub {
     /// itself refuses in `read` holds at once.
     pub fn mode(self: &Arc<Self>, chat: &str, seat: Option<&str>, mode: &str) -> Result<(), String> {
         let mode = known(mode)?;
-        let wake = self.with(chat, |r| {
-            if let Some(s) = seat
-                && r.chat.seat(s).is_none()
-            {
-                return Err(format!("There is no {s}"));
-            }
-            for s in r.chat.seats.iter_mut().filter(|s| seat.is_none_or(|x| x == s.handle) && s.mode != mode) {
-                s.mode = mode.into();
-                s.own = None;
-                let Some(d) = r.desks.get_mut(&s.handle) else { continue };
-                if d.working {
-                    d.renew = true;
-                } else if let Some(a) = d.agent.take() {
-                    a.stop();
+        let mut ended = Vec::new();
+        let wake = self
+            .with(chat, |r| {
+                if let Some(s) = seat
+                    && r.chat.seat(s).is_none()
+                {
+                    return Err(format!("There is no {s}"));
                 }
-            }
-            // What it asked for before is not given any more.
-            if mode == READ {
-                let open: Vec<String> = r.chat.asks.iter().filter(|a| a.answered.is_none() && seat.is_none_or(|s| s == a.seat)).map(|a| a.id.clone()).collect();
-                for a in &open {
-                    r.answer(a, Some(false));
+                for s in r.chat.seats.iter_mut().filter(|s| seat.is_none_or(|x| x == s.handle) && s.mode != mode) {
+                    s.mode = mode.into();
+                    s.own = None;
+                    let Some(d) = r.desks.get_mut(&s.handle) else { continue };
+                    if d.working {
+                        d.renew = true;
+                    } else {
+                        ended.extend(d.agent.take());
+                    }
                 }
-            }
-            r.rev += 1;
-            r.touch();
-            // A seat that waited for its turn to write may go on now.
-            Ok(r.waiting())
-        }).ok_or("That chat is gone")??;
+                // What it asked for before is not given any more.
+                if mode == READ {
+                    let open: Vec<String> = r
+                        .chat
+                        .asks
+                        .iter()
+                        .filter(|a| a.answered.is_none() && seat.is_none_or(|s| s == a.seat))
+                        .map(|a| a.id.clone())
+                        .collect();
+                    for a in &open {
+                        r.answer(a, Some(false));
+                    }
+                }
+                r.rev += 1;
+                r.touch();
+                // A seat that waited for its turn to write may go on now.
+                Ok(r.waiting())
+            })
+            .ok_or("That chat is gone")??;
+        ended.iter().for_each(|a| a.stop());
         wake.iter().for_each(|h| self.pump(chat, h));
         Ok(())
     }
@@ -99,7 +109,8 @@ mod tests {
     #[test]
     fn each_agents_own_mode_is_found() {
         let of = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        let (codex, agy, open) = (of("read-only workspace-write agent agent-full-access"), of("default accept-edits auto plan"), of("build plan reviewer"));
+        let (codex, agy, open) =
+            (of("read-only workspace-write agent agent-full-access"), of("default accept-edits auto plan"), of("build plan reviewer"));
         assert_eq!([READ, ASK, AUTO].map(|m| pick(m, &codex)), [Some("read-only"), Some("read-only"), Some("agent")]);
         assert_eq!([READ, ASK, AUTO].map(|m| pick(m, &agy)), [Some("plan"), Some("default"), Some("auto")]);
         assert_eq!([READ, ASK, AUTO].map(|m| pick(m, &open)), [Some("plan"), Some("build"), Some("build")]);

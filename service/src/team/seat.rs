@@ -67,13 +67,17 @@ pub fn check(key: &str) -> Result<(), String> {
     }
     if key == claude::KEY {
         claude::program().ok_or("Claude Code is not installed on this computer")?;
-        return if setup::signed_in() { Ok(()) } else { Err("Claude Code is not signed in. Run `claude` in a terminal once and sign in there.".into()) };
+        return if setup::signed_in() {
+            Ok(())
+        } else {
+            Err("Claude Code is not signed in. Run `claude` in a terminal once and sign in there.".into())
+        };
     }
     // An empty folder: nothing of a project is read.
     let dir = super::store::home()?.join("check");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let a = Acp::start(key, &Place { chat: "", seat: "", cwd: &dir.display().to_string(), mode: modes::READ }, Arc::new(Deaf))?;
-    let r = a.call("session/new", json!({ "cwd": a.cwd, "mcpServers": [] }), Some(SETUP)).map(|_| ());
+    let r = a.greet().and_then(|()| a.call("session/new", json!({ "cwd": a.cwd, "mcpServers": [] }), Some(SETUP))).map(|_| ());
     a.stop();
     r
 }
@@ -133,7 +137,8 @@ impl Acp {
             c.env_remove(k);
         }
         let (mut child, tree) = crate::base::proctree::spawn_std(&mut c).map_err(|e| format!("{name} could not start: {e}"))?;
-        let (mut stdin, stdout, stderr) = (child.stdin.take().ok_or("no stdin")?, child.stdout.take().ok_or("no stdout")?, child.stderr.take().ok_or("no stderr")?);
+        let (mut stdin, stdout, stderr) =
+            (child.stdin.take().ok_or("no stdin")?, child.stdout.take().ok_or("no stdout")?, child.stderr.take().ok_or("no stderr")?);
         let (out, lines) = channel::<String>();
         std::thread::spawn(move || {
             for l in lines {
@@ -145,14 +150,25 @@ impl Acp {
         let said = Arc::new(Mutex::new(String::new()));
         let keep = said.clone();
         std::thread::spawn(move || {
-            for l in BufReader::new(stderr).lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
+            for l in lines_of(stderr).filter(|l| !l.trim().is_empty()) {
                 *keep.lock().unwrap() = l;
             }
         });
-        let agent = Arc::new(Self { cwd: at.cwd.into(), mode: at.mode.into(), told, out, waiting: Mutex::new(Some(HashMap::new())), next: AtomicU64::new(1), tree: Mutex::new(tree), said, name, can: Mutex::new(Value::Null) });
+        let agent = Arc::new(Self {
+            cwd: at.cwd.into(),
+            mode: at.mode.into(),
+            told,
+            out,
+            waiting: Mutex::new(Some(HashMap::new())),
+            next: AtomicU64::new(1),
+            tree: Mutex::new(tree),
+            said,
+            name,
+            can: Mutex::new(Value::Null),
+        });
         let me = agent.clone();
         std::thread::spawn(move || {
-            for l in BufReader::new(stdout).lines().map_while(Result::ok) {
+            for l in lines_of(stdout) {
                 if let Ok(m) = serde_json::from_str::<Value>(&l) {
                     me.heard(m, &*ears);
                 }
@@ -161,13 +177,27 @@ impl Acp {
             me.waiting.lock().unwrap().take();
             let _ = child.wait();
         });
-        let init = agent.call("initialize", json!({
-            "protocolVersion": 1,
-            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
-            "clientInfo": { "name": "trio", "title": "Trio", "version": env!("CARGO_PKG_VERSION") },
-        }), Some(SETUP)).inspect_err(|_| agent.stop())?;
-        *agent.can.lock().unwrap() = init["agentCapabilities"].clone();
         Ok(agent)
+    }
+
+    /// The first words with it. Apart from starting it, so that Stop reaches it meanwhile.
+    fn greet(&self) -> Result<(), String> {
+        if !self.can.lock().unwrap().is_null() {
+            return Ok(());
+        }
+        let init = self
+            .call(
+                "initialize",
+                json!({
+                    "protocolVersion": 1,
+                    "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+                    "clientInfo": { "name": "trio", "title": "Trio", "version": env!("CARGO_PKG_VERSION") },
+                }),
+                Some(SETUP),
+            )
+            .inspect_err(|_| self.stop())?;
+        *self.can.lock().unwrap() = init["agentCapabilities"].clone();
+        Ok(())
     }
 
     fn heard(&self, m: Value, ears: &dyn Ears) {
@@ -181,7 +211,9 @@ impl Acp {
             }
             (Some("session/update"), _) => ears.update(&m["params"]["update"]),
             (Some("session/request_permission"), Some(id)) => ears.permission(id.clone(), &m["params"]),
-            (Some(other), Some(id)) => self.send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Trio does not offer {other}") } })),
+            (Some(other), Some(id)) => self.send(
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Trio does not offer {other}") } }),
+            ),
             _ => {}
         }
     }
@@ -192,7 +224,11 @@ impl Acp {
 
     fn gone(&self) -> String {
         let last = self.said.lock().unwrap().clone();
-        if last.is_empty() { format!("{} stopped", self.name) } else { format!("{} stopped: {}", self.name, super::store::short(&last, 300)) }
+        if last.is_empty() {
+            format!("{} stopped", self.name)
+        } else {
+            format!("{} stopped: {}", self.name, super::store::short(&last, 300))
+        }
     }
 
     fn ask(&self, method: &str, params: Value) -> Result<Receiver<Value>, String> {
@@ -206,12 +242,16 @@ impl Acp {
     fn call(&self, method: &str, params: Value, wait: Option<Duration>) -> Result<Value, String> {
         let rx = self.ask(method, params)?;
         let m = match wait {
-            Some(w) => rx.recv_timeout(w).map_err(|e| if e == RecvTimeoutError::Timeout { format!("{} did not answer in {} s", self.name, w.as_secs()) } else { self.gone() })?,
+            Some(w) => rx.recv_timeout(w).map_err(|e| {
+                if e == RecvTimeoutError::Timeout { format!("{} did not answer in {} s", self.name, w.as_secs()) } else { self.gone() }
+            })?,
             None => rx.recv().map_err(|_| self.gone())?,
         };
         match m.get("error") {
             None => Ok(m["result"].clone()),
-            Some(e) if e["code"] == -32000 => Err(format!("{} is not signed in. Open it once in Air or in its own app and sign in there.", self.name)),
+            Some(e) if e["code"] == -32000 => {
+                Err(format!("{} is not signed in. Open it once in Air or in its own app and sign in there.", self.name))
+            }
             Some(e) => {
                 let detail = e["data"].as_str().or_else(|| e["data"]["message"].as_str()).or_else(|| e["data"]["details"].as_str());
                 Err(format!("{}: {}", self.name, detail.or_else(|| e["message"].as_str()).unwrap_or("an unknown problem")))
@@ -222,6 +262,20 @@ impl Acp {
     fn open(&self, earlier: Option<&str>, tools: &Value, wanted: Option<&str>) -> Result<Session, String> {
         let cwd = &self.cwd;
         let can = self.can.lock().unwrap().clone();
+        // Every agent can start a program; a web address only some can use.
+        let (mut tools, cannot): (Vec<Value>, Vec<Value>) = tools
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|t| t["type"].as_str().is_none_or(|k| k == "stdio" || can["mcpCapabilities"][k] == true));
+        let mut without = (!cannot.is_empty()).then(|| {
+            format!(
+                "{} cannot use {}: it takes no tool servers at a web address.",
+                self.name,
+                cannot.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ")
+            )
+        });
         let mut got = None;
         if let Some(id) = earlier {
             let resume = can["sessionCapabilities"].get("resume").is_some_and(|r| !r.is_null());
@@ -233,15 +287,31 @@ impl Acp {
         let (id, info, continued) = match got {
             Some(g) => g,
             None => {
-                let r = self.call("session/new", json!({ "cwd": cwd, "mcpServers": tools }), Some(SETUP))?;
+                let mut r = self.call("session/new", json!({ "cwd": cwd, "mcpServers": tools }), Some(SETUP));
+                // A tool server that does not work must not keep the agent from working.
+                if let Err(e) = &r
+                    && tools.len() > 1
+                    && self.alive()
+                    && !e.contains("is not signed in")
+                {
+                    let why = format!("{} did not start with your tool servers, so it goes on without them. {e}", self.name);
+                    tools.truncate(1);
+                    r = self.call("session/new", json!({ "cwd": cwd, "mcpServers": tools }), Some(SETUP));
+                    without = Some(why);
+                }
+                let r = r?;
                 (r["sessionId"].as_str().ok_or_else(|| format!("{} opened no session", self.name))?.to_string(), r, false)
             }
         };
         let (model, moved) = self.settle_model(&id, &info, wanted)?;
+        let moved = moved.into_iter().chain(without).reduce(|a, b| format!("{a}\n{b}"));
         let own = self.settle_mode(&id, &info)?;
         // An agent that cannot be told to only read may change files without asking anybody.
         if self.mode == modes::READ && own.is_none() && !self.told {
-            return Err(format!("{} has no read-only setting, so Trio cannot keep it from changing files. Set it to Ask, or pick another agent.", self.name));
+            return Err(format!(
+                "{} has no read-only setting, so Trio cannot keep it from changing files. Set it to Ask, or pick another agent.",
+                self.name
+            ));
         }
         Ok(Session { id, continued, model, moved, own })
     }
@@ -251,12 +321,22 @@ impl Acp {
         let option = info["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "mode" || o["id"] == "mode");
         let (now, all) = match option {
             Some(o) => (o["currentValue"].as_str(), choices(&o["options"])),
-            None => (info["modes"]["currentModeId"].as_str(), info["modes"]["availableModes"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_string)).collect()),
+            None => (
+                info["modes"]["currentModeId"].as_str(),
+                info["modes"]["availableModes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m["id"].as_str().map(str::to_string))
+                    .collect(),
+            ),
         };
         let Some(to) = modes::pick(&self.mode, &all) else { return Ok(None) };
         if now != Some(to) {
             match option {
-                Some(o) => self.call("session/set_config_option", json!({ "sessionId": session, "configId": o["id"], "value": to }), Some(SETUP))?,
+                Some(o) => {
+                    self.call("session/set_config_option", json!({ "sessionId": session, "configId": o["id"], "value": to }), Some(SETUP))?
+                }
                 None => self.call("session/set_mode", json!({ "sessionId": session, "modeId": to }), Some(SETUP))?,
             };
         }
@@ -269,7 +349,15 @@ impl Acp {
         let option = info["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "model" || o["id"] == "model");
         let (now, all): (Option<String>, Vec<String>) = match option {
             Some(o) => (o["currentValue"].as_str().map(str::to_string), choices(&o["options"])),
-            None => (info["models"]["currentModelId"].as_str().map(str::to_string), info["models"]["availableModels"].as_array().into_iter().flatten().filter_map(|m| m["modelId"].as_str().map(str::to_string)).collect()),
+            None => (
+                info["models"]["currentModelId"].as_str().map(str::to_string),
+                info["models"]["availableModels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m["modelId"].as_str().map(str::to_string))
+                    .collect(),
+            ),
         };
         let Some(now) = now else { return Ok((None, None)) };
         let metered = |m: &str| crate::agents::metered::family(m).is_some();
@@ -277,10 +365,16 @@ impl Acp {
             Some(w) if w == now => return Ok((Some(now), None)),
             Some(w) => w.to_string(),
             None if !metered(&now) => return Ok((Some(now), None)),
-            None => all.iter().find(|m| !metered(m)).cloned().ok_or_else(|| format!("{} only offers {now}, a metered model. Pick a model for it first.", self.name))?,
+            None => all
+                .iter()
+                .find(|m| !metered(m))
+                .cloned()
+                .ok_or_else(|| format!("{} only offers {now}, a metered model. Pick a model for it first.", self.name))?,
         };
         match option {
-            Some(o) => self.call("session/set_config_option", json!({ "sessionId": session, "configId": o["id"], "value": to }), Some(SETUP))?,
+            Some(o) => {
+                self.call("session/set_config_option", json!({ "sessionId": session, "configId": o["id"], "value": to }), Some(SETUP))?
+            }
             None => self.call("session/set_model", json!({ "sessionId": session, "modelId": to }), Some(SETUP))?,
         };
         let moved = wanted.is_none().then(|| format!("Using {to} instead of {now}, which is a metered model."));
@@ -290,6 +384,7 @@ impl Acp {
 
 impl Agent for Acp {
     fn session(self: Arc<Self>, earlier: Option<&str>, tools: Value, wanted: Option<&str>) -> Result<Session, String> {
+        self.greet()?;
         self.open(earlier, &tools, wanted)
     }
 
@@ -312,13 +407,25 @@ impl Agent for Acp {
 
     fn stop(&self) {
         self.tree.lock().unwrap().kill();
+        // It counts as gone at once, and nobody waits for its answers any more.
+        self.waiting.lock().unwrap().take();
     }
+}
+
+/// Line by line. A letter that is no proper text does not end it.
+fn lines_of(r: impl std::io::Read) -> impl Iterator<Item = String> {
+    BufReader::new(r).split(b'\n').map_while(Result::ok).map(|l| String::from_utf8_lossy(&l).into_owned())
 }
 
 /// The values of a select option, whose choices can be in groups.
 fn choices(options: &Value) -> Vec<String> {
-    options.as_array().into_iter().flatten().flat_map(|o| match o["options"].as_array() {
-        Some(_) => choices(&o["options"]),
-        None => o["value"].as_str().map(str::to_string).into_iter().collect(),
-    }).collect()
+    options
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|o| match o["options"].as_array() {
+            Some(_) => choices(&o["options"]),
+            None => o["value"].as_str().map(str::to_string).into_iter().collect(),
+        })
+        .collect()
 }
