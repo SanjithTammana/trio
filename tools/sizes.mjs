@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const LINES = 450;
+const LINES = 400;
 const COLUMNS = 200;
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).split('\n');

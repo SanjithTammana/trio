@@ -1,9 +1,9 @@
 //! Teams the person kept, to start a chat with, and the agents that usually step in for one that
 //! runs out of usage. Both in `~/.trio/team/teams.json`.
 
-use super::hub::Hub;
-use super::limits::Limit;
-use super::store::{self, LEAD, short};
+use crate::team::hub::Hub;
+use crate::team::store::{self, LEAD, short};
+use crate::team::turn::limits::Limit;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -65,11 +65,11 @@ pub fn all() -> Result<Vec<Team>, String> {
 }
 
 /// Who steps in, as last chosen in any chat.
-pub(super) fn usual() -> Vec<String> {
+pub(crate) fn usual() -> Vec<String> {
     read().map(|k| k.next).unwrap_or_default()
 }
 
-pub(super) fn keep_usual(next: &[String]) -> Result<(), String> {
+pub(crate) fn keep_usual(next: &[String]) -> Result<(), String> {
     edit(|k| {
         k.next = next.to_vec();
         Ok(())
@@ -128,10 +128,12 @@ impl Hub {
         let t = all()?.into_iter().find(|t| t.name == team).ok_or_else(|| format!("There is no team \"{team}\" any more"))?;
         // Who only reads goes on only reading.
         let as_kept = |p: &'_ Place| -> &str {
-            if p.mode == super::modes::READ {
-                super::modes::READ
+            if p.mode == crate::team::modes::READ {
+                crate::team::modes::READ
             } else {
-                mode.and_then(|m| super::modes::known(m).ok()).or(super::modes::known(&p.mode).ok()).unwrap_or(super::modes::ASK)
+                mode.and_then(|m| crate::team::modes::known(m).ok())
+                    .or(crate::team::modes::known(&p.mode).ok())
+                    .unwrap_or(crate::team::modes::ASK)
             }
         };
         let (lead, rest) = t.seats.split_first().ok_or("That team is empty")?;

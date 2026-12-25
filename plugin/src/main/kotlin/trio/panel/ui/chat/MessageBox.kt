@@ -6,13 +6,12 @@ import com.intellij.util.ui.JBUI
 import java.awt.*
 import java.awt.event.KeyEvent
 import javax.swing.*
-import trio.panel.data.*
 import trio.panel.ui.Look
-import trio.panel.ui.TrioPanel
 import trio.panel.ui.beside
 import trio.panel.ui.centred
 import trio.panel.ui.key
 import trio.panel.ui.px
+import trio.panel.ui.tool
 
 class MessageBox(hint: String, name: String, attach: (String, (String) -> Unit) -> Unit, send: (String, () -> Unit) -> Unit) :
     JPanel(BorderLayout(px(6), 0)) {
@@ -121,7 +120,7 @@ class MessageBox(hint: String, name: String, attach: (String, (String) -> Unit) 
         }
         add(files, BorderLayout.NORTH)
         add(around, BorderLayout.CENTER)
-        add(centred(TrioPanel.tool("Attach a file", "paperclip") { files.choose() }, TrioPanel.tool("Send", "send", go)), BorderLayout.EAST)
+        add(centred(tool("Attach a file", "paperclip") { files.choose() }, tool("Send", "send", go)), BorderLayout.EAST)
         field.toolTipText = "Enter sends. Shift+Enter starts a new line."
         field.key(KeyEvent.VK_ENTER) { go() }
         field.key(KeyEvent.VK_ENTER, java.awt.event.InputEvent.SHIFT_DOWN_MASK) { field.replaceSelection("\n") }

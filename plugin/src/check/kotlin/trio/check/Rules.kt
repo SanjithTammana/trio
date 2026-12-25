@@ -22,8 +22,8 @@ import trio.panel.data.RoomState
 import trio.panel.data.Trouble
 import trio.panel.data.status
 import trio.panel.data.troubles
-import trio.panel.ui.AgentPane
 import trio.panel.ui.TrioPanel
+import trio.panel.ui.agent.AgentPane
 import trio.panel.ui.chat.ChatView
 import trio.panel.ui.list.Sidebar
 import trio.panel.ui.team.TeamView
@@ -76,8 +76,10 @@ class Rules(private val frame: JFrame) {
     }
 
     /** Words pushed away by what is beside them. Words left out on purpose have no size at all. */
-    private fun squeezed(t: JTextArea) =
-        t.text.isNotBlank() && t.height > 0 && t.width < minOf(JBUI.scale(24), t.getFontMetrics(t.font).stringWidth(t.text))
+    private fun squeezed(t: JTextArea): Boolean {
+        val m = t.getFontMetrics(t.font)
+        return t.text.isNotBlank() && t.height > 0 && t.width < minOf(JBUI.scale(24), t.text.lines().maxOf(m::stringWidth))
+    }
 
     private fun label(l: JLabel): List<String> {
         if (l.text.isNullOrBlank() || l.width <= 0) return emptyList()
@@ -143,7 +145,7 @@ class Rules(private val frame: JFrame) {
                         is TrioPanel -> 340 to 320
                         is ChatView,
                         is TeamView,
-                        is AgentPane -> 200 to 180
+                        is AgentPane -> PANE to 180
                         else -> 0 to 0
                     }
                 p.width >= JBUI.scale(w) && p.height >= JBUI.scale(h)
@@ -151,6 +153,8 @@ class Rules(private val frame: JFrame) {
 
     companion object {
         private val RIM = JBUI.scale(6)
+        /** The least width of a part of a chat in which everything still has to be readable. */
+        const val PANE = 200
         private const val LEAST_CONTRAST = 2.0
 
         fun <T : javax.swing.JComponent> find(frame: JFrame, type: Class<T>) =

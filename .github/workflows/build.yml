@@ -35,7 +35,7 @@ jobs:
       - run: node tools/sizes.mjs
       - run: cargo fmt --check
         working-directory: service
-      - run: npx --yes prettier@3.10.3 --check "plugin/tools/*.mjs" "service/tests/**/*.mjs" "tools/*.mjs"
+      - run: npx --yes prettier@3.10.3 --check "plugin/tools/**/*.mjs" "service/tests/**/*.mjs" "tools/*.mjs"
 
   service:
     strategy:

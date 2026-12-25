@@ -1,7 +1,6 @@
 package trio.panel
 
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -88,24 +87,20 @@ class TrioRooms(private val project: Project) : Disposable {
     private fun load(again: Boolean, asked: List<String> = emptyList()) {
         val here = project.basePath ?: return
         engine.ask("list", "cwd" to here).whenComplete { r, _ ->
-            ApplicationManager.getApplication()
-                .invokeLater(
-                    {
-                        if (r != null) {
-                            val ids = r.asJsonArray.map { it.asJsonObject["id"].asString }
-                            val known = all.associateBy { it.id }
-                            ready = true
-                            if (again) foreign.clear()
-                            foreign += asked - ids.toSet()
-                            val now = ids.map { known[it] ?: team(it) }
-                            all.filter { it !in now }.forEach { drop(it) }
-                            all = now
-                            if (again) known.values.forEach { (it.source as? TeamRoom)?.relink() }
-                            changed()
-                        }
-                    },
-                    project.disposed,
-                )
+            project.whenFree {
+                if (r != null) {
+                    val ids = r.asJsonArray.map { it.asJsonObject["id"].asString }
+                    val known = all.associateBy { it.id }
+                    ready = true
+                    if (again) foreign.clear()
+                    foreign += asked - ids.toSet()
+                    val now = ids.map { known[it] ?: team(it) }
+                    all.filter { it !in now }.forEach { drop(it) }
+                    all = now
+                    if (again) known.values.forEach { (it.source as? TeamRoom)?.relink() }
+                    changed()
+                }
+            }
         }
     }
 
@@ -118,9 +113,11 @@ class TrioRooms(private val project: Project) : Disposable {
         Disposer.register(this, t)
         return Room(t).also { r ->
             t.gone = {
-                all = all - r
-                drop(r)
-                changed()
+                project.whenFree {
+                    all = all - r
+                    drop(r)
+                    changed()
+                }
             }
             t.onChange(this) {
                 names(r)
@@ -173,27 +170,23 @@ class TrioRooms(private val project: Project) : Disposable {
         opening = true
         changed()
         engine.ask("new", "cwd" to here, "agent" to agent, "copy" to copy, "team" to team).whenComplete { r, e ->
-            ApplicationManager.getApplication()
-                .invokeLater(
-                    {
-                        opening = false
-                        changed()
-                        if (e != null) say((e.cause ?: e).message ?: "Trio could not start a chat")
-                        else {
-                            agent?.let { service<Everywhere>().state.agent = it }
-                            val id = r.asString
-                            val room =
-                                all.firstOrNull { it.id == id }
-                                    ?: team(id).also {
-                                        all = listOf(it) + all
-                                        changed()
-                                    }
-                            open(room)
-                            AirDoor.offer(project, room) { open(room) }
-                        }
-                    },
-                    project.disposed,
-                )
+            project.whenFree {
+                opening = false
+                changed()
+                if (e != null) say((e.cause ?: e).message ?: "Trio could not start a chat")
+                else {
+                    agent?.let { service<Everywhere>().state.agent = it }
+                    val id = r.asString
+                    val room =
+                        all.firstOrNull { it.id == id }
+                            ?: team(id).also {
+                                all = listOf(it) + all
+                                changed()
+                            }
+                    open(room)
+                    AirDoor.offer(project, room) { open(room) }
+                }
+            }
         }
     }
 
@@ -205,32 +198,28 @@ class TrioRooms(private val project: Project) : Disposable {
             return
         }
         engine.ask("delete", "chat" to room.id, "force" to evenSo).whenComplete { _, e ->
-            ApplicationManager.getApplication()
-                .invokeLater(
-                    {
-                        if (e != null) {
-                            val why = (e.cause ?: e).message ?: "Trio could not remove the chat"
-                            // Work that exists nowhere else is only thrown away when you say so.
-                            if (evenSo || !why.startsWith("Its copy")) say(why)
-                            else if (
-                                Messages.showDialog(
-                                    project,
-                                    "${trio.panel.ui.words(why)} It is lost if you remove the chat.",
-                                    "Throw Away the Copy?",
-                                    arrayOf("Remove Anyway", "Keep the Chat"),
-                                    1,
-                                    Messages.getWarningIcon(),
-                                ) == 0
-                            )
-                                delete(room, true)
-                        } else if (room in all) {
-                            all = all - room
-                            drop(room)
-                            changed()
-                        }
-                    },
-                    project.disposed,
-                )
+            project.whenFree {
+                if (e != null) {
+                    val why = (e.cause ?: e).message ?: "Trio could not remove the chat"
+                    // Work that exists nowhere else is only thrown away when you say so.
+                    if (evenSo || !why.startsWith("Its copy")) say(why)
+                    else if (
+                        Messages.showDialog(
+                            project,
+                            "${trio.panel.ui.words(why)} It is lost if you remove the chat.",
+                            "Throw Away the Copy?",
+                            arrayOf("Remove Anyway", "Keep the Chat"),
+                            1,
+                            Messages.getWarningIcon(),
+                        ) == 0
+                    )
+                        delete(room, true)
+                } else if (room in all) {
+                    all = all - room
+                    drop(room)
+                    changed()
+                }
+            }
         }
     }
 
@@ -243,15 +232,11 @@ class TrioRooms(private val project: Project) : Disposable {
     /** Opens a group chat with this agent's chat showing in it. */
     fun reveal(room: Room, seat: String) {
         open(room)
-        ApplicationManager.getApplication()
-            .invokeLater(
-                {
-                    FileEditorManager.getInstance(project).getEditors(TrioFiles.file(project, room.id, null, "")).forEach {
-                        (it.component as? TrioPanel)?.reveal(seat)
-                    }
-                },
-                project.disposed,
-            )
+        project.whenFree {
+            FileEditorManager.getInstance(project).getEditors(TrioFiles.file(project, room.id, null, "")).forEach {
+                (it.component as? TrioPanel)?.reveal(seat)
+            }
+        }
     }
 
     /** The chat in the front tab, if it is one of ours. */

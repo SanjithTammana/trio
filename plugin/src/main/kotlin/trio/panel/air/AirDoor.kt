@@ -22,6 +22,7 @@ import trio.panel.TrioRooms
 import trio.panel.TrioToolWindow
 import trio.panel.data.Engine
 import trio.panel.icons.Everywhere
+import trio.panel.ui.key
 
 /**
  * The same chat inside JetBrains Air: Air runs `trio acp`, a pipe to the service that owns the chats, so it shows the chat with the lead

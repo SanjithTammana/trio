@@ -1,7 +1,7 @@
 //! What a chat is, and how it is kept: `~/.trio/team/chats/<id>/chat.json` for the chat, and
 //! `lines.jsonl` beside it for what each agent did (append only, a later record of a line wins).
 
-pub use super::chat::*;
+pub use crate::team::chat::*;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;

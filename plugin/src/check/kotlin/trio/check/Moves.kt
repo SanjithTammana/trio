@@ -179,6 +179,13 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
     private fun leave(b: AbstractButton) =
         listOf(b.text, b.toolTipText).any { it != null && (it.contains("Attach") || it.contains("Own Picture")) }
 
+    /** What a button does, whoever it does it to: "Close Tester 2" is the same as "Close Lead". */
+    private fun name(b: AbstractButton) =
+        b.text
+            .orEmpty()
+            .ifEmpty { b.toolTipText.orEmpty() }
+            .replace(Regex("^(Open|Close|Undo) (?!All|the|its|your).*?( in its own tab)?$"), "$1 …$2")
+
     private fun touch() {
         val c =
             all(frame.rootPane)
@@ -192,6 +199,8 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
                                 it.mouseListeners.any { l -> l.javaClass.name.startsWith("trio.panel") })
                 }
                 .toList()
+                .onEach { if (it is AbstractButton) report.there(name(it)) }
+                .let { all -> all.filter { it is AbstractButton && report.fresh(name(it)) }.ifEmpty { all } }
                 .randomOrNull(rnd) ?: return report.note("nothing there")
         val far = Point(rnd.nextInt(maxOf(1, c.width)), rnd.nextInt(maxOf(1, c.height)))
         when (c) {
@@ -230,13 +239,14 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
                 if (c is JTextField && rnd.nextInt(3) > 0) c.postActionEvent()
             }
             is AbstractButton -> {
-                report.note("button:${c.text.orEmpty().ifEmpty { c.toolTipText.orEmpty() }}")
+                report.note("button:${name(c)}")
+                report.pressed(name(c))
                 repeat(if (rnd.nextInt(6) == 0) 4 else 1) { c.doClick(0) }
             }
             else -> {
                 report.note("click:${c.javaClass.simpleName}")
                 if (rnd.nextInt(5) == 0)
-                    listOf(KeyEvent.VK_ENTER, KeyEvent.VK_SPACE, KeyEvent.VK_ESCAPE, KeyEvent.VK_CONTEXT_MENU).random(rnd).let {
+                    KEYS.random(rnd).let {
                         key(c, it)
                     }
                 else mouse(c, far.x, far.y, rnd.nextInt(5) == 0)
@@ -299,5 +309,19 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
             .toList()
             .randomOrNull(rnd)
             ?.destroyForcibly()
+    }
+
+    private companion object {
+        val KEYS =
+            listOf(
+                KeyEvent.VK_ENTER,
+                KeyEvent.VK_SPACE,
+                KeyEvent.VK_ESCAPE,
+                KeyEvent.VK_CONTEXT_MENU,
+                KeyEvent.VK_UP,
+                KeyEvent.VK_DOWN,
+                KeyEvent.VK_LEFT,
+                KeyEvent.VK_RIGHT,
+            )
     }
 }
