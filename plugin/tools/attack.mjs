@@ -1,8 +1,9 @@
 // Attacks the window in an IDE of its own: own settings, own home folder, pretend agents only. The same on Windows, macOS and Linux.
 // Usage: node tools/attack.mjs --ide <folder> --zip <plugin built with -Pcheck> [--seed 1] [--seconds 40]
+//   or, to photograph every state instead: --pictures main|crowd|bare|quick [--only <part of a name>]   (tools/scenes.mjs)
 import { execFileSync, spawn } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i < 0 ? d : process.argv[i + 1]; };
-const root = path.resolve(import.meta.dirname, '..'), seed = arg('seed', '1'), seconds = Number(arg('seconds', '40')), win = process.platform === 'win32', mac = process.platform === 'darwin';
+const root = path.resolve(import.meta.dirname, '..'), scenes = arg('pictures', null), seed = arg('seed', scenes ? 'pictures-' + scenes : '1'), seconds = Number(arg('seconds', '40')), win = process.platform === 'win32', mac = process.platform === 'darwin';
 const zips = path.join(root, 'build/distributions'); const zip = path.resolve(arg('zip', fs.existsSync(zips) ? path.join(zips, fs.readdirSync(zips).filter((f) => f.endsWith('.zip')).sort((a, b) => fs.statSync(path.join(zips, b)).mtimeMs - fs.statSync(path.join(zips, a)).mtimeMs)[0]) : ''));
 let ide = path.resolve(arg('ide')); if (mac && !ide.endsWith('Contents') && fs.existsSync(path.join(ide, 'Contents'))) ide = path.join(ide, 'Contents');
 const info = [path.join(ide, 'Resources/product-info.json'), path.join(ide, 'product-info.json')].find((f) => fs.existsSync(f)); const about = JSON.parse(fs.readFileSync(info, 'utf8')); const launch = about.launch.find((l) => l.os.toLowerCase() === (win ? 'windows' : mac ? 'macos' : 'linux')) ?? about.launch[0];
@@ -13,7 +14,7 @@ for (const d of ['config/options', 'system', 'log', 'plugins', 'check', 'home', 
 if (win || mac) execFileSync(win ? path.join(process.env.SystemRoot, 'System32/tar.exe') : 'tar', ['-xf', zip, '-C', at('plugins')]); else execFileSync('unzip', ['-q', zip, '-d', at('plugins')]);
 // Agents that write, ask, fail, run out, crash and have ugly names. None of them is real, and no real one can be found.
 const fake = path.join(root, '../service/tests/team/fake-agent.mjs'); const own = (...a) => ({ command: process.execPath, args: [fake, ...a] });
-write(at('home/.jetbrains/acp.json'), JSON.stringify({ agent_servers: { Alpha: own(), Beta: own('fresh'), Spent: own('spent'), Broken: own('broken'), '<html><b>Bold': own('nomodes'), 'A name that is much longer than any name an agent should ever have been given': own('web'), Missing: { command: 'no-such-program', args: [] } } }));
+write(at('home/.jetbrains/acp.json'), JSON.stringify({ agent_servers: scenes === 'bare' ? {} : { Alpha: own(), Beta: own('fresh'), Spent: own('spent'), Broken: own('broken'), '<html><b>Bold': own('nomodes'), 'A name that is much longer than any name an agent should ever have been given': own('web'), Missing: { command: 'no-such-program', args: [] } } }));
 write(at('registry.json'), '{"agents":[]}');
 write(at('demo/src/args.py'), 'quiet = False\n'); write(at('demo/README.md'), '# Pretend project\n'); write(at('demo/.mcp.json'), JSON.stringify({ mcpServers: { '<html>odd': { command: process.execPath, args: ['-e', '0'] }, web: { type: 'http', url: 'http://127.0.0.1:9/mcp' } } }));
 const git = win ? execFileSync('where', ['git'], { encoding: 'utf8' }).split(/\r?\n/)[0] : execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
@@ -24,7 +25,7 @@ write(at('config/options/proxy.settings.xml'), '<application><component name="Ht
 write(at('config/disabled_plugins.txt'), fs.readFileSync(path.join(root, 'sandbox-off.txt'), 'utf8'));
 write(at('idea.properties'), ['config', 'system', 'log', 'plugins'].map((k) => `idea.${k}.path=${slash(at(k))}`).join('\n'));
 const vm = path.resolve(path.dirname(info), launch.vmOptionsFilePath); const own2 = fs.existsSync(vm) ? fs.readFileSync(vm, 'utf8').split(/\r?\n/).filter((l) => l && !/^-Xm[sx]/.test(l)) : [];
-write(at('vm.txt'), [...own2, '-Xmx1200m', `-Duser.home=${slash(at('home'))}`, `-Dtrio.check=${slash(at('check'))}`, '-Didea.trust.all.projects=true', '-Djb.consents.confirmation.enabled=false', '-Djb.privacy.policy.text=<!--999.999-->', '-Dide.show.tips.on.startup.default.value=false', '-Dintellij.startup.wizard=false', '-Didea.initially.ask.config=never', '-Dide.no.platform.update=true', '-Dide.mac.message.dialogs.as.sheets=false', '-Dide.mac.file.chooser.native=false', '-DjbScreenMenuBar.enabled=false', '-Dapple.laf.useScreenMenuBar=false', '-Dhttps.proxyHost=127.0.0.1', '-Dhttps.proxyPort=9', '-Dhttp.proxyHost=127.0.0.1', '-Dhttp.proxyPort=9'].join('\n'));
+write(at('vm.txt'), [...own2, '-Xmx1200m', `-Duser.home=${slash(at('home'))}`, `-Dtrio.check=${slash(at('check'))}`, '-Didea.trust.all.projects=true', '-Djb.consents.confirmation.enabled=false', '-Djb.privacy.policy.text=<!--999.999-->', '-Dide.show.tips.on.startup.default.value=false', '-Dintellij.startup.wizard=false', '-Didea.initially.ask.config=never', '-Dide.no.platform.update=true', '-Dide.mac.message.dialogs.as.sheets=false', '-Dide.mac.file.chooser.native=false', '-DjbScreenMenuBar.enabled=false', '-Dapple.laf.useScreenMenuBar=false', '-Dhttps.proxyHost=127.0.0.1', '-Dhttps.proxyPort=9', '-Dhttp.proxyHost=127.0.0.1', '-Dhttp.proxyPort=9', ...(scenes === 'crowd' ? ['-Dtrio.pretend=true'] : [])].join('\n'));
 const keep = ['SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'ProgramData', 'ProgramFiles', 'DISPLAY', 'XAUTHORITY', 'LANG', 'SHELL', 'USER', 'JAVA_TOOL_OPTIONS'];
 fs.mkdirSync(at('home/tmp'), { recursive: true }); fs.mkdirSync(at('home/AppData/Roaming'), { recursive: true }); fs.mkdirSync(at('home/AppData/Local'), { recursive: true });
 const env = { ...Object.fromEntries(keep.filter((k) => process.env[k]).map((k) => [k, process.env[k]])), PATH: [path.dirname(git), ...(win ? [path.join(process.env.SystemRoot, 'System32'), process.env.SystemRoot] : ['/usr/bin', '/bin'])].join(path.delimiter), HOME: at('home'), USERPROFILE: at('home'), APPDATA: at('home/AppData/Roaming'), LOCALAPPDATA: at('home/AppData/Local'), TEMP: at('home/tmp'), TMP: at('home/tmp'), TMPDIR: at('home/tmp'), TRIO_HOME: at('trio'), TRIO_ACP_REGISTRY: at('registry.json'), [`${about.envVarBaseName}_PROPERTIES`]: at('idea.properties'), [`${about.envVarBaseName}_VM_OPTIONS`]: at('vm.txt') };
@@ -32,7 +33,7 @@ const env = { ...Object.fromEntries(keep.filter((k) => process.env[k]).map((k) =
 let pid; const out = fs.openSync(at('out.txt'), 'w'); const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
 function start() {
 if (win) pid = Number(execFileSync(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'tools/aside.ps1'), exe, at('demo')], { env: { ...env, PSModulePath: '' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim());
-else { const p = spawn(exe, [at('demo')], { env, stdio: ['ignore', out, out], detached: true }); pid = p.pid; p.unref(); }
+else { const p = spawn(exe, [at('demo')], { env, stdio: ['ignore', out, out], detached: true }); p.on('error', (e) => console.log('note: ' + e.message)); p.on('exit', (c, s) => { if (!fs.existsSync(at('check/ready'))) console.log(`note: the IDE ended with ${s ?? c}`); }); pid = p.pid; p.unref(); }
 }
 start();
 console.log(`${about.name} ${about.version} on ${os.platform()} ${os.arch()}, process ${pid}, seed ${seed}`);
@@ -41,9 +42,16 @@ async function drive(lines, ms) { const id = String(1000 + n++); fs.writeFileSyn
 let bad = 0; const no = (t) => { bad++; console.log('FAIL ' + t); };
 const end = Date.now() + 150000; let again = 1; while (!fs.existsSync(at('check/ready')) && Date.now() < end) { await sleep(300); if (!alive() && !fs.existsSync(at('log/idea.log'))) { if (!again--) break; console.log('note: the IDE ended before it began (too little memory?), once more'); await sleep(5000); start(); } }
 if (!fs.existsSync(at('check/ready'))) no('the IDE did not open the project');
+else if (scenes) {
+  // One picture for each state: [name, what leads to it…].
+  const only = arg('only', ''); fs.mkdirSync(at('pictures'), { recursive: true });
+  for (const [name, ...lines] of (await import('./scenes.mjs')).default[scenes]) { const shot = name.endsWith('-') ? [] : [`shotframe ${slash(at('pictures', name + '.png'))}`];
+    const said = await drive(['show Trio Chats', ...(name.includes('alert') ? [] : ['quiet']), ...lines, ...(name.includes(only) ? shot : [])], 90000); if (said === null) { no(`${name}: no answer`); break; } fs.appendFileSync(at('said.txt'), `== ${name}\n${said}\n`); const wrong = said.split('\n').filter((l) => /FAILED/.test(l)); if (wrong.length) no(`${name}: ${wrong.join(' ').slice(0, 400)}`); }
+}
 else if (process.argv.includes('--plain')) console.log(await drive(['size 1400 860', 'wait 3000', `plain ${seconds}${process.argv.includes('--cards') ? ' cards' : ''}`, 'wait 1000'], (seconds + 30) * 1000));
 else {
-  const first = await drive(['size 1400 860', 'show Trio Chats', 'wait 5000', 'agents', 'new own:Alpha', 'wait 3000', 'say WRITE hello.txt hi', 'wait 3000', 'allow', 'wait 3000', 'states', `shotframe ${slash(at('first.png'))}`], 60000);
+  // The service starts on its own; on a busy machine that takes a while.
+  const first = await drive(['size 1400 860', 'show Trio Chats', 'until 60 own:Alpha | agents', 'agents', 'new own:Alpha', 'wait 3000', 'say WRITE hello.txt hi', 'wait 3000', 'allow', 'wait 3000', 'states', `shotframe ${slash(at('first.png'))}`], 120000);
   if (first === null) no('no answer before the attack'); else { console.log(first); if (first.includes('FAILED')) no('see FAILED above'); }
   const said = await drive([`attack ${seed} ${seconds}`, `shotframe ${slash(at('after.png'))}`], (seconds + 130) * 1000);
   if (said === null) no('the window did not come back'); else { console.log(said); if (/WRONG|FAILED/.test(said)) no('see WRONG above'); const w = Number(/worst=(\d+)/.exec(said)?.[1]); if (w > 4000) no(`the window stood still for ${w} ms`); }

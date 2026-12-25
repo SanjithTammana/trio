@@ -26,10 +26,10 @@ class TreeView(private val host: Host) : javax.swing.JPanel(null) {
 
     /** Angles and scale for one state at one size. */
     private class Plan(val s: RoomState, val w: Double, val h: Double) {
-        val now = s.minutes(s.now); val span = maxOf(3.0, now)
+        val now = s.minutes(s.now); val span = maxOf(1.5, now)
         val blocks = s.seats.associate { it.handle to s.blocks(it.handle) }
         val up = s.seats.associate { it.handle to s.dependsOn(it)?.handle }
-        val seats = s.seats.filter { !blocks[it.handle].isNullOrEmpty() }
+        val seats = s.seats
         val angle = HashMap<String, Double>(); val order: List<Seat>
         val cx = w / 2; val cy = h - px(34); val rx = maxOf(px(60).toDouble(), w / 2 - px(if (w < px(520)) 64 else 118)); val ry = maxOf(px(60).toDouble(), h - px(if (s.seats.size > 9) 72 else 88))
         fun begin(a: String) = blocks[a]?.firstOrNull()?.from ?: 0.0
@@ -84,7 +84,7 @@ class TreeView(private val host: Host) : javax.swing.JPanel(null) {
             return p
         }
         /** The lead's trunk runs to now. Everyone else stops at their last piece of work. */
-        fun end(a: Seat) = if (a.lead) now else blocks[a.handle]!!.last().to
+        fun end(a: Seat) = if (a.lead) max(now, span * .35) else blocks[a.handle]?.lastOrNull()?.to?.coerceAtLeast(span * .2) ?: (span * .6)
     }
 
     private fun place() {
@@ -146,7 +146,9 @@ class TreeView(private val host: Host) : javax.swing.JPanel(null) {
 
         val names = s.seats.associateBy { it.handle }
         for (a in p.order) {
-            val blocks = p.blocks[a.handle].orEmpty(); if (blocks.isEmpty()) continue
+            val blocks = p.blocks[a.handle].orEmpty()
+            // Here, but without work so far.
+            if (blocks.isEmpty()) { draw(p.line(a.handle, 0.0, p.end(a)), dots(1.6f, 1f, 7f), Look.ink, .4f); continue }
             val on = a.handle in host.opened; val begin = blocks[0].from; val end = p.end(a)
             draw(p.line(a.handle, begin, end), round(9f), Look.ink, if (on) .13f else .06f)
             fun sleep(f: Double, t: Double) = draw(p.line(a.handle, f, t), dots(1.6f, 1f, 7f), Look.ink, .4f)

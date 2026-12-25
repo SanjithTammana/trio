@@ -31,6 +31,10 @@ interface Host : Disposable {
     fun number(seat: Seat): Int
     /** Asks whether the chat's own copy may go into the project. */
     fun bring() {}
+    /** Shows the agents that can join this chat, under [at]. */
+    fun addAgent(at: JComponent) {}
+    /** Shows who could lead instead, under [at]. */
+    fun changeLead(at: JComponent) {}
 }
 
 /** The whole panel: what needs you, the group chat, the team and the agents you opened. */
@@ -54,7 +58,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
     private val agents = OpenAgents(this)
     private val lower = OnePixelSplitter(true, .5f).apply { firstComponent = team; secondComponent = agents; setHonorComponentsMinimumSize(false) }
     private val main = OnePixelSplitter(false, .33f).apply { firstComponent = chat; secondComponent = lower; setHonorComponentsMinimumSize(false) }
-    private var fitting = false; private var byHand = false; private var chatByHand = false; private var bare = false
+    private var fitting = false; private var byHand = false; private var chatByHand = false; private var bare = false; private var alone = false
     private val delay = Timer(500) { redraw() }.apply { isRepeats = false; initialDelay = 0 }
     private var last = 0L
     private var size: JComponent? = null; private var stop: JComponent? = null
@@ -63,7 +67,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
     init {
         Disposer.register(parent, this)
         background = Look.back
-        add(JPanel(BorderLayout()).apply { isOpaque = false; add(header(), BorderLayout.NORTH); add(needs, BorderLayout.CENTER); add(copy, BorderLayout.SOUTH) }, BorderLayout.NORTH)
+        add(JPanel(BorderLayout()).apply { isOpaque = false; add(Head(needs, controls())); add(copy, BorderLayout.SOUTH) }, BorderLayout.NORTH)
         add(main, BorderLayout.CENTER)
         lower.addPropertyChangeListener(Splitter.PROP_PROPORTION) { if (!fitting) byHand = true }
         main.addPropertyChangeListener(Splitter.PROP_PROPORTION) { if (!fitting) chatByHand = true }
@@ -73,9 +77,8 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         redraw()
     }
 
-    private fun header(): JComponent {
-        val bar = JPanel(BorderLayout()).apply { isOpaque = false; border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(Look.line), JBUI.Borders.empty(0, 10, 0, 6)) }
-        val right = Flow(true, 8, 36)
+    private fun controls(): Flow {
+        val right = Flow(true, 8, 34).apply { border = JBUI.Borders.empty(0, 10, 0, 6) }
         val pretend = source as? Rehearsal
         if (pretend != null) {
             right.add(Plain("Pretend agents").apply { foreground = Look.dim })
@@ -83,29 +86,45 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
             right.add(tool("Replay", "player-play") { pretend.playing = true; pretend.restart() })
         }
         else { right.add(tool("Stop everybody", "player-stop") { source.stop() }.also { stop = it }); right.add(spent); right.add(mode) }
-        right.add(choice(LAYOUTS.values.toList(), LAYOUTS[saved.layout] ?: "Everything") { name -> layout(LAYOUTS.entries.first { it.value == name }.key) })
-        bar.add(Plain("Trio").apply { font = Look.bold; verticalAlignment = SwingConstants.TOP; border = JBUI.Borders.emptyTop(9) }, BorderLayout.WEST)
-        bar.add(right, BorderLayout.CENTER)
-        return bar
+        right.add(choice(LAYOUTS.values.toList(), LAYOUTS[saved.layout] ?: LAYOUTS["all"]!!) { name -> layout(LAYOUTS.entries.first { it.value == name }.key) })
+        return right
+    }
+
+    /** What needs you at the left and the controls at the right. Two lines in a narrow panel, whether something needs you or not, so that nothing moves when it does. */
+    private class Head(private val needs: NeedsBar, private val controls: Flow) : JPanel(null) {
+        init { isOpaque = false; border = JBUI.Borders.customLineBottom(Look.line); add(needs); add(controls); addComponentListener(object : java.awt.event.ComponentAdapter() { override fun componentResized(e: java.awt.event.ComponentEvent) { revalidate() } }) }
+        private val side get() = if (width >= px(820)) controls.natural else 0
+        override fun doLayout() {
+            val h = height - insets.bottom; val w = side
+            if (w > 0) { controls.setBounds(width - w, px(1), w, px(34)); needs.setBounds(0, 0, width - w, h) }
+            else { controls.setSize(width, 1); val top = controls.preferredSize.height; controls.setBounds(0, 0, width, top); needs.setBounds(0, top, width, h - top) }
+        }
+        override fun getPreferredSize(): Dimension {
+            val w = side; needs.setSize(maxOf(1, width - w), needs.height); needs.doLayout(); val h = maxOf(px(36), needs.preferredSize.height)
+            if (w > 0) return Dimension(width, h + insets.bottom)
+            if (controls.width != width) controls.setSize(width, controls.height)
+            return Dimension(width, controls.preferredSize.height + h + insets.bottom)
+        }
     }
 
     fun layout(name: String) {
         saved.layout = name
-        chat.isVisible = name != "agents"; lower.isVisible = name != "chat"
         fit(); main.revalidate(); revalidate(); repaint()
     }
 
     /**
      * Rows take the height they need, up to about half. The tree takes more. A divider moved by hand stays where it is.
-     * With no agent open, the empty part goes away: in a narrow panel the group chat gets that room.
+     * With no agent open, the empty part goes away and the group chat gets most of the room. A panel too low for both shows the one you use.
      */
     private fun fit() {
-        val none = opened.isEmpty()
-        if (none != bare) { bare = none; chatByHand = false }
-        agents.isVisible = !none || !team.tree && !(narrow && chat.isVisible)
+        val none = opened.isEmpty(); val one = state.seats.size < 2
+        if (none != bare || one != alone) { bare = none; alone = one; chatByHand = false }
+        agents.isVisible = !none
+        val low = narrow && height in 1 until px(if (none) 420 else 620)
+        chat.isVisible = saved.layout != "agents" && !(low && !none && saved.layout == "all"); lower.isVisible = saved.layout != "chat" && !(low && none && saved.layout == "all")
         fitting = true
         try {
-            if (!chatByHand && main.height > 0) main.proportion = if (!narrow) .33f else if (!none) .3f
+            if (!chatByHand && main.height > 0) main.proportion = if (!narrow) (if (!none) .36f else if (one) .68f else .5f) else if (!none) .36f
                 else if (team.tree) .5f else (1 - team.rowsHeight().toFloat() / main.height).coerceIn(.4f, .8f)
             if (byHand && !team.tree || lower.height <= 0) return
             lower.proportion = if (team.tree) (if (narrow) .6f else .64f) else (team.rowsHeight().toFloat() / lower.height).coerceIn(.2f, .54f)
@@ -135,6 +154,9 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
     }
 
     override fun bring() = copy.bring()
+    override fun addAgent(at: JComponent) = Adding.popup(room, null, at) { role, agent -> source.add(role, null, agent) { reveal(it) } }.showUnderneathOf(at)
+    override fun changeLead(at: JComponent) = Adding.other(room, "lead", at).showUnderneathOf(at)
+    val typing: JComponent get() = chat.typing
     override fun number(seat: Seat) = numbers[seat.handle] ?: 0
 
     override fun toggle(seat: String, focus: Boolean) {
@@ -154,7 +176,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
     override fun dispose() { delay.stop(); hover.hide() }
 
     companion object {
-        val LAYOUTS = linkedMapOf("all" to "Everything", "chat" to "Chat only", "agents" to "Agents only")
+        val LAYOUTS = linkedMapOf("all" to "All", "chat" to "Chat", "agents" to "Agents")
 
         /** The IDE's own segmented switch. */
         fun choice(items: List<String>, now: String, pick: (String) -> Unit): JComponent {
@@ -167,10 +189,9 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         @Suppress("UNCHECKED_CAST")
         fun set(p: JComponent, now: String) { (p.getClientProperty("trio.choice") as SegmentedButton<String>).let { if (it.selectedItem != now) it.selectedItem = now } }
 
-        fun tool(name: String, icon: String, run: () -> Unit): JComponent = JButton(Mark(icon, 16)).apply {
-            toolTipText = name; accessibleContext.accessibleName = name; putClientProperty("JButton.buttonType", "borderless"); isOpaque = false; isContentAreaFilled = false; isBorderPainted = false
-            border = JBUI.Borders.empty(4); margin = JBUI.emptyInsets(); isRolloverEnabled = true; preferredSize = Dimension(px(26), px(26)); foreground = Look.ink
-            addActionListener { run() }
-        }
+        fun tool(name: String, icon: String, run: () -> Unit): JComponent = object : JButton(Mark(icon, 16)) {
+            // A new theme puts its own border back, and then there is no room for the drawing.
+            override fun updateUI() { super.updateUI(); putClientProperty("JButton.buttonType", "borderless"); isOpaque = false; isContentAreaFilled = false; isBorderPainted = false; border = JBUI.Borders.empty(4); margin = JBUI.emptyInsets(); preferredSize = Dimension(px(26), px(26)) }
+        }.apply { toolTipText = name; accessibleContext.accessibleName = name; isRolloverEnabled = true; foreground = Look.ink; addActionListener { run() } }
     }
 }

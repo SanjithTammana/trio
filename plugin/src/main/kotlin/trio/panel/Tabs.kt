@@ -78,7 +78,8 @@ private class TrioTab(project: Project, private val shown: TrioFile) : UserDataH
     private val room = project.service<TrioRooms>().find(shown.chat)
     private val view: JComponent = if (shown.seat == null) TrioPanel(project, room, this) else if (shown.seat.endsWith(TERMINAL)) TerminalTab(project, room, shown.seat.removeSuffix(TERMINAL), this) else AgentTab(project, room, shown.seat, this)
     override fun getComponent() = view
-    override fun getPreferredFocusedComponent(): JComponent? = null
+    /** You open a chat to write in it. */
+    override fun getPreferredFocusedComponent(): JComponent? = when (view) { is TrioPanel -> view.typing; is AgentTab -> view.typing; else -> (view as? TerminalTab)?.widget?.preferredFocusableComponent }
     override fun getName() = "Trio"
     override fun getFile() = shown
     override fun setState(state: FileEditorState) {}

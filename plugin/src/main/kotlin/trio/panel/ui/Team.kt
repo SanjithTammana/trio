@@ -16,15 +16,16 @@ class TeamView(private val host: Host, start: Boolean, private val changed: (Boo
     val rows = RowsView(host)
     val branches = TreeView(host)
     private val scroll = JBScrollPane(rows).apply { border = JBUI.Borders.empty(); isOpaque = false; viewport.isOpaque = false; horizontalScrollBarPolicy = JBScrollPane.HORIZONTAL_SCROLLBAR_NEVER }
+    private val hint = Plain("Click an agent to see its chat here.", SwingConstants.CENTER).apply { foreground = Look.dim; border = JBUI.Borders.empty(8, 8, 12, 8); minimumSize = Dimension(0, 0) }
     private val switch = TrioPanel.choice(listOf("Rows", "Tree"), if (tree) "Tree" else "Rows") { pick(it == "Tree") }
 
     init {
         isOpaque = false; minimumSize = Dimension(px(120), px(90))
         deck.add(scroll, "rows"); deck.add(branches, "tree"); cards.show(deck, if (tree) "tree" else "rows")
-        add(Title("Team", switch), BorderLayout.NORTH); add(deck)
+        add(Title("Team", TrioPanel.tool("Add an agent", "plus") { host.addAgent(switch) }, switch), BorderLayout.NORTH); add(deck); add(hint, BorderLayout.SOUTH)
     }
     fun pick(t: Boolean) { tree = t; host.hover.hide(); cards.show(deck, if (t) "tree" else "rows"); TrioPanel.set(switch, if (t) "Tree" else "Rows"); changed(t) }
-    fun show(s: RoomState) { if (tree) branches.show(s) else rows.show(s) }
+    fun show(s: RoomState) { hint.isVisible = host.opened.isEmpty() && height > px(220); if (tree) branches.show(s) else rows.show(s) }
     fun forget() { rows.repaint(); branches.repaint() }
     fun rowsHeight() = px(36 + 24 + 6) + host.state.seats.size * px(ROW)
     fun focus(seat: String) { if (tree) branches.focus(seat) else rows.focus(seat) }
@@ -52,14 +53,16 @@ class RowsView(private val host: Host) : JPanel(null), Scrollable {
     private val rows = LinkedHashMap<String, Row>()
     private val narrow get() = width < px(560)
     private val idWidth get() = px(if (narrow) 112 else 190)
-    private val useWidth get() = px(if (narrow) 62 else 96)
+    private val useWidth get() = px(if (narrow && !told) 84 else if (narrow) 62 else 96)
     private val head = object : JComponent() {
         override fun paintComponent(g: Graphics) {
             val q = Look.smooth(g); q.color = Look.back; q.fillRect(0, 0, width, height); q.font = Look.small; q.color = Look.dim; val y = height - px(7)
-            q.drawString("Agent", px(12), y); q.drawString(clip("Work, over time", q.fontMetrics, lane().width), lane().x, y); q.drawString(if (narrow) "Usage" else "Usage left", width - useWidth, y); q.dispose()
+            q.drawString("Agent", px(12), y); q.drawString(if (q.fontMetrics.stringWidth("Work, over time") > lane().width) clip("Work", q.fontMetrics, lane().width) else "Work, over time", lane().x, y); q.drawString(if (!told) "Now" else if (narrow) "Usage" else "Usage left", width - useWidth, y); q.dispose()
         }
     }
     init { isOpaque = false }
+    /** Whether any agent says what it has left. If none does, the column says what each one does. */
+    private val told get() = host.state.seats.any { it.usageLeft != null }
     private fun lane() = Rectangle(idWidth + px(8), 0, maxOf(px(20), width - idWidth - useWidth - px(20)), 0)
 
     override fun addNotify() { super.addNotify(); (SwingUtilities.getAncestorOfClass(JScrollPane::class.java, this) as? JScrollPane)?.let { head.preferredSize = Dimension(1, px(24)); it.setColumnHeaderView(head); it.columnHeader.isOpaque = false } }
@@ -96,7 +99,7 @@ class RowsView(private val host: Host) : JPanel(null), Scrollable {
             val x = px(36) + inset; val name = clip(a.name, m, idWidth - x); q.color = Look.ink; q.drawString(name, x, base)
             if (!narrow) { val px2 = x + m.stringWidth(name) + px(7); q.font = Look.text; q.color = Look.dim; q.drawString(clip(a.provider, q.fontMetrics, idWidth - px2), px2, base) }
 
-            val lane = lane(); val now = s.minutes(s.now); val span = maxOf(5.0, now * 1.03); fun at(t: Double) = lane.x + t / span * lane.width
+            val lane = lane(); val now = s.minutes(s.now); val span = maxOf(1.5, now * 1.03); fun at(t: Double) = lane.x + t / span * lane.width
             q.color = Look.line; q.fillRect(lane.x - px(1), 0, 1, height)
             val whole = q.clip; q.clipRect(lane.x, 0, lane.width, height); q.font = Look.small; val sm = q.fontMetrics; val sb = (height + sm.ascent - sm.descent) / 2
             for (b in s.blocks(seat)) {
@@ -119,7 +122,8 @@ class RowsView(private val host: Host) : JPanel(null), Scrollable {
 
             val ux = width - useWidth; val uw = useWidth - px(12); q.font = Look.small
             val u = a.usageLeft
-            if (u == null) { q.color = Look.dim; q.drawString("unknown", ux, sb) } else {
+            if (!told) { val st = s.status(a); val asks = st.mood == Mood.ASKING; q.color = if (asks) Look.ask else Look.dim; q.drawString(clip(st.text, sm, useWidth - px(8)), ux, sb) }
+            else if (u == null) { q.color = Look.dim; q.drawString("unknown", ux, sb) } else {
                 val low = u < 15; if (low) q.font = q.font.deriveFont(Font.BOLD); q.color = if (low) Look.ink else Look.dim
                 q.drawString(if (low) "$u% low" else "$u%", ux, height / 2 + px(2)); val y = height / 2 + px(6)
                 q.color = Look.line; q.fillRoundRect(ux, y, uw, px(3), px(3), px(3)); q.color = if (low) Look.ink else Look.dim; q.fillRoundRect(ux, y, maxOf(px(2), uw * u / 100), px(3), px(3), px(3))

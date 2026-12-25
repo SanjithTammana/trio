@@ -89,7 +89,7 @@ class HoverCard(private val host: Host) {
 
     private fun inside(): Boolean {
         val p = MouseInfo.getPointerInfo()?.location ?: return false
-        val c = popup?.content ?: return false
+        val c = popup?.takeIf { it.isVisible }?.content ?: return false
         return c.isShowing && Rectangle(c.locationOnScreen, c.size).contains(p)
     }
 

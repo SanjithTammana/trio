@@ -107,7 +107,7 @@ class CopyBar(private val host: Host) : JPanel(BorderLayout()) {
         if (found.isEmpty()) return@look
         val list = found.take(12).joinToString("\n") { "  ${it.path}" } + if (found.size > 12) "\n  and ${found.size - 12} more" else ""
         if (MessageDialogBuilder.yesNo("Put ${files(found.size)} into Your Project?", "${words(list)}\n\nYour own changes stay. Nothing is committed, and you can undo it here.").yesText("Put into Project").noText("Cancel").ask(host.project)) {
-            val seen = state; saved { host.source.apply(seen) }
+            val looked = state; words.text = "Putting it into your project…"; put.isEnabled = false; saved { host.source.apply(looked) { look {} } }
         }
     }
 }

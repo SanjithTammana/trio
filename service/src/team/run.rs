@@ -191,7 +191,10 @@ impl Hub {
                 if !words.is_empty() {
                     r.say(Some(seat), None, &words);
                 }
-                if !ok && !stopped {
+                if stopped {
+                    let who = r.chat.name(seat);
+                    r.say(Some("trio"), None, &format!("{who} stopped."));
+                } else if !ok {
                     let who = r.chat.name(seat);
                     r.alarm(&format!("{who}: {end}"));
                 }

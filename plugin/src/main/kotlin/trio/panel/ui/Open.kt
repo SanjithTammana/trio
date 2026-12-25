@@ -52,6 +52,8 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
     private val icon = Plain().apply { font = Look.bold; iconTextGap = px(7) }
     private val mood = Plain().apply { foreground = Look.dim; minimumSize = Dimension(0, 0) }
     private val mode = ModeButton(host, handle)
+    private val stop = TrioPanel.tool("Stop it", "player-stop") { host.source.stop(handle) }
+    private val none = Plain("", SwingConstants.CENTER).apply { foreground = Look.dim }; private val cards = CardLayout(); private val middle = JPanel(cards).apply { isOpaque = false }
     private val term = TrioPanel.tool("Open its terminal", "terminal-2") { host.ownTab(handle + TERMINAL) }
     val box = MessageBox("Message ${host.state.seat(handle)?.name}", "Message to ${host.state.seat(handle)?.name}", host.source::attach) { it, back -> host.source.say(it, handle, back) }
     init {
@@ -59,13 +61,13 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         icon.standsFor(host, handle, false)
         val tools = centred(); if (!host.source.pretend) tools.add(mode)
         val name = host.state.seat(handle)?.name
-        tools.add(term.apply { isVisible = false })
+        tools.add(stop.apply { isVisible = false }); tools.add(term.apply { isVisible = false })
         if (closable) { tools.add(TrioPanel.tool("Open $name in its own tab", "arrow-up-right") { host.ownTab(handle) }); tools.add(TrioPanel.tool("Close $name", "x") { host.toggle(handle) }) }
         add(object : JPanel(BorderLayout(px(8), 0)) { override fun getPreferredSize() = Dimension(super.getPreferredSize().width, px(36)) }.apply {
             isOpaque = false; border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(Look.line), JBUI.Borders.empty(0, 10, 0, 4))
             add(icon, BorderLayout.WEST); add(mood); add(tools, BorderLayout.EAST)
         }, BorderLayout.NORTH)
-        add(log); add(box, BorderLayout.SOUTH)
+        middle.add(log, "log"); middle.add(none, "none"); add(middle); add(box, BorderLayout.SOUTH)
         if (closable) key(KeyEvent.VK_ESCAPE, scope = WHEN_ANCESTOR_OF_FOCUSED_COMPONENT) { (host as? TrioPanel)?.backToTeam(handle) }
         Disposer.register(host, this)
         host.icons.onChange(this) { log.clear(); show(host.state) }
@@ -75,10 +77,11 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
     fun show(s: RoomState) {
         val a = s.seat(handle) ?: return; val st = s.status(a)
         box.field.emptyText.text = "Message ${a.name}"
-        mode.show(s); term.isVisible = a.terminal
+        mode.show(s); term.isVisible = a.terminal; stop.isVisible = st.mood in setOf(Mood.WORKING, Mood.TALKING, Mood.ASKING) && !host.source.pretend
         icon.text = a.name; icon.icon = SeatIcon(host, a)
         mood.text = if (st.mood == Mood.ASKING) "! needs you" else st.text; mood.foreground = if (st.mood == Mood.ASKING) Look.ask else Look.dim
-        log.show(entries())
+        val all = entries(); none.text = if (a.lead) "Nothing yet. Write to the lead below." else "Nothing yet. Write to it below."; cards.show(middle, if (all.isEmpty()) "none" else "log")
+        log.show(all)
     }
 
     private fun view(e: Entry): JComponent = when (e) {
@@ -135,5 +138,6 @@ class AgentTab(override val project: Project, private val room: Room, private va
     override fun toggle(seat: String, focus: Boolean) { if (seat != handle) ownTab(seat) }
     override fun ownTab(seat: String?) = project.service<TrioRooms>().open(room, seat)
     override fun number(seat: Seat) = icons.numbers(state.seats)[seat.handle] ?: 0
+    val typing: JComponent get() = pane.box.field
     override fun dispose() = hover.hide()
 }

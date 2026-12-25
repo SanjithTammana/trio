@@ -9,12 +9,12 @@ import java.awt.*
 import javax.swing.*
 
 /** A finish as the chat shows it. [undone] when all of its turns were taken back. */
-data class Done(val finish: Finish, val undone: Boolean, val copy: Boolean)
+data class Done(val finish: Finish, val undone: Boolean, val copy: Boolean, /** The team finished something else since. */ val old: Boolean = false)
 
 /** What the team hands over: what changed, what was tested, who looked at it, and your answer to it. */
 class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
     private val f = d.finish
-    private val over = d.undone || f.accepted
+    private val over = d.undone || f.accepted || d.old
     init {
         isOpaque = false; getAccessibleContext().accessibleName = "Finished work"
         val box = object : JPanel(BorderLayout(0, px(6))) {
@@ -26,7 +26,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
             }
         }
         val files = if (f.files.size == 1) "1 file" else "${f.files.size} files"
-        if (over) box.add(link(Plain(if (d.undone) "Taken back: $files" else "Accepted: $files", Mark(if (d.undone) "arrow-back-up" else "check", 16), SwingConstants.LEFT).apply { foreground = Look.dim }))
+        if (over) box.add(link(Plain(if (d.undone) "Taken back: $files" else if (f.accepted) "Accepted: $files" else "Earlier: " + trio.panel.Alerts.sum(f, host.state), Mark(if (d.undone) "arrow-back-up" else if (f.accepted) "check" else "point", 16), SwingConstants.LEFT).apply { foreground = Look.dim; minimumSize = Dimension(0, 0) }))
         else {
             box.add(Plain("Ready for you").apply { font = Look.bold }, BorderLayout.NORTH)
             box.add(Column(3).apply {
@@ -49,7 +49,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
     }
     private fun said(t: Tested) = when { t.ok == null -> "No test result"; t.ok == false -> "Tests failed"; t.old -> "Tests passed, before the last edit"; else -> "Tests passed" }
     private fun see() = Diffs.show(host.project, host.source, f.id, f.files, 0, "After")
-    private fun link(l: JLabel) = l.apply { toolTipText = "Show what changed"; hand { see() } }
+    private fun link(l: JLabel) = l.apply { toolTipText = tip("${l.text}\nClick to see what changed."); hand { see() } }
     private fun fact(icon: String, what: String, detail: String, mono: Boolean = false, bad: Boolean = false) = JPanel(BorderLayout(px(10), 0)).apply {
         isOpaque = false
         add(Plain(what, Mark(icon, 16, if (bad) Look.ask else null), SwingConstants.LEFT).apply { if (bad) foreground = Look.ask }, BorderLayout.WEST)

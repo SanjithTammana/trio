@@ -37,7 +37,7 @@ class IconPicker(private val host: Host, private val seat: Seat) : DialogWrapper
     val solid = JBCheckBox("Filled", choice.filled)
     val weight = JSlider(4, 12, (choice.weight * 4).toInt()).apply { isOpaque = false; preferredSize = Dimension(px(110), preferredSize.height); toolTipText = "Line thickness" }
     val letters = JBTextField(if (choice.kind == IconChoice.LETTERS) choice.name else "", 3)
-    val everywhere = JBCheckBox("Use in every room", store.isEverywhere(seat))
+    val everywhere = JBCheckBox("Use in every chat", store.isEverywhere(seat))
     private val note = JBLabel().apply { foreground = Look.dim }
     private val preview = object : JComponent() {
         override fun getPreferredSize() = Dimension(px(190), px(44))
@@ -59,9 +59,11 @@ class IconPicker(private val host: Host, private val seat: Seat) : DialogWrapper
         find(); show(choice)
     }
 
+    /** Shows the chosen icon. Before the window is laid out the list does not know where that is and would jump to its end. */
+    private fun reveal() { if (list.isShowing) list.ensureIndexIsVisible(list.selectedIndex) else com.intellij.util.ui.update.UiNotifyConnector.doWhenFirstShown(list) { SwingUtilities.invokeLater { list.ensureIndexIsVisible(list.selectedIndex) } } }
     private fun find() {
         val found = IconLibrary.search(search.text).filter { if (solid.isSelected) it.hasFilled else it.hasOutline }
-        quiet = true; model.replaceAll(found); if (choice.kind == IconChoice.LIBRARY) found.indexOfFirst { it.name == choice.name }.takeIf { it >= 0 }?.let { list.selectedIndex = it; list.ensureIndexIsVisible(it) }; quiet = false
+        quiet = true; model.replaceAll(found); if (choice.kind == IconChoice.LIBRARY) found.indexOfFirst { it.name == choice.name }.takeIf { it >= 0 }?.let { list.selectedIndex = it; reveal() }; quiet = false
         count.text = "%,d icons".format(found.size)
     }
     private fun set(c: IconChoice) { choice = c; show(c) }

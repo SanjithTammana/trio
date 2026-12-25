@@ -48,7 +48,7 @@ fun RoomState.status(seat: Seat): Status {
     mine.firstOrNull { it.startedAt == null }?.let { return Status(Mood.WAITING, if (it.after != null) "waits for ${seat(it.after)?.name ?: it.after}" else "waits to start") }
     if (seat.lead && seats.any { !it.lead && tasks.any { t -> t.seat == it.handle && t.endedAt == null } }) return Status(Mood.BETWEEN, "waits for the team")
     if (mine.isEmpty()) return Status(Mood.NOT_STARTED, "not started")
-    return Status(Mood.DONE, "done")
+    return Status(Mood.DONE, if (mine.last().ok == false) "stopped" else "done")
 }
 
 /** Seats of the same role icon get numbers elsewhere. This is the seat a strand grows out of. */

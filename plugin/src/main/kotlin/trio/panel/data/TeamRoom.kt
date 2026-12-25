@@ -70,7 +70,7 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
         val works = r["working"].asJsonArray.map { it.asString }
         // One writes at a time: who has work but does not start waits for the one that writes now.
         fun ahead(t: JsonObject): String? { if (t.time("started") != null || t.time("ended") != null || t("seat") in works) return null; return seats.firstOrNull { it.handle in works && it.mode != "read" && seats.any { m -> m.handle == t("seat") && m.mode != "read" } }?.handle }
-        val tasks = c.list("tasks").map { Task(it("id")!!, it("seat")!!, it("goal")!!, ahead(it), it.time("queued")!!, it.time("started"), it.time("ended")) }
+        val tasks = c.list("tasks").map { Task(it("id")!!, it("seat")!!, it("goal")!!, ahead(it), it.time("queued")!!, it.time("started"), it.time("ended"), it.yes("ok")) }
         val asks = c.list("asks").map { Ask(it("id")!!, it("seat")!!, it("command")!!, it.time("at")!!, it.time("answered"), it.yes("allowed")) }
         val says = c.list("says").map { ChatLine(it("id")!!, it.time("at")!!, it("from"), it("text")!!, it("to"), it.yes("alarm") == true) }
         val lines = r.list("lines").mapNotNull { l ->
@@ -105,7 +105,7 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
     override fun switch(seat: String, agent: String) = send("switch", "seat" to seat, "agent" to agent)
     override fun mode(seat: String?, mode: String) = send("mode", "seat" to seat, "mode" to mode)
     override fun undo(change: String, paths: List<String>?, again: Boolean) = send("undo", "change" to change, "paths" to paths, "again" to again) { onDisk() }
-    override fun apply(state: String) = send("apply", "state" to state) { onDisk() }
+    override fun apply(state: String, done: () -> Unit) = send("apply", "state" to state, failed = done) { onDisk(); done() }
     override fun review(failed: (String) -> Unit, then: (String, List<Changed>) -> Unit) { engine.ask("review", "chat" to id).whenComplete { r, e -> later { if (e != null) failed((e.cause ?: e).message ?: "It cannot be looked at now") else r.asJsonObject.let { x -> then(x("state")!!, files(x)) } } } }
     override fun sides(change: String, path: String) = engine.ask("sides", "chat" to id, "change" to change, "path" to path).get(20, java.util.concurrent.TimeUnit.SECONDS).asJsonObject.let { it("before") to it("after") }
     /** Files changed outside the IDE: let its editors see it at once. */

@@ -106,22 +106,26 @@ class Words(text: String, font: Font = Look.text, color: Color = Look.ink) : JTe
         margin = JBUI.emptyInsets(); highlighter = null
     }
     override fun getMinimumSize() = Dimension(0, super.getMinimumSize().height)
-    override fun updateUI() { super.updateUI(); isOpaque = false }
+    override fun updateUI() { super.updateUI(); isOpaque = false; border = JBUI.Borders.empty() }
 }
 
-/** Controls left to right (or right to left), on as many lines as the width needs. */
+/** Controls left to right (or right to left), on as many lines as the width needs. [gives] gets narrower first, before a line is broken. */
 class Flow(private val fromRight: Boolean = false, private val gap: Int = 8, private val line: Int = 30) : JPanel(null) {
+    var gives: Component? = null
+    /** What everything takes on one line. */
+    val natural get() = components.filter { it.isVisible }.let { all -> all.sumOf { it.preferredSize.width } + px(gap) * maxOf(0, all.size - 1) + insets.left + insets.right }
+    private fun wide(c: Component, w: Int) = c.preferredSize.width.let { if (c === gives) minOf(it, maxOf(px(120), it - (natural - insets.left - insets.right - w))) else it }
     init { isOpaque = false; addComponentListener(object : ComponentAdapter() { override fun componentResized(e: ComponentEvent) { revalidate() } }) }
     private fun lines(w: Int): List<List<Component>> {
         val out = ArrayList<ArrayList<Component>>(); var x = 0
-        for (c in components) if (c.isVisible) { val cw = c.preferredSize.width; if (out.isEmpty() || x + cw > w) { out += ArrayList<Component>(); x = 0 }; out.last() += c; x += cw + px(gap) }
+        for (c in components) if (c.isVisible) { val cw = wide(c, w); if (out.isEmpty() || x + cw > w) { out += ArrayList<Component>(); x = 0 }; out.last() += c; x += cw + px(gap) }
         return out
     }
     override fun doLayout() {
         val i = insets; val w = width - i.left - i.right
         lines(w).forEachIndexed { n, l ->
-            var x = i.left + if (fromRight) maxOf(0, w - l.sumOf { it.preferredSize.width } - px(gap) * (l.size - 1)) else 0
-            for (c in l) { val d = c.preferredSize; c.setBounds(x, i.top + n * px(line) + (px(line) - d.height) / 2, minOf(d.width, w), d.height); x += d.width + px(gap) }
+            var x = i.left + if (fromRight) maxOf(0, w - l.sumOf { wide(it, w) } - px(gap) * (l.size - 1)) else 0
+            for (c in l) { val d = Dimension(wide(c, w), c.preferredSize.height); c.setBounds(x, i.top + n * px(line) + (px(line) - d.height) / 2, minOf(d.width, w), d.height); x += d.width + px(gap) }
         }
     }
     override fun getPreferredSize(): Dimension { val i = insets; val w = (if (width > 0) width else parent?.width?.takeIf { it > 0 } ?: px(700)) - i.left - i.right; return Dimension(w, i.top + i.bottom + maxOf(1, lines(w).size) * px(line)) }
@@ -129,7 +133,17 @@ class Flow(private val fromRight: Boolean = false, private val gap: Int = 8, pri
 }
 
 /** Controls in a line, centred top to bottom whatever the height. */
-fun centred(vararg c: JComponent) = JPanel(GridBagLayout()).apply { isOpaque = false; c.forEach { add(it, GridBagConstraints().apply { insets = Insets(0, px(2), 0, px(2)) }) } }
+fun centred(vararg c: JComponent): JPanel = object : JPanel(null) {
+    init { isOpaque = false; c.forEach { add(it) } }
+    private val seen get() = components.filter { it.isVisible }
+    override fun getPreferredSize() = Dimension(seen.sumOf { it.preferredSize.width + px(4) }, seen.maxOfOrNull { it.preferredSize.height } ?: 0)
+    override fun getMinimumSize() = Dimension(0, preferredSize.height)
+    override fun doLayout() { var x = maxOf(0, (width - preferredSize.width) / 2) + px(2); for (k in seen) { val d = k.preferredSize; k.setBounds(x, (height - d.height) / 2, d.width, d.height); x += d.width + px(4) } }
+}
+
+/** Lines longer than this are hard to read, so in a wide window the text stays in the middle. */
+const val READ = 860
+fun beside(width: Int, least: Int) = maxOf(px(least), (width - px(READ)) / 2)
 
 /** A section title with room for controls at the right. */
 class Title(text: String, vararg right: JComponent) : JPanel(BorderLayout(px(8), 0)) {

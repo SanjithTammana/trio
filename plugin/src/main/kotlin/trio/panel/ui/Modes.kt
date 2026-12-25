@@ -63,9 +63,10 @@ object StandIns {
 
 /** Shows the mode of one agent, or of the whole team, and changes it. */
 class ModeButton(private val host: Host, private val seat: String?) : JButton() {
+    // A new theme puts its own border back, and then the text does not fit.
+    override fun updateUI() { super.updateUI(); putClientProperty("JButton.buttonType", "borderless"); isOpaque = false; isContentAreaFilled = false; isBorderPainted = false; border = JBUI.Borders.empty(4, 6); margin = JBUI.emptyInsets() }
     init {
-        putClientProperty("JButton.buttonType", "borderless"); isOpaque = false; isContentAreaFilled = false; isBorderPainted = false
-        border = JBUI.Borders.empty(4, 6); margin = JBUI.emptyInsets(); horizontalTextPosition = SwingConstants.LEFT; icon = Mark("chevron-down", 12); foreground = Look.dim
+        horizontalTextPosition = SwingConstants.LEFT; icon = Mark("chevron-down", 12); foreground = Look.dim
         addActionListener {
             val now = mode(host.state)
             JBPopupFactory.getInstance().createActionGroupPopup(if (seat == null) "The Whole Team" else null, DefaultActionGroup(Modes.actions(now) { host.source.mode(seat, it) }).apply { if (seat == null && !host.source.pretend) { addSeparator("Pause the Team"); addAll(Limits.actions(host.state.limit, host.source::limit)); addSeparator("When One Runs Out"); addAll(StandIns.actions(host)) } }, DataManager.getInstance().getDataContext(this), JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(this)

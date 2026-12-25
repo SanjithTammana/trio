@@ -30,6 +30,8 @@ import trio.panel.icons.IconStore
 import java.awt.*
 import java.awt.event.*
 import javax.swing.*
+import com.intellij.ide.ui.laf.darcula.ui.DarculaButtonUI
+import com.intellij.ui.ClientProperty
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeModel
 import javax.swing.tree.TreePath
@@ -37,6 +39,29 @@ import javax.swing.tree.TreeSelectionModel
 
 /** One line of the list: a group chat, or an agent in it. [side] is the short state at the right edge. */
 data class Item(val room: Room, val seat: Seat?, val name: String, val side: String, val asks: Boolean) { override fun toString() = name }
+
+private fun act(name: String, run: () -> Unit) = object : DumbAwareAction() { init { templatePresentation.setText(words(name), false) }; override fun actionPerformed(e: AnActionEvent) = run() }
+/** Agents on this computer first; the others are downloaded when they are first used. */
+private fun agentActions(all: List<AgentChoice>, then: (String) -> Unit): List<AnAction> {
+    fun one(a: AgentChoice) = act(a.name + if (a.note.isEmpty()) "" else "  (${a.note})") { then(a.key) }
+    val (here, more) = all.partition { it.here && it.ready }
+    // Nobody is on this computer yet: what Trio can fetch is then the list itself, not a menu below it.
+    if (here.isEmpty()) return more.sortedByDescending { it.ready }.map(::one)
+    return here.map(::one) + if (more.isEmpty()) emptyList() else listOf(Separator.create(), DefaultActionGroup("More Agents", true).apply { addAll(more.sortedByDescending { it.ready }.map(::one)) })
+}
+
+/** The kinds of agent that can join a chat, or work below one of its agents. */
+object Adding {
+    fun actions(room: Room, under: Seat?, then: (String, String?) -> Unit): List<AnAction> = room.source.roles.map { role ->
+        val like = under ?: room.source.state().seats.firstOrNull()
+        if (room.source.agents.isEmpty()) act(role) { then(role, null) }
+        // The same agent as the one above it comes first.
+        else DefaultActionGroup(role, true).apply { addAll(agentActions(room.source.agents.sortedByDescending { it.name == like?.provider }) { then(role, it) }) }
+    }
+    /** Who could take the place of [seat]. */
+    fun other(room: Room, seat: String, at: JComponent) = JBPopupFactory.getInstance().createActionGroupPopup("Go On With", DefaultActionGroup(agentActions(room.source.agents.filter { it.name != room.source.state().seats.firstOrNull { s -> s.handle == seat }?.provider }) { room.source.switch(seat, it) }), DataManager.getInstance().getDataContext(at), JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+    fun popup(room: Room, under: Seat?, at: JComponent, then: (String, String?) -> Unit) = JBPopupFactory.getInstance().createActionGroupPopup(if (under == null) "Add to This Chat" else words("Add Below ${under.name}"), DefaultActionGroup(actions(room, under, then)), DataManager.getInstance().getDataContext(at), JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+}
 
 /** Every group chat of the project with its agents below it. The IDE's own tree, so theme, keys and type-to-find come with it. */
 class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderLayout()), Disposable {
@@ -68,20 +93,21 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
             if (moved) SwingUtilities.invokeLater { TreeUtil.invalidateCacheAndRepaint(getUI()) }
         }
         /** An agent's name matters more than its state, so a long state is the one cut short. A list too narrow for both shows none. */
-        fun side(item: Item, depth: Int, m: FontMetrics) = if (item.seat == null) item.side.takeIf { m.stringWidth(it) + px(24) < space(depth) }.orEmpty() else clip(item.side, m, (space(depth) - getFontMetrics(Look.text).stringWidth(item.name) - px(12)).coerceAtLeast(0))
+        fun side(item: Item, depth: Int, m: FontMetrics) = if (item.seat == null) item.side.takeIf { m.stringWidth(it) + px(12 + 60) < space(depth) }.orEmpty() else clip(item.side, m, (space(depth) - getFontMetrics(Look.text).stringWidth(item.name) - px(12)).coerceAtLeast(0))
     }
 
     private val cards = CardLayout(); private val body = JPanel(cards).apply { isOpaque = false }
     val setup = SetupView(project) { setup(false) }
-    private var settingUp = false; private var asked = false
+    private var settingUp = false; private var asked = false; private var start: JButton? = null
     /** Shows what is on this computer instead of the list, or the list again. */
     fun setup(on: Boolean) { settingUp = on; asked = true; cards.show(body, if (on) "setup" else "chats"); if (on) setup.look(rooms.all.isNotEmpty()) }
 
     init {
         Disposer.register(parent, this)
         val new = JButton("New Chat", Mark("plus", 14)).apply { addActionListener { copy = false; if (TrioRooms.PRETEND) rooms.new() else choose(if (rooms.teams.isEmpty()) "Who Leads?" else "Your Team, or Who Leads?", rooms.agents.sortedByDescending { it.key == service<Everywhere>().state.agent }, listOf(Separator.create(), ownCopy) + dropTeams(), teamActions()) { rooms.new(it, copy.also { copy = false }) }.showUnderneathOf(this) } }
-        val sub = JButton("Sub-session", Mark("plus", 14)).apply { toolTipText = "Adds an agent to the marked chat, or below the marked agent"; addActionListener { item(tree.selectionPath)?.let { kinds(it).showUnderneathOf(this) } } }
+        val sub = JButton("Add Agent", Mark("plus", 14)).apply { toolTipText = "Adds an agent to the marked chat, or below the marked agent"; addActionListener { item(tree.selectionPath)?.let { i -> Adding.popup(i.room, i.seat, this) { role, agent -> this@Sidebar.add(i, role, agent) }.showUnderneathOf(this) } } }
         tree.addTreeSelectionListener { sub.isEnabled = item(tree.selectionPath) != null }; sub.isEnabled = false
+        start = new
         add(Flow(false, 2, 32).apply { border = JBUI.Borders.empty(6, 8); add(new); add(sub) }, BorderLayout.NORTH)
         tree.emptyText.text = "Connecting to Trio…"
         body.add(ScrollPaneFactory.createScrollPane(tree, true).apply { horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER }, "chats"); body.add(setup, "setup"); add(body)
@@ -96,7 +122,7 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
                 icon = if (seat == null) Mark(if (item.asks) "alert-circle" else "messages", 16, if (item.asks && !(selected && hasFocus)) Look.ask else null)
                     else icons.choice(seat).let { Mark(icons.glyph(it), 16, it.weight) }
                 val list = this@Sidebar.tree; val depth = value.level + 1
-                val taken = if (seat == null) list.getFontMetrics(Look.small).stringWidth(item.side) + px(12) else 0
+                val taken = if (seat == null) list.getFontMetrics(Look.small).let { m -> list.side(item, depth, m).let { if (it.isEmpty()) 0 else m.stringWidth(it) + px(12) } } else 0
                 append(clip(item.name, list.getFontMetrics(list.font), (list.space(depth) - taken).coerceAtLeast(px(40))), SimpleTextAttributes.REGULAR_ATTRIBUTES)
                 toolTipText = tip("${item.name}: ${item.side}")
             }
@@ -120,20 +146,6 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
     /** The line under the pointer. The small arrow in front of a line only folds it. */
     private fun at(e: MouseEvent): Item? { val r = tree.getClosestRowForLocation(e.x, e.y); val b = tree.getRowBounds(r) ?: return null; return if (e.y in b.y until b.y + b.height && e.x >= b.x) item(tree.getPathForRow(r)) else null }
     private fun go(i: Item) { if (i.seat == null) rooms.open(i.room) else rooms.reveal(i.room, i.seat.handle) }
-    /** The kinds of agent that can be added to this chat, or below this agent. */
-    private fun kindActions(at: Item): List<AnAction> = at.room.source.roles.map { role ->
-        val like = at.seat ?: at.room.source.state().seats.firstOrNull()
-        if (at.room.source.agents.isEmpty()) act(role) { add(at, role) }
-        // The same agent as the one above it comes first.
-        else DefaultActionGroup(role, true).apply { addAll(agentActions(at.room.source.agents.sortedByDescending { it.name == like?.provider }) { add(at, role, it) }) }
-    }
-    private fun act(name: String, run: () -> Unit) = object : DumbAwareAction() { init { templatePresentation.setText(words(name), false) }; override fun actionPerformed(e: AnActionEvent) = run() }
-    /** Agents on this computer first; the others are downloaded when they are first used. */
-    private fun agentActions(all: List<AgentChoice>, then: (String) -> Unit): List<AnAction> {
-        fun one(a: AgentChoice) = act(a.name + if (a.note.isEmpty()) "" else "  (${a.note})") { then(a.key) }
-        val (here, more) = all.partition { it.here && it.ready }
-        return here.map(::one) + if (more.isEmpty()) emptyList() else listOf(Separator.create(), DefaultActionGroup("More Agents", true).apply { addAll(more.sortedByDescending { it.ready }.map(::one)) })
-    }
     /** Whether the next chat gets a copy of the project for itself. Chosen anew each time. */
     private var copy = false
     private val ownCopy = object : ToggleAction("Work in Its Own Copy  (a Git worktree)") {
@@ -147,7 +159,6 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
     private fun dropTeams(): List<AnAction> = if (rooms.teams.isEmpty()) emptyList() else listOf(DefaultActionGroup("Remove a Team", true).apply { addAll(rooms.teams.map { t -> act(t.name) { rooms.dropTeam(t.name) } }) })
     fun keep(room: Room, name: String) = room.source.keepTeam(name) { rooms.refreshTeams() }
     private fun choose(title: String, all: List<AgentChoice>, more: List<AnAction> = emptyList(), first: List<AnAction> = emptyList(), then: (String) -> Unit) = JBPopupFactory.getInstance().createActionGroupPopup(title, DefaultActionGroup(first + agentActions(all, then)).apply { if (all.isEmpty()) add(act(rooms.problem ?: "Still connecting to Trio…") {}) else addAll(more) }, DataManager.getInstance().getDataContext(tree), JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
-    private fun kinds(at: Item) = JBPopupFactory.getInstance().createActionGroupPopup(if (at.seat == null) "Add to This Chat" else "Add Below ${at.name}", DefaultActionGroup(kindActions(at)), DataManager.getInstance().getDataContext(tree), JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
     fun add(at: Item, role: String, agent: String? = null) = at.room.source.add(role, at.seat?.handle, agent) { handle ->
         redraw()
         node(root) { it.room == at.room && it.seat?.handle == handle }?.let { mark(it) }
@@ -170,7 +181,7 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
         val src = i.room.source
         val group = DefaultActionGroup(act("Open") { go(i) }); i.seat?.let { s -> group.add(act("Open in Its Own Tab") { rooms.open(i.room, s.handle) }) }
         val who = i.seat ?: src.state().seats.firstOrNull(); if (who?.terminal == true) group.add(act("Open ${if (i.seat == null) "the Lead's" else "Its"} Terminal") { rooms.open(i.room, who.handle + TERMINAL) })
-        group.add(DefaultActionGroup("New Sub-session", true).apply { addAll(kindActions(i)) })
+        group.add(DefaultActionGroup(if (i.seat == null) "Add Agent" else "Add Agent Below", true).apply { addAll(Adding.actions(i.room, i.seat) { role, agent -> add(i, role, agent) }) })
         if (src.agents.isNotEmpty()) group.add(DefaultActionGroup("Change Agent", true).apply { val s = i.seat?.handle ?: "lead"; addAll(agentActions(src.agents) { src.switch(s, it) }) })
         group.add(DefaultActionGroup(if (i.seat == null) "Mode of the Whole Team" else "Mode", true).apply { val s = src.state().seats; addAll(Modes.actions(i.seat?.let { x -> s.firstOrNull { it.handle == x.handle }?.mode } ?: s.map { it.mode }.distinct().singleOrNull()) { src.mode(i.seat?.handle, it) }) })
         if (i.seat == null && AirDoor.here) { group.add(act("Open in Air") { AirDoor.open(project, i.room) }); group.add(object : ToggleAction("Open New Chats in Air Too") { override fun getActionUpdateThread() = ActionUpdateThread.EDT; override fun isSelected(e: AnActionEvent) = AirDoor.on; override fun setSelected(e: AnActionEvent, state: Boolean) { AirDoor.on = state } }) }
@@ -198,6 +209,8 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
         // The first time there is nothing to list: show what Trio found here instead.
         if (rooms.ready && rooms.all.isEmpty() && !asked) setup(true) else if (settingUp && had == 0 && rooms.all.isNotEmpty()) setup(false)
         had = rooms.all.size
+        // While there is no chat, this is the one thing to do.
+        start?.let { b -> b.text = if (rooms.opening) "Opening…" else "New Chat"; b.isEnabled = !rooms.opening; val first = rooms.ready && had == 0; if (ClientProperty.isTrue(b, DarculaButtonUI.DEFAULT_STYLE_KEY) != first) { ClientProperty.put(b, DarculaButtonUI.DEFAULT_STYLE_KEY, first); b.repaint() } }
         for (r in rooms.all) if (heard.add(r)) r.source.onChange(this) { refresh() }
         sync(root, rooms.all.map { it to it.source.state() }) { (r, s) -> line(r, s) }
         for ((i, r) in rooms.all.withIndex()) { val s = r.source.state(); team(root.getChildAt(i) as DefaultMutableTreeNode, r, s, null) }
@@ -214,7 +227,7 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
     }
     private fun line(r: Room, s: RoomState): Item {
         val asks = s.asks.any { it.answeredAt == null }; val busy = s.seats.count { s.status(it).mood in setOf(Mood.WORKING, Mood.TALKING) }
-        return Item(r, null, r.title, if (asks) "needs you" else if (busy > 0) "$busy working" else if (s.tasks.isEmpty()) "new" else if (s.tasks.all { it.endedAt != null }) "done" else "waiting", asks)
+        return Item(r, null, r.title, if (asks) "needs you" else if (busy > 0) "$busy working" else if (s.tasks.isEmpty()) "new" else if (s.tasks.all { it.endedAt != null }) (if (s.tasks.lastOrNull { it.seat == "lead" }?.ok == false) "stopped" else "done") else "waiting", asks)
     }
     private fun <T> sync(at: DefaultMutableTreeNode, want: List<T>, make: (T) -> Item) {
         val items = want.map(make)

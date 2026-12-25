@@ -135,6 +135,7 @@ async function claude() {
   await op('say', { chat, text: 'SLOW' }); await wait(async () => (await get(chat)).working.length); await sleep(900);
   await op('stop', { chat }); g = await idle(chat);
   check('stop reaches it', g?.lines.at(-1).text === 'Stopped', g?.lines.at(-1));
+  check('and the chat says who stopped', g?.chat.says.at(-1).text === 'Lead stopped.' && !g.chat.says.at(-1).alarm, g?.chat.says.at(-1));
   await op('say', { chat, text: 'right after a stop' }); g = await idle(chat);
   check('a message right after a stop arrives', g?.lines.at(-1).ok === true && g.chat.says.at(-1).from === 'lead', g?.lines.at(-1));
   await op('say', { chat, text: 'LIMIT' });

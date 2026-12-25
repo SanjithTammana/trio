@@ -55,7 +55,7 @@ interface RoomSource {
     /** What the chat's own copy has that the project does not, and a name for exactly that state. */
     fun review(failed: (String) -> Unit = {}, then: (String, List<Changed>) -> Unit) {}
     /** Puts the copy's work, as it was in [state], into the project. */
-    fun apply(state: String) {}
+    fun apply(state: String, done: () -> Unit = {}) {}
     /** A file before and after [change] ("copy": in the project's state and in the copy). Waits, so never on the UI thread. */
     fun sides(change: String, path: String): Pair<String?, String?> = null to null
 }
@@ -107,7 +107,7 @@ data class Seat(val handle: String, val name: String, val role: String, val prov
     /** How full its memory is, in percent, if it says so. */ val full: Int? = null)
 data class Switch(val at: Instant, val from: String, val to: String)
 /** [after] is the seat this task waits for. No [startedAt] means it is still waiting. */
-data class Task(val id: String, val seat: String, val goal: String, val after: String?, val queuedAt: Instant, val startedAt: Instant?, val endedAt: Instant?) { val name get() = Marks.first(goal, 60) }
+data class Task(val id: String, val seat: String, val goal: String, val after: String?, val queuedAt: Instant, val startedAt: Instant?, val endedAt: Instant?, /** Whether it ended well; null while it runs. */ val ok: Boolean? = null) { val name get() = Marks.first(goal, 60) }
 data class Talk(val opener: String, val other: String, val from: Instant, val to: Instant?)
 data class Ask(val id: String, val seat: String, val command: String, val at: Instant, val answeredAt: Instant? = null, val allowed: Boolean? = null)
 /** [from] is null for you, and "trio" for a note from Trio itself. */

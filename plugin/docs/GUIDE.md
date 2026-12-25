@@ -24,7 +24,9 @@ flowchart LR
 ## Do
 | To | Do this |
 |---|---|
-| Add an agent | **Sub-session**, or right-click a chat or agent |
+| Add an agent | **Add Agent**, or right-click a chat or agent |
+| Write several lines | Shift+Enter. Enter sends |
+| Stop | **Stop** over the message box ends everybody's turn; □ on an agent only its own |
 | Write to one agent | Click it, or start with `@tester`. `@all` reaches everybody |
 | Attach files or pictures | Paper clip, drop them on the message box, or paste a picture |
 | Decide what agents may do | **Ask ▾** at the top: Read only, Ask, Auto |

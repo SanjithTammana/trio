@@ -37,6 +37,12 @@ class Driver : ProjectActivity {
         val word = line.substringBefore(' ')
         val rest = line.substringAfter(' ', "")
         if (word == "wait") { delay(rest.toLong()); return "ok" }
+        // until <seconds> <words that must appear> | <command>: asks again until its answer holds them.
+        if (word == "until") {
+            val want = rest.substringAfter(' ').substringBefore(" | "); val ask = rest.substringAfter(" | "); val end = System.currentTimeMillis() + rest.substringBefore(' ').toLong() * 1000; var said = ""
+            while (System.currentTimeMillis() < end) { said = run(project, ask); if (want in said) return "ok"; delay(150) }
+            return "FAILED, no \"$want\" in: $said"
+        }
         if (word == "plain") return Attack(project, 1).plain(rest.substringBefore(' ').toInt(), rest.endsWith(" cards"))
         if (word == "attack") return Attack(project, rest.substringBefore(' ').toInt()).run(rest.substringAfter(' ').toInt())
         return withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
@@ -48,6 +54,7 @@ class Driver : ProjectActivity {
                     lm.setCurrentLookAndFeel(laf, false); lm.updateUI(); laf.name
                 }
                 "themes" -> LafManager.getInstance().installedThemes.toList().joinToString { it.name }
+                "closemenus" -> { JBPopups.all().forEach { it.cancel() }; javax.swing.MenuSelectionManager.defaultManager().clearSelectedPath(); "ok" }
                 "show" -> { ToolWindowManager.getInstance(project).getToolWindow(rest)!!.show(); "ok" }
                 "hide" -> { ToolWindowManager.getInstance(project).getToolWindow(rest)?.hide(); "ok" }
                 "windows" -> ToolWindowManager.getInstance(project).toolWindowIds.joinToString()

@@ -93,7 +93,12 @@ object PanelCommands {
             "chat" -> { val t = side().tree; val r = side().lines().indexOfFirst { it.trim().startsWith(rest) }; val b = t.getRowBounds(r); for (id in listOf(MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED, MouseEvent.MOUSE_CLICKED)) t.dispatchEvent(MouseEvent(t, id, System.currentTimeMillis(), if (id == MouseEvent.MOUSE_PRESSED) InputEvent.BUTTON1_DOWN_MASK else 0, b.x + 30, b.y + b.height / 2, 1, false, 1)); "row $r" }
             "fold" -> { side().tree.let { t -> val r = side().lines().indexOfFirst { it.startsWith(rest) }; if (t.isExpanded(r)) t.collapseRow(r) else t.expandRow(r) }; "ok" }
             "removechat" -> { side().let { s -> val i = s.marked()!!; SwingUtilities.invokeLater { s.remove(i) } }; "ok" }
+            "typed" -> { UIUtil.findComponentsOfType(panel(p), MessageBox::class.java).first { it.isShowing }.field.text = rest.replace("|", "\n"); "ok" }
             "newchat" -> { UIUtil.findComponentsOfType(side(), JButton::class.java).first().doClick(); "ok" }
+            // The menu of a line, and a click on one of its entries.
+            "menuat" -> { val t = side().tree; val b = t.getRowBounds(side().lines().indexOfFirst { it.trim().startsWith(rest) }); SwingUtilities.invokeLater { t.dispatchEvent(MouseEvent(t, MouseEvent.MOUSE_RELEASED, System.currentTimeMillis(), 0, b.x + 30, b.y + b.height / 2, 1, true, MouseEvent.BUTTON3)) }; "asked" }
+            "menupick" -> { val m = MenuSelectionManager.defaultManager().selectedPath.filterIsInstance<JPopupMenu>().ifEmpty { Window.getWindows().filter { it.isShowing }.flatMap { UIUtil.findComponentsOfType((it as? RootPaneContainer)?.rootPane, JPopupMenu::class.java) }.filter { it.isShowing } }.flatMap { it.components.toList() }.filterIsInstance<JMenuItem>().first { it.text.startsWith(rest) }
+                SwingUtilities.invokeLater { if (m is JMenu) MenuSelectionManager.defaultManager().selectedPath = MenuSelectionManager.defaultManager().selectedPath + arrayOf<MenuElement>(m, m.popupMenu) else m.doClick() }; "asked" }
             "sidekeys" -> { side().tree.requestFocusInWindow(); "asked" }
             "cast" -> { source.cast(rest.toInt()); "ok" }
             "seek" -> { source.seek(rest.toDouble()); "ok" }

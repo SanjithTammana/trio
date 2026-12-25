@@ -83,11 +83,16 @@ class TrioRooms(private val project: Project) : Disposable {
     /** The chat with this id. A tab from before a restart may ask before the list has come. */
     fun find(id: String): Room = all.firstOrNull { it.id == id } ?: (if (PRETEND) all.first() else team(id).also { all = all + it })
 
+    /** A chat is being made. With its own copy of a large project that takes a while. */
+    var opening = false; private set
+
     /** A new chat, led by [agent], or with everybody of the kept [team] in it. */
     fun new(agent: String? = null, copy: Boolean = false, team: String? = null) {
         if (PRETEND) { all = listOf(room(Rehearsal(spare.removeFirst().also { spare.addLast(it) }))) + all; changed(); open(all.first()); return }
         val here = project.basePath ?: return
+        opening = true; changed()
         engine.ask("new", "cwd" to here, "agent" to agent, "copy" to copy, "team" to team).whenComplete { r, e -> ApplicationManager.getApplication().invokeLater({
+            opening = false; changed()
             if (e != null) say((e.cause ?: e).message ?: "Trio could not start a chat") else {
                 agent?.let { service<Everywhere>().state.agent = it }
                 val id = r.asString; val room = all.firstOrNull { it.id == id } ?: team(id).also { all = listOf(it) + all; changed() }

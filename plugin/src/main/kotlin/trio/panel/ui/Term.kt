@@ -36,7 +36,9 @@ class TerminalTab(private val project: Project, private val room: Room, private 
     private var turn = 0
     private fun connect() {
         val mine = ++turn
-        shown?.let { Disposer.dispose(it) }; shown = null; widget = null; say("Opening the terminal…", false)
+        shown?.let { Disposer.dispose(it) }; shown = null; widget = null
+        room.source.state().seat(seat)?.takeIf { !it.terminal }?.let { say("${it.name} runs without a terminal. Its work is in the chat.", false); return }
+        say("Opening the terminal…", false)
         AppExecutorUtil.getAppExecutorService().execute {
             val s = try { service<Engine>().terminal(room.id, seat) } catch (e: Exception) { ui { say(e.message ?: "Trio is not running", true) }; return@execute }
             ApplicationManager.getApplication().invokeLater {

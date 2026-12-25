@@ -12,7 +12,7 @@ import java.nio.file.Files
 import javax.swing.*
 
 /** The files that go with the next message: chosen, dropped on the box or pasted into it. [send] gets a path and answers with the line that names it. */
-class Attached(private val field: JTextField, private val send: (String, (String) -> Unit) -> Unit) : JPanel(java.awt.BorderLayout()) {
+class Attached(private val field: javax.swing.text.JTextComponent, private val send: (String, (String) -> Unit) -> Unit) : JPanel(java.awt.BorderLayout()) {
     /** Files on their way to the service, and what waits for them. */
     private var coming = 0; private var then: (() -> Unit)? = null
     private val lines = ArrayList<String>(); private val row = Flow(false, 6, 28)

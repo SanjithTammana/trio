@@ -48,8 +48,9 @@ class SetupView(private val project: Project, private val back: () -> Unit) : JP
         val f = found
         if (f == null) row(null, why ?: "Looking…", "")
         else {
+            if (!done.isVisible && f.list("agents").any { it["here"].asBoolean && it["ready"].asBoolean }) list.add(Words("These agents are ready on this computer. New Chat starts with the one you pick as the lead.", color = Look.dim).apply { border = JBUI.Borders.empty(2, 0, 6, 0) })
             val all = f.list("agents"); val here = all.filter { it["here"].asBoolean && it["ready"].asBoolean }
-            if (here.isEmpty()) row("alert-circle", "No agent yet", "Pick one under New Chat, More Agents: Trio downloads it. Or install one, for example Codex or Claude Code, and look again.", Look.ask)
+            if (here.isEmpty()) row("alert-circle", "No agent yet", "Pick one under New Chat: Trio downloads it. Or install one, for example Codex or Claude Code, and look again.", Look.ask)
             for (a in here) {
                 val key = a("key")!!; val said = tried[key]
                 row(if (said == null) "point" else if (said.isEmpty()) "check" else "alert-circle", a("name")!!, when { key in trying -> "Trying…"; said == null -> a("note").orEmpty(); said.isEmpty() -> "Works"; else -> said }, if (said.isNullOrEmpty()) null else Look.ask,
