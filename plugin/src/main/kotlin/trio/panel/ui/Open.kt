@@ -26,7 +26,7 @@ class OpenAgents(private val host: TrioPanel) : JPanel(null) {
     fun show(s: RoomState) {
         val now = host.opened.toList()
         if (panes.keys.toList() != now) {
-            panes.keys.filter { it !in now }.forEach { remove(panes.remove(it)) }
+            panes.keys.filter { it !in now }.forEach { h -> panes.remove(h)!!.let { remove(it); Disposer.dispose(it) } }
             now.forEach { h -> panes.getOrPut(h) { AgentPane(host, h, true).also(::add) } }
             val sorted = now.associateWith { panes[it]!! }; panes.clear(); panes.putAll(sorted)
             empty.isVisible = now.isEmpty(); revalidate(); repaint()
@@ -46,7 +46,7 @@ class OpenAgents(private val host: TrioPanel) : JPanel(null) {
 }
 
 /** One agent's whole chat, with a box to write to it. */
-class AgentPane(private val host: Host, private val handle: String, closable: Boolean) : JPanel(BorderLayout()) {
+class AgentPane(private val host: Host, private val handle: String, closable: Boolean) : JPanel(BorderLayout()), Disposable {
     private val open = HashSet<String>()
     private val log = Log<Entry> { view(it) }
     private val icon = Plain().apply { font = Look.bold; iconTextGap = px(7) }
@@ -67,8 +67,10 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         }, BorderLayout.NORTH)
         add(log); add(box, BorderLayout.SOUTH)
         if (closable) key(KeyEvent.VK_ESCAPE, scope = WHEN_ANCESTOR_OF_FOCUSED_COMPONENT) { (host as? TrioPanel)?.backToTeam(handle) }
-        host.icons.onChange(host) { log.clear() }
+        Disposer.register(host, this)
+        host.icons.onChange(this) { log.clear(); show(host.state) }
     }
+    override fun dispose() {}
     fun entries() = host.state.seat(handle)?.let { host.state.thread(it, host.source.journal(handle)) }.orEmpty()
     fun show(s: RoomState) {
         val a = s.seat(handle) ?: return; val st = s.status(a)

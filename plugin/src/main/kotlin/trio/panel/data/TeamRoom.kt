@@ -14,6 +14,8 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
     private val journals = HashMap<String, java.util.TreeMap<Int, JournalLine>>()
     private var rev = 0L; private var asking = false; private var again = false
     private var working = false
+    /** What waits for the next answer. Whoever asks while one is on its way gets the one after it. */
+    private val after = ArrayList<() -> Unit>()
     private val listeners = LinkedHashSet<() -> Unit>()
     /** Moves the bars on while somebody works. */
     private val clock = Timer(1000) { if (working) tell() }.apply { start() }
@@ -25,6 +27,9 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
     override fun state() = if (working) shown.copy(now = Instant.now()) else shown
     override fun journal(seat: String): List<JournalLine> = journals[seat]?.values?.toList().orEmpty()
     override fun onChange(parent: Disposable, listener: () -> Unit) { listeners += listener; Disposer.register(parent) { listeners -= listener } }
+    private var dead = false
+    /** On the UI thread, unless the chat or the project was closed meanwhile. */
+    private fun later(f: () -> Unit) = ApplicationManager.getApplication().invokeLater { if (!dead) f() }
     private fun tell() = listeners.toList().forEach { it() }
 
     /** The service was started again: it counts its changes from the beginning. */
@@ -32,18 +37,19 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
 
     /** Gets what is new. Called on the UI thread, as often as the service signals; at most one request is out. */
     fun fetch(then: () -> Unit = {}) {
+        after += then
         if (asking) { again = true; return }
-        asking = true
+        asking = true; val now = after.toList(); after.clear()
         engine.ask("get", "chat" to id, "after" to rev).whenComplete { r, e ->
             val read = r?.asJsonObject?.let { runCatching { read(it) }.getOrNull() }
-            ApplicationManager.getApplication().invokeLater {
+            later {
                 asking = false
                 if (e != null && e.message?.contains("gone") == true) gone()
                 if (read != null) {
                     for ((seat, l) in read.lines) journals.getOrPut(seat) { java.util.TreeMap() }[l.n] = l
                     rev = read.rev; working = read.working; shown = read.state.copy(seats = read.state.seats.map { it.copy(doing = doing(it.handle)) }); title = read.title; tell()
                 }
-                then()
+                now.forEach { it() }
                 if (again) { again = false; fetch() }
             }
         }
@@ -83,10 +89,10 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
     private fun files(x: JsonObject) = x.list("files").map { f -> Changed(f("path")!!, f("how")!!, f("add")?.toInt(), f("del")?.toInt()) }
 
     private fun send(op: String, vararg with: Pair<String, Any?>, failed: () -> Unit = {}, then: (String) -> Unit = {}) {
-        engine.ask(op, "chat" to id, *with).whenComplete { r, e -> ApplicationManager.getApplication().invokeLater { if (e != null) { failed(); trouble((e.cause ?: e).message ?: "Something went wrong") } else fetch { then(runCatching { r.asString }.getOrDefault("")) } } }
+        engine.ask(op, "chat" to id, *with).whenComplete { r, e -> later { if (e != null) { failed(); trouble((e.cause ?: e).message ?: "Something went wrong") } else fetch { then(runCatching { r.asString }.getOrDefault("")) } } }
     }
     override fun say(text: String, to: String?, failed: () -> Unit) = send("say", "text" to text, "to" to to, failed = failed)
-    override fun attach(path: String, then: (String) -> Unit) = send("attach", "path" to path, then = then)
+    override fun attach(path: String, then: (String) -> Unit) = send("attach", "path" to path, failed = { then("") }, then = then)
     override fun limit(turns: Int, dollars: Double?) = send("limit", "turns" to turns, "dollars" to dollars)
     override fun lineUp(agents: List<String>) = send("next", "agents" to agents)
     override fun keepTeam(name: String, then: () -> Unit) = send("keep_team", "name" to name) { then() }
@@ -100,12 +106,12 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
     override fun mode(seat: String?, mode: String) = send("mode", "seat" to seat, "mode" to mode)
     override fun undo(change: String, paths: List<String>?, again: Boolean) = send("undo", "change" to change, "paths" to paths, "again" to again) { onDisk() }
     override fun apply(state: String) = send("apply", "state" to state) { onDisk() }
-    override fun review(failed: (String) -> Unit, then: (String, List<Changed>) -> Unit) { engine.ask("review", "chat" to id).whenComplete { r, e -> ApplicationManager.getApplication().invokeLater { if (e != null) failed((e.cause ?: e).message ?: "It cannot be looked at now") else r.asJsonObject.let { x -> then(x("state")!!, files(x)) } } } }
+    override fun review(failed: (String) -> Unit, then: (String, List<Changed>) -> Unit) { engine.ask("review", "chat" to id).whenComplete { r, e -> later { if (e != null) failed((e.cause ?: e).message ?: "It cannot be looked at now") else r.asJsonObject.let { x -> then(x("state")!!, files(x)) } } } }
     override fun sides(change: String, path: String) = engine.ask("sides", "chat" to id, "change" to change, "path" to path).get(20, java.util.concurrent.TimeUnit.SECONDS).asJsonObject.let { it("before") to it("after") }
     /** Files changed outside the IDE: let its editors see it at once. */
-    private fun onDisk() { com.intellij.openapi.vfs.VirtualFileManager.getInstance().asyncRefresh(null) }
+    private fun onDisk() = ApplicationManager.getApplication().invokeLater({ com.intellij.openapi.vfs.VirtualFileManager.getInstance().asyncRefresh(null) }, com.intellij.openapi.application.ModalityState.nonModal())
     override fun rename(title: String) = send("rename", "title" to title)
-    override fun dispose() { clock.stop(); listeners.clear() }
+    override fun dispose() { dead = true; clock.stop(); listeners.clear() }
 
     companion object { private val ROLES = mapOf("Lead" to "lead", "Builder" to "build", "Tester" to "test", "Reviewer" to "review", "Researcher" to "triage", "Designer" to "design", "Writer" to "write") }
 }

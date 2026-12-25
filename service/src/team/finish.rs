@@ -108,7 +108,7 @@ impl Room {
         let edit = |l: &Line| l.kind == "tool" && (l.tool.as_deref() == Some("edit") || l.tool.as_deref() == Some("execute") && !runs_tests(&l.text) && writes(&l.text));
         let edited = lines.iter().rev().find(|l| edit(l) && l.at <= last.at).map_or(0, |l| l.at).max(begun(last));
         let wrote = |seat: &str| changes.iter().any(|c| c.seat == seat);
-        let agents: Vec<&str> = self.chat.seats.iter().filter(|s| wrote(&s.handle)).map(|s| s.agent.as_str()).collect();
+        let agents: Vec<&str> = changes.iter().filter_map(|c| self.wrote_by(c)).collect();
         let review = self.chat.tasks.iter().rev().filter(|t| t.ok == Some(true) && t.started.is_some_and(|s| s >= last.at) && !wrote(&t.seat)).find_map(|t| {
             let s = self.chat.seat(&t.seat).filter(|s| reviews(&s.role))?;
             let said = self.desks.get(&t.seat)?.lines.iter().rev().find(|l| l.kind == "text" && l.id.as_deref() != Some("trio") && Some(l.at) >= t.started && Some(l.at) <= t.ended)?;
@@ -154,13 +154,13 @@ impl Hub {
     pub(super) fn wrap(self: &Arc<Self>, chat: &str) {
         let what = self.with(chat, |r| {
             let c = r.loose_changes();
-            r.over().then(|| Some((r.chat.clone(), c.first()?.before.clone(), (*c.last()?).clone(), c.iter().flat_map(|c| c.files.iter().map(|f| f.path.clone())).collect::<Vec<_>>()))).flatten()
+            r.over().then(|| Some((r.chat.clone(), c.first()?.before.clone(), (*c.last()?).clone(), c.iter().any(|c| c.cut()), c.iter().flat_map(|c| c.files.iter().map(|f| f.path.clone())).collect::<Vec<_>>()))).flatten()
         }).flatten();
-        if let Some((c, before, last, paths)) = what {
+        if let Some((c, before, last, cut, paths)) = what {
             let place = if last.project { &c.cwd } else { c.place() };
             let files = Snap::of(&c.cwd, place).and_then(|s| s.changed(&before, &last.after)).unwrap_or_default();
             // What you edited yourself between two turns is not the team's.
-            let files: Vec<File> = files.into_iter().filter(|f| paths.contains(&f.path)).collect();
+            let files: Vec<File> = files.into_iter().filter(|f| cut || paths.contains(&f.path)).collect();
             self.with(chat, |r| {
                 // Somebody may have begun again meanwhile: the end of that turn comes here too.
                 if files.is_empty() || !r.over() || r.loose_changes().last().is_none_or(|l| l.id != last.id) {
@@ -189,10 +189,10 @@ impl Hub {
     }
 
     /// Take back every turn of a finish, the latest first.
-    pub fn undo_finish(&self, chat: &str, id: &str) -> Result<(), String> {
+    pub fn undo_finish(self: &Arc<Self>, chat: &str, id: &str) -> Result<(), String> {
         let c = self.chat(chat).ok_or("That chat is gone")?;
         let f = c.finishes.iter().find(|f| f.id == id).ok_or("That is gone")?;
-        let left: Vec<&String> = f.changes.iter().rev().filter(|x| c.changes.iter().any(|y| y.id == **x && y.files.iter().any(|f| !y.undone.contains(&f.path)))).collect();
+        let left: Vec<&String> = f.changes.iter().rev().filter(|x| c.changes.iter().any(|y| y.id == **x && y.stands())).collect();
         for (i, x) in left.iter().enumerate() {
             self.undo(chat, x, None, false).map_err(|e| if i == 0 { e } else { format!("The last {i} of {} turns were taken back, then it stopped. {e}", left.len()) })?;
         }

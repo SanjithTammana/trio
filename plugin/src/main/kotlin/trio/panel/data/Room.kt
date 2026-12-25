@@ -21,6 +21,7 @@ interface RoomSource {
     /** `POST /api/say`. With [to] it is the same as an `@mention` of that agent. */
     fun say(text: String, to: String? = null, failed: () -> Unit = {})
     /** Makes a file readable for the team. [then] gets the line that names it in a message. */
+    /** Answers with the line that names the file, or with nothing when it did not work. */
     fun attach(path: String, then: (String) -> Unit) = then("Attached file: ${path.replace('\\', '/').substringAfterLast('/')}")
     /** When the team pauses: after so many turns of its own, and after so many dollars (null: never). */
     fun limit(turns: Int, dollars: Double?) {}

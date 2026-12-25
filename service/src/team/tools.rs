@@ -41,7 +41,10 @@ fn call(chat: &str, seat: &str, p: &Value) -> Result<String, String> {
 }
 
 /// One event of Claude Code's, from its hook: pass it on and print the answer, if there is one.
-pub fn hook(chat: &str, seat: &str, port: &str, key: &str) -> Result<(), String> {
+/// `pass`: a file with the port and this seat's key. On the command line every program could read them.
+pub fn hook(chat: &str, seat: &str, pass: &str) -> Result<(), String> {
+    let pass = std::fs::read_to_string(pass).map_err(|e| e.to_string())?;
+    let (port, key) = pass.split_once(' ').ok_or("no key")?;
     let port = port.parse().map_err(|_| "no port")?;
     let event: Value = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
     let answer = wire::once("hook", chat, seat, (port, key), &json!({ "op": "hook", "event": event }))?;

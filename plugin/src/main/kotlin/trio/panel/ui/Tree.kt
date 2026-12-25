@@ -52,8 +52,10 @@ class TreeView(private val host: Host) : javax.swing.JPanel(null) {
         /** How far each tip was moved so that icons never touch. The strand bends towards it over its whole length. */
         private val moved = HashMap<String, Point2D.Double>()
         private fun bend(a: String, t: Double, depth: Int = 0): Point2D.Double {
+            // Whoever has not done anything yet is not drawn, though others may hang below it.
+            val me = seats.firstOrNull { it.handle == a } ?: return NONE
             val b = begin(a); val p = up[a]; val from = if (p == null || depth > 20 || p !in angle) NONE else bend(p, b, depth + 1); val own = moved[a] ?: NONE
-            val x = ((t - b) / max(.01, end(seats.first { it.handle == a }) - b)).coerceIn(0.0, 1.0); val k = x * x * (3 - 2 * x)
+            val x = ((t - b) / max(.01, end(me) - b)).coerceIn(0.0, 1.0); val k = x * x * (3 - 2 * x)
             return Point2D.Double(from.x + (own.x - from.x) * k, from.y + (own.y - from.y) * k)
         }
         fun at(a: String, t: Double, off: Double = 0.0): Point2D.Double {

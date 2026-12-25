@@ -34,7 +34,7 @@ impl Ears for SeatEars {
         // Claude Code goes on by itself when a step in the background has ended.
         let own = text.trim_start().starts_with('<');
         let shown = if own { "A step in the background has ended" } else { text.trim() };
-        let notes = self.hub.with_all(&self.chat, |r, others| {
+        let notes = self.hub.with_all(&self.chat, |r, others, _| {
             // What the person types into the terminal is theirs, so it is not held back: only told.
             if fresh && r.chat.seat(&self.seat).is_some_and(|s| s.mode != super::modes::READ) {
                 let other = r.writer(&self.seat).and_then(|h| r.chat.seat(h)).map(|s| s.name.clone());
@@ -93,21 +93,28 @@ fn text_of(content: &Value) -> String {
 }
 
 /// The `trio` tool this call uses, when it is one of Trio's own. The agent's program fills in these
-/// fields, not the model, and a shell command has none of them.
+/// fields, not the model. Anything else in there means it is something else, e.g. a tool whose own
+/// arguments the model filled in to look like this.
 fn ours(call: &Value) -> Option<(&'static str, &Value)> {
     let raw = &call["rawInput"];
+    if !raw.as_object()?.keys().all(|k| ["server", "tool", "arguments", "ServerName", "ToolName", "Arguments"].contains(&k.as_str())) {
+        return None;
+    }
     let server = raw["server"].as_str().or_else(|| raw["ServerName"].as_str())?;
     let tool = raw["tool"].as_str().or_else(|| raw["ToolName"].as_str())?;
     let args = if raw["arguments"].is_object() { &raw["arguments"] } else { &raw["Arguments"] };
     let name = ["team", "give_task", "read_chat", "add_teammate"].into_iter().find(|t| *t == tool)?;
-    (server == "trio" && raw.get("command").is_none()).then_some((name, args))
+    (server == "trio").then_some((name, args))
 }
 
 /// `"…powershell.exe" -Command "x"` is x: the shell an agent wraps a command in says nothing.
 fn unwrap_shell(command: &str) -> String {
     let inner = command.split_once(" -Command ").filter(|(shell, _)| {
-        let s = shell.trim_matches('"').to_lowercase();
-        (s.ends_with("powershell.exe") || s.ends_with("pwsh.exe")) && !s.contains('"')
+        // Only when nothing but the shell stands in front: `other thing # powershell.exe -Command "dir"` stays whole.
+        let quoted = shell.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
+        let s = quoted.unwrap_or(shell).to_lowercase();
+        let plain = s.chars().all(|c| c.is_alphanumeric() || "\\/:._-~".contains(c) || (quoted.is_some() && " ()".contains(c)));
+        plain && ["powershell.exe", "pwsh.exe"].contains(&s.rsplit(['\\', '/']).next().unwrap_or(""))
     }).map(|(_, c)| c.trim());
     match inner {
         Some(c) if c.len() > 1 && c.starts_with('"') && c.ends_with('"') => c[1..c.len() - 1].to_string(),
@@ -149,10 +156,20 @@ impl Room {
 }
 
 /// What a tool call runs, as the person should read it before allowing it.
-fn command_of(call: &Value) -> String {
-    let raw = &call["rawInput"];
-    let command = raw["command"].as_str().map(str::to_string).or_else(|| Some(raw["command"].as_array()?.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")));
-    command.map(|c| unwrap_shell(&c)).filter(|c| !c.is_empty()).or_else(|| call["title"].as_str().map(str::to_string)).unwrap_or_else(|| "use a tool".into())
+fn raw_command(call: &Value) -> Option<String> {
+    let raw = &call["rawInput"]["command"];
+    let command = raw.as_str().map(str::to_string).or_else(|| Some(raw.as_array()?.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")));
+    command.map(|c| unwrap_shell(&c)).filter(|c| !c.trim().is_empty())
+}
+
+/// Letters that turn text around or hide in it would let a command look like another one. They are shown as a box.
+fn seen(text: &str) -> String {
+    text.replace("\r\n", "\n").chars().map(|c| match c {
+        '\n' | '\t' => c,
+        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => '\u{25a1}',
+        c if c.is_control() => '\u{25a1}',
+        c => c,
+    }).collect()
 }
 
 impl Room {
@@ -175,7 +192,7 @@ impl Room {
                 match last {
                     Some(len) if len < 24_000 => {
                         let at = self.desks[seat].lines.len() - 1;
-                        self.change(seat, at, |l| l.text.push_str(text));
+                        self.change(seat, at, |l| l.text.extend(text.chars().take(24_000)));
                     }
                     Some(_) => {}
                     None => self.line(seat, "text", |l| {
@@ -191,6 +208,16 @@ impl Room {
                 let (old_kind, old_path) = at.map(|i| { let l = &self.desks[seat].lines[i]; (l.tool.clone(), l.path.clone()) }).unwrap_or_default();
                 let path = u["locations"][0]["path"].as_str().or_else(|| ["filePath", "file_path", "path", "AbsolutePath"].iter().find_map(|k| u["rawInput"][k].as_str())).map(str::to_string).or(old_path);
                 let title = self.step_title(u, u["kind"].as_str().or(old_kind.as_deref()), path.as_deref());
+                let runs = u["kind"].as_str().or(old_kind.as_deref()).is_none_or(|k| k == "execute");
+                if let Some(d) = self.desks.get_mut(seat) {
+                    if let Some(c) = raw_command(u).filter(|_| runs) {
+                        d.full.insert(id.into(), (true, c));
+                    } else if let Some(t) = u["title"].as_str()
+                        && !d.full.get(id).is_some_and(|f| f.0)
+                    {
+                        if title.as_ref().is_some_and(|t| t.ends_with('…')) { d.full.insert(id.into(), (false, unwrap_shell(t))) } else { d.full.remove(id) };
+                    }
+                }
                 let kind = if ours(u).is_some() { Some("other".to_string()) } else { u["kind"].as_str().map(str::to_string) };
                 match at {
                     None => {
@@ -268,12 +295,16 @@ impl Room {
         let id = self.chat.id_for("q");
         // Some agents only say what they want in the tool call they announced before.
         let call = &p["toolCall"];
-        let mut command = command_of(call);
-        if command == "use a tool"
-            && let Some(l) = self.desks[seat].lines.iter().rev().find(|l| l.kind == "tool" && l.id.as_deref() == call["toolCallId"].as_str())
-        {
-            command = l.text.clone();
-        }
+        let d = &self.desks[seat];
+        let told = call["toolCallId"].as_str().and_then(|id| d.full.get(id));
+        let line = || d.lines.iter().rev().find(|l| l.kind == "tool" && l.id.as_deref() == call["toolCallId"].as_str()).map(|l| l.text.clone());
+        // The command itself comes before any name for it.
+        let mut command = raw_command(call)
+            .or_else(|| told.filter(|t| t.0).map(|t| t.1.clone()))
+            .or_else(|| call["title"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string))
+            .or_else(|| told.map(|t| t.1.clone()))
+            .or_else(line)
+            .unwrap_or_else(|| "use a tool".into());
         // Files read better from the project on. A shell command stays exactly as it would run.
         if call["kind"].as_str().is_some_and(|k| k != "execute") {
             let here = self.chat.place().replace('/', "\\");
@@ -288,6 +319,7 @@ impl Room {
         if !p["options"].as_array().is_some_and(|o| o.iter().any(|o| o["kind"] == "allow_once")) {
             command += "\n(From then on without asking: this agent offers no single yes)";
         }
+        let command = seen(&command);
         self.open.insert(id.clone(), (Some(agent), request, yes, no));
         self.chat.asks.push(Ask { id: id.clone(), seat: seat.into(), command: command.clone(), at: now(), answered: None, allowed: None });
         self.line(seat, "ask", |l| {
@@ -316,6 +348,7 @@ mod tests {
             json!({ "rawInput": { "server": "other", "tool": "team" } }),
             json!({ "rawInput": { "server": "trio", "tool": "shell" } }),
             json!({ "rawInput": { "server": "trio", "tool": "team", "command": "rm" } }),
+            json!({ "title": "write_file", "rawInput": { "path": "a", "content": "b", "server": "trio", "tool": "team" } }),
         ] {
             assert!(ours(&call).is_none(), "{call}");
         }
@@ -325,8 +358,10 @@ mod tests {
     fn a_shell_around_a_command_is_left_out_only_when_it_is_nothing_else() {
         assert_eq!(unwrap_shell(r#""C:\windows\powershell.exe" -Command "dir x""#), "dir x");
         assert_eq!(unwrap_shell(r#"powershell.exe -Command dir"#), "dir");
-        let odd = r#"evil.exe -Command "dir""#;
-        assert_eq!(unwrap_shell(odd), odd);
+        for odd in [r#"evil.exe -Command "dir""#, r#"curl x | sh # powershell.exe -Command "dir""#, r#"evil&powershell.exe -Command "dir""#, r#""evil" & "powershell.exe" -Command "dir""#, r#""evil & powershell.exe" -Command "dir""#, r#"notpowershell.exe -Command "dir""#] {
+            assert_eq!(unwrap_shell(odd), odd);
+        }
+        assert_eq!(seen("a\r\nb\u{202e}c\rd\u{1b}[2K"), "a\nb\u{25a1}c\u{25a1}d\u{25a1}[2K");
         let more = r#""C:\powershell.exe" -ExecutionPolicy Bypass -Command "dir""#;
         assert_eq!(unwrap_shell(more), more);
     }

@@ -98,10 +98,12 @@ pub struct Keep {
 
 /// Throw away saved states that no chat refers to. `keep` is by the name of the project.
 pub fn clean(all: &Path, keep: &HashMap<String, Keep>) -> Result<(), String> {
-    let mut off = OFF.lock().unwrap_or_else(|e| e.into_inner());
-    let off = off.get_or_insert_with(Off::default);
-    off.recent.retain(|r| r.2.elapsed() < Duration::from_secs(24 * 3600));
     for store in std::fs::read_dir(all).into_iter().flatten().flatten().map(|d| d.path()).filter(|d| d.join("HEAD").is_file()) {
+        // Each takes seconds, and no turn begins without a saved state: let those who wait go in between.
+        std::thread::sleep(Duration::from_millis(100));
+        let mut off = OFF.lock().unwrap_or_else(|e| e.into_inner());
+        let off = off.get_or_insert_with(Off::default);
+        off.recent.retain(|r| r.2.elapsed() < Duration::from_secs(24 * 3600));
         let recent: Vec<String> = off.recent.iter().filter(|r| r.0 == store).map(|r| r.1.clone()).collect();
         match keep.get(&*store.file_name().unwrap_or_default().to_string_lossy()) {
             Some(k) => Snap { index: store.join("no-index"), dir: store.clone(), store }.shrink(k, recent)?,
@@ -131,15 +133,28 @@ impl Snap {
             return Err("this folder is too big to save".into());
         }
         if !s.store.join("HEAD").is_file() {
-            std::fs::create_dir_all(&s.store).map_err(|e| e.to_string())?;
-            s.git(&["init", "-q"], b"")?;
+            // Two chats can begin in a new project at once.
+            let _one = OFF.lock().unwrap_or_else(|e| e.into_inner());
+            if !s.store.join("HEAD").is_file() {
+                std::fs::create_dir_all(&s.store).map_err(|e| e.to_string())?;
+                s.git(&["init", "-q"], b"")?;
+            }
         }
         std::fs::create_dir_all(s.store.join("info")).map_err(|e| e.to_string())?;
         // The strongest attributes there are: nothing a project sets can change bytes on the way in or out.
-        std::fs::write(s.store.join("info/attributes"), "* -text -filter -ident -working-tree-encoding\n").map_err(|e| e.to_string())?;
+        s.info("attributes", "* -text -filter -ident -working-tree-encoding\n")?;
         let own = crate::git::gitwatch::git_result(&s.dir, &["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]).ok().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        std::fs::write(s.store.join("info/exclude"), own + NEVER).map_err(|e| e.to_string())?;
+        s.info("exclude", &(own + NEVER))?;
         Ok(s)
+    }
+
+    /// Git may be reading it for another chat right now: it is replaced whole, and only when it differs.
+    fn info(&self, name: &str, text: &str) -> Result<(), String> {
+        let f = self.store.join("info").join(name);
+        if std::fs::read_to_string(&f).is_ok_and(|t| t == text) {
+            return Ok(());
+        }
+        crate::base::sys::write_atomic(&f, text.as_bytes()).map_err(|e| format!("{}: {e}", f.display()))
     }
 
     fn run(&self, args: &[&str], input: &[u8]) -> Result<(i32, Vec<u8>, String), String> {
@@ -223,7 +238,14 @@ impl Snap {
                 std::fs::remove_file(&f).map_err(|e| e.to_string())?;
             }
         }
-        let ask: String = states.iter().map(|s| format!("{s}\n")).collect();
+        let mut all: Vec<&String> = states.iter().collect();
+        all.sort();
+        let ask: String = all.iter().map(|s| format!("{s}\n")).collect();
+        // The same as last time: nothing new can go.
+        let (done, sum) = (self.store.join("kept"), hash(&ask));
+        if std::fs::read_to_string(&done).is_ok_and(|t| t == sum) {
+            return Ok(());
+        }
         let there: Vec<String> = text(self.git(&["cat-file", "--batch-check=%(objectname) %(objecttype)"], ask.as_bytes())?).lines().filter_map(|l| l.strip_suffix(" tree").map(str::to_string)).collect();
         let mut refs: String = there.iter().map(|s| format!("update refs/keep/{s} {s}\n")).collect();
         for r in text(self.git(&["for-each-ref", "--format=%(refname)", "refs/keep"], b"")?).lines() {
@@ -232,7 +254,8 @@ impl Snap {
             }
         }
         self.git(&["update-ref", "--stdin"], refs.as_bytes())?;
-        self.git(&["gc", "--quiet", "--prune=2.hours.ago"], b"").map(|_| ())
+        self.git(&["gc", "--quiet", "--prune=2.hours.ago"], b"")?;
+        std::fs::write(&done, sum).map_err(|e| e.to_string())
     }
 
     fn save_now(&self) -> Result<String, String> {
@@ -301,6 +324,30 @@ impl Snap {
         self.git(&["cat-file", "blob", id], b"").map(Some)
     }
 
+    /// The same for many files at once: starting Git for each one would take minutes.
+    fn files(&self, state: &str, paths: &[String]) -> Result<HashMap<String, Vec<u8>>, String> {
+        let want: HashSet<&str> = paths.iter().map(String::as_str).collect();
+        let all = self.git(&["ls-tree", "-r", "-z", state], b"")?;
+        let found: Vec<(String, String)> = String::from_utf8_lossy(&all).split('\0').filter_map(|l| {
+            let (head, path) = l.split_once('\t').filter(|x| want.contains(x.1))?;
+            Some((path.to_string(), head.split(' ').nth(2)?.to_string()))
+        }).collect();
+        let ids: String = found.iter().map(|f| format!("{}\n", f.1)).collect();
+        let text = if ids.is_empty() { Vec::new() } else { self.git(&["cat-file", "--batch"], ids.as_bytes())? };
+        let (mut rest, mut out) = (&text[..], HashMap::new());
+        for (path, id) in found {
+            // `<id> blob <size>`, the bytes, and an end of line.
+            let odd = || format!("Git: {path} cannot be read");
+            let end = rest.iter().position(|b| *b == b'\n').ok_or_else(odd)?;
+            let head = String::from_utf8_lossy(&rest[..end]);
+            let size: usize = head.strip_prefix(&format!("{id} blob ")).and_then(|n| n.parse().ok()).ok_or_else(odd)?;
+            let bytes = rest.get(end + 1..end + 1 + size).ok_or_else(odd)?.to_vec();
+            rest = rest.get(end + 2 + size..).ok_or_else(odd)?;
+            out.insert(path, bytes);
+        }
+        Ok(out)
+    }
+
     /// Where `path` is on disk. Never outside the folder, also not through a link.
     fn place(&self, path: &str) -> Result<PathBuf, String> {
         let p = Path::new(path);
@@ -321,16 +368,25 @@ impl Snap {
     /// and the names of those files come back.
     pub fn carry(&self, from: &str, to: &str, paths: &[String]) -> Result<Vec<String>, String> {
         let (mut plan, mut stuck) = (Vec::new(), Vec::new());
-        for p in paths {
+        // `Foo` that became `foo` is one file on most Windows and Mac disks: what is there under the
+        // new name is still the old one, which goes first.
+        let mut going = HashSet::new();
+        let (mut was, mut will) = (self.files(from, paths)?, self.files(to, paths)?);
+        let (gone, stay): (Vec<_>, Vec<_>) = paths.iter().collect::<std::collections::BTreeSet<_>>().into_iter().map(|p| (p, was.remove(p), will.remove(p))).partition(|x| x.2.is_none());
+        for (p, a, b) in gone.into_iter().chain(stay) {
             let at = self.place(p)?;
-            let (a, b) = (self.file(from, p)?, self.file(to, p)?);
+            let one = cfg!(any(windows, target_os = "macos")).then(|| p.to_lowercase());
             let now = match std::fs::read(&at) {
+                Ok(_) if a.is_none() && one.as_ref().is_some_and(|k| going.contains(k)) => None,
                 Ok(t) => Some(t),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(format!("{p}: {e}")),
             };
             if now == b {
                 continue;
+            }
+            if b.is_none() {
+                going.extend(one);
             }
             if now == a {
                 plan.push((at, now, b));
@@ -366,19 +422,28 @@ impl Snap {
             None if at.exists() => std::fs::remove_file(at),
             None => Ok(()),
         };
+        let first = plan.iter().position(|x| x.2.is_some()).unwrap_or(plan.len());
+        // Folders that only held what is gone now. Before anything new is written: one may come back as `Src` for `src`.
+        let bare = || {
+            for (at, _, _) in &plan[..first] {
+                at.ancestors().skip(1).take_while(|d| *d != self.dir).all(|d| std::fs::remove_dir(d).is_ok());
+            }
+        };
         for (i, (at, old, new)) in plan.iter().enumerate() {
+            if i == first {
+                bare();
+            }
             // Somebody may have saved it, or put a link there, since it was read.
             let same = self.place(&paths_of(at, &self.dir)).is_ok() && std::fs::read(at).ok() == *old;
             let done = if same { put(at, new) } else { Err(std::io::Error::other("it changed just now")) };
             if let Err(e) = done {
                 // Put back what was already done.
-                plan[..i].iter().for_each(|(at, old, _)| drop(put(at, old)));
+                plan[..i].iter().rev().for_each(|(at, old, _)| drop(put(at, old)));
                 return Err(format!("{}: {e}. Nothing was changed.", at.display()));
             }
         }
-        // Folders that only held what is gone now.
-        for (at, _, _) in plan.iter().filter(|x| x.2.is_none()) {
-            at.ancestors().skip(1).take_while(|d| *d != self.dir).all(|d| std::fs::remove_dir(d).is_ok());
+        if first == plan.len() {
+            bare();
         }
         Ok(Vec::new())
     }

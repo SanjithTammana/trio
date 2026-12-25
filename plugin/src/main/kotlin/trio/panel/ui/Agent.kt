@@ -136,13 +136,13 @@ class HoverCard(private val host: Host) {
         }
         val task = s.tasks.lastOrNull { it.seat == a.handle && it.startedAt != null } ?: s.tasks.lastOrNull { it.seat == a.handle }
         part("Task", task?.goal?.replaceFirstChar { it.uppercase() } ?: "None yet")
-        if (asking != null) part("Needs you", "! Wants to run: ${asking.command}", Look.ask) else part("Now", now.text.replaceFirstChar { it.uppercase() })
+        if (asking != null) part("Needs you", "! Wants to run: ${brief(asking.command, 200)}", Look.ask) else part("Now", now.text.replaceFirstChar { it.uppercase() })
         val steps = log.mapNotNull { when (it) { is Entry.Step -> it.text to it.ok; is Entry.Loop -> "${it.text}, ${it.count} times" to it.ok; else -> null } }.takeLast(3)
         if (steps.isNotEmpty()) {
             b.add(Plain("Last steps").apply { font = Look.small; foreground = Look.dim; border = JBUI.Borders.emptyTop(5) })
             for ((t, ok) in steps) b.add(Plain(t, Mark(if (ok == null) "point" else if (ok) "check" else "x", 14), SwingConstants.LEFT).apply { iconTextGap = px(5); minimumSize = Dimension(0, 0) })
         }
-        log.filterIsInstance<Entry.Message>().lastOrNull { it.from == a.handle }?.let { part("Last message", it.text) }
+        log.filterIsInstance<Entry.Message>().lastOrNull { it.from == a.handle }?.let { part("Last message", Marks.first(it.text, 400)) }
     }
 
     /** What the card says, for tests. */

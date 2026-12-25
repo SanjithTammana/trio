@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -32,8 +33,10 @@ const PLAIN: &str = "sonnet";
 
 #[derive(Default)]
 struct State {
-    write: Option<Box<dyn Write + Send>>,
-    master: Option<Box<dyn MasterPty + Send>>,
+    /// What is typed goes to a thread of its own, and how many pieces that has not written yet.
+    write: Option<Sender<String>>,
+    unwritten: Arc<AtomicUsize>,
+    master: Option<Arc<Mutex<Box<dyn MasterPty + Send>>>>,
     kill: Option<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
     size: (u16, u16),
     screen: VecDeque<u8>,
@@ -44,6 +47,8 @@ struct State {
     gone: bool,
     /// Ended by Trio: it does not come back.
     over: bool,
+    /// Ended by Trio to start it again at once: its windows stay.
+    again: bool,
     model: Option<String>,
     /// The session as Claude Code names it now; `/clear` starts another.
     session: Option<String>,
@@ -62,6 +67,8 @@ struct State {
     /// Its open questions: tool, input, answer.
     asks: HashMap<u64, (String, Value, Option<Option<bool>>)>,
     next: u64,
+    /// Counts its programs: one that takes long to end must not touch what belongs to the next.
+    run: u64,
 }
 
 impl State {
@@ -106,7 +113,7 @@ impl Claude {
     }
 
     /// The hooks, the team tools and what needs no question, for this session only.
-    fn files(&self, tools: &Value) -> Result<(PathBuf, PathBuf), String> {
+    fn files(&self, tools: &Value) -> Result<[PathBuf; 3], String> {
         let dir = store::home()?.join("claude");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let t = &tools[0];
@@ -118,9 +125,16 @@ impl Claude {
         }
         // The same program and seat, as a hook.
         args[1] = json!("hook");
+        let file = format!("{}-{}", self.file, crate::base::ids::uuid_v4());
         let word = |i: usize| t["args"][i].as_str().unwrap_or("");
         let (port, key) = super::wire::key("hook", word(3), word(5));
-        args.as_array_mut().ok_or("no arguments")?.extend([json!("--port"), json!(port.to_string()), json!("--key"), json!(key)]);
+        let put = |name: String, text: &str| {
+            let f = dir.join(name);
+            // Only for this person to read.
+            crate::base::sys::write_atomic(&f, text.as_bytes()).map(|()| f.clone()).map_err(|e| format!("{}: {e}", f.display()))
+        };
+        let pass = put(format!("{file}.pass"), &format!("{port} {key}"))?;
+        args.as_array_mut().ok_or("no arguments")?.extend([json!("--pass"), json!(pass)]);
         let hook = |wait: u32| json!([{ "hooks": [{ "type": "command", "command": t["command"], "args": args, "timeout": wait }] }]);
         let mut hooks = serde_json::Map::new();
         for e in ["SessionStart", "UserPromptSubmit", "MessageDisplay", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied", "Stop", "StopFailure", "Interrupt"] {
@@ -129,14 +143,11 @@ impl Claude {
         hooks.insert("PermissionRequest".into(), hook(86_400));
         // It asks in the chat, in words, where the person sees it: not in a menu only the terminal has.
         let settings = json!({ "hooks": hooks, "permissions": { "allow": ["mcp__trio"], "deny": ["AskUserQuestion", "ExitPlanMode"] } });
-        let put = |name: String, v: &Value| {
-            let f = dir.join(name);
-            std::fs::write(&f, v.to_string()).map(|()| f.clone()).map_err(|e| format!("{}: {e}", f.display()))
-        };
-        Ok((put(format!("{}.json", self.file), &settings)?, put(format!("{}.tools.json", self.file), &team)?))
+        Ok([put(format!("{file}.json"), &settings.to_string())?, put(format!("{file}.tools.json"), &team.to_string())?, pass])
     }
 
-    fn open(self: &Arc<Self>, args: &[String]) -> Result<(), String> {
+    /// `files` go when it ends. With `again`, windows stay open when it ends: another try follows.
+    fn open(self: &Arc<Self>, args: &[String], files: [PathBuf; 3], again: bool) -> Result<(), String> {
         let program = program().ok_or("Claude Code is not installed on this computer")?;
         let mut c = CommandBuilder::new(program);
         c.args(args);
@@ -155,10 +166,26 @@ impl Claude {
         let mut child = pair.slave.spawn_command(c).map_err(|e| format!("Claude Code could not start: {e}"))?;
         drop(pair.slave);
         let mut read = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        s.write = Some(pair.master.take_writer().map_err(|e| e.to_string())?);
-        s.master = Some(pair.master);
+        let mut to = pair.master.take_writer().map_err(|e| e.to_string())?;
+        // A terminal whose program does not read makes whoever writes to it wait, and resizing or closing
+        // one waits for what it shows to be read. So nobody does any of that while holding the state.
+        let (write, typed) = channel::<String>();
+        let left = Arc::new(AtomicUsize::new(0));
+        s.unwritten = left.clone();
+        std::thread::spawn(move || {
+            while let Ok(t) = typed.recv() {
+                if to.write_all(t.as_bytes()).and_then(|()| to.flush()).is_err() {
+                    return;
+                }
+                left.fetch_sub(1, Ordering::Relaxed);
+            }
+        });
+        s.write = Some(write);
+        s.master = Some(Arc::new(Mutex::new(pair.master)));
         s.kill = Some(child.clone_killer());
-        (s.up, s.gone, s.busy, s.sent, s.ended) = (false, false, false, None, None);
+        (s.up, s.gone, s.busy, s.sent, s.ended, s.again) = (false, false, false, None, None, again);
+        s.run += 1;
+        let run = s.run;
         drop(s);
         let me = self.clone();
         std::thread::spawn(move || {
@@ -175,14 +202,22 @@ impl Claude {
             let _ = child.wait();
             // What it still writes comes first.
             std::thread::sleep(Duration::from_millis(200));
+            // They can hold keys, and nobody reads them any more.
+            files.iter().for_each(|f| drop(std::fs::remove_file(f)));
             let mut s = me.lock();
+            if s.run != run {
+                return;
+            }
             s.gone = true;
             // Dropping the terminal ends its reader too.
-            (s.write, s.master, s.kill) = (None, None, None);
+            let ended = (s.write.take(), s.master.take(), s.kill.take());
             s.asks.values_mut().for_each(|a| a.2 = Some(None));
-            s.windows.clear();
+            if !std::mem::take(&mut s.again) {
+                s.windows.clear();
+            }
             drop(s);
             me.turned.notify_all();
+            drop(ended);
         });
         Ok(())
     }
@@ -207,12 +242,16 @@ impl Claude {
         for _ in 0..5 {
             let before = self.lock().drawn.0;
             self.type_in(&format!("\u{1b}[200~{text}\u{1b}[201~"));
-            let at = Instant::now();
+            let mut at = Instant::now();
             while at.elapsed() < Duration::from_millis(1500) {
                 nap();
                 let s = self.lock();
                 if s.gone || s.over {
                     return;
+                }
+                // Not even there yet: pasting it again would only send it twice.
+                if s.unwritten.load(Ordering::Relaxed) > 0 {
+                    at = Instant::now();
                 }
                 if s.drawn.0 != before {
                     drop(s);
@@ -225,8 +264,10 @@ impl Claude {
     }
 
     fn type_in(&self, text: &str) {
-        if let Some(w) = self.lock().write.as_mut() {
-            let _ = w.write_all(text.as_bytes()).and_then(|()| w.flush());
+        let s = self.lock();
+        if let Some(w) = &s.write {
+            s.unwritten.fetch_add(1, Ordering::Relaxed);
+            let _ = w.send(text.into());
         }
     }
 
@@ -241,8 +282,13 @@ impl Claude {
         let to = (cols.clamp(20, 500), rows.clamp(5, 300));
         if s.size != to {
             s.size = to;
-            if let Some(m) = &s.master {
-                let _ = m.resize(PtySize { cols: to.0, rows: to.1, pixel_width: 0, pixel_height: 0 });
+            let master = s.master.clone();
+            drop(s);
+            if let Some(m) = master {
+                let m = m.lock().unwrap_or_else(|e| e.into_inner());
+                // It may have changed again while another window did the same.
+                let (cols, rows) = self.lock().size;
+                let _ = m.resize(PtySize { cols, rows, pixel_width: 0, pixel_height: 0 });
             }
         }
     }
@@ -306,11 +352,14 @@ impl Claude {
                     s.busy = true;
                 } else {
                     let fresh = !s.busy;
-                    if fresh {
-                        (s.busy, s.begun, s.ended) = (true, true, None);
+                    s.busy = true;
+                    // The turn of what was typed before may not have looked at its end yet.
+                    let first = fresh && !s.begun;
+                    if first {
+                        (s.begun, s.ended) = (true, None);
                     }
                     drop(s);
-                    if !self.ears.typed(prompt, fresh) && fresh {
+                    if !self.ears.typed(prompt, fresh) && first {
                         // No turn waits for this one, so the next message must not take it for its own.
                         self.lock().begun = false;
                     }
@@ -418,33 +467,24 @@ impl Claude {
 
 impl Agent for Claude {
     fn session(self: Arc<Self>, earlier: Option<&str>, tools: Value, wanted: Option<&str>) -> Result<Session, String> {
-        let (settings, team) = self.files(&tools)?;
         let mode = match self.mode.as_str() {
             modes::READ => "plan",
             modes::AUTO => "auto",
             _ => "default",
         };
-        // Only a model the person picked may be a metered one.
-        let own = |m: Option<&str>| {
-            let mut wake = vec!["claude".to_string()];
-            wake.extend(m.into_iter().flat_map(|m| ["--model".to_string(), m.to_string()]));
-            crate::agents::metered::check_at(&wake, &[], Some(std::path::Path::new(&self.cwd))).is_ok()
-        };
         let mut model = wanted.map(str::to_string);
         let mut moved = None;
-        if model.is_none() && !own(None) {
-            model = Some(PLAIN.into());
-            moved = Some(format!("Using {PLAIN} instead of your default, which is a metered model."));
-        }
         let mut from = earlier.map(str::to_string);
         for _ in 0..4 {
             let id = from.clone().unwrap_or_else(crate::base::ids::uuid_v4);
+            let files = self.files(&tools)?;
+            let [settings, team, _] = &files;
             let mut args = vec!["--settings".to_string(), settings.display().to_string(), "--mcp-config".into(), team.display().to_string(), "--permission-mode".into(), mode.into()];
             args.extend([if from.is_some() { "--resume" } else { "--session-id" }.to_string(), id.clone()]);
             args.extend(model.iter().flat_map(|m| ["--model".to_string(), m.clone()]));
             // The person's own additions, as Air has them for its terminal agents.
             args.extend(std::env::var("TRIO_CLAUDE_ARGS").unwrap_or_default().split_whitespace().map(str::to_string));
-            self.open(&args)?;
+            self.open(&args, files, from.is_some())?;
             if !self.ready()? {
                 // It ended before it was ready: an old session that is gone, or the person left it.
                 if from.take().is_some() {
@@ -452,10 +492,17 @@ impl Agent for Claude {
                 }
                 return Err(format!("{NAME} was closed before it was ready. Open its terminal and see what it asks."));
             }
-            let on = self.lock().model.clone();
-            if wanted.is_none() && model.is_none() && on.as_deref().is_some_and(|m| crate::agents::metered::family(m).is_some()) {
-                moved = Some(format!("Using {PLAIN} instead of {}, which is a metered model.", on.unwrap_or_default()));
+            let on = {
+                let mut s = self.lock();
+                s.again = false;
+                s.model.clone()
+            };
+            // Only a model the person picked may be a metered one. It says which it is on once it is up,
+            // before it was asked anything.
+            if wanted.is_none() && model.is_none() && on.as_deref().is_none_or(|m| crate::agents::metered::family(m).is_some()) {
+                moved = Some(on.map_or_else(|| format!("Using {PLAIN}: Claude Code did not say which model it is set to."), |on| format!("Using {PLAIN} instead of {on}, which is a metered model.")));
                 model = Some(PLAIN.into());
+                self.lock().again = true;
                 self.close();
                 continue;
             }
@@ -534,6 +581,7 @@ impl Agent for Claude {
     fn stop(&self) {
         self.lock().over = true;
         self.close();
+        self.lock().windows.clear();
         self.turned.notify_all();
     }
 

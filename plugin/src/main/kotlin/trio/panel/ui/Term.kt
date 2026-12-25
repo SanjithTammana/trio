@@ -33,11 +33,15 @@ class TerminalTab(private val project: Project, private val room: Room, private 
     private fun say(text: String, again: Boolean) { removeAll(); add(centred(*listOfNotNull<javax.swing.JComponent>(Plain(text, SwingConstants.CENTER).apply { foreground = Look.dim }, if (again) JButton("Open Again").apply { addActionListener { connect() } } else null).toTypedArray())); revalidate(); repaint() }
     private fun ui(f: () -> Unit) = ApplicationManager.getApplication().invokeLater({ if (!gone) f() }, project.disposed)
 
+    private var turn = 0
     private fun connect() {
+        val mine = ++turn
         shown?.let { Disposer.dispose(it) }; shown = null; widget = null; say("Opening the terminal…", false)
         AppExecutorUtil.getAppExecutorService().execute {
             val s = try { service<Engine>().terminal(room.id, seat) } catch (e: Exception) { ui { say(e.message ?: "Trio is not running", true) }; return@execute }
-            ui {
+            ApplicationManager.getApplication().invokeLater {
+                // Closed, or asked for again, while it was connecting: nobody would ever end this line.
+                if (gone || project.isDisposed || mine != turn) { AppExecutorUtil.getAppExecutorService().execute { runCatching { s.close() } }; return@invokeLater }
                 val here = Disposer.newDisposable(this); shown = here
                 val w = JBTerminalWidget(project, JBTerminalSystemSettingsProviderBase(), here); widget = w
                 w.start(Line(s) { ui { if (shown === here) say("The terminal is closed. Your next message or this button starts it again.", true) } })

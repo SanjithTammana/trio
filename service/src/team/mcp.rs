@@ -210,8 +210,13 @@ pub fn claude(cwd: &str, given: &[Value]) -> Map<String, Value> {
     chosen(cwd, given).into_iter().filter(|(from, ..)| *from != Some(itself(super::claude::KEY))).map(|(from, name, mut d)| {
         if from.is_none() {
             d = if d["url"].is_string() { json!({ "type": d["type"].as_str().unwrap_or("http"), "url": d["url"], "headers": list(&d["headers"]) }) } else { json!({ "command": d["command"], "args": d["args"], "env": list(&d["env"]) }) };
-        } else if d["url"].is_string() && !d["type"].is_string() {
-            d["type"] = json!("http");
+        } else if let Some(url) = d["url"].as_str().or(d["serverUrl"].as_str()).map(str::to_string) {
+            if !d["type"].is_string() {
+                d["type"] = json!("http");
+            }
+            // Antigravity's name for it.
+            d["url"] = json!(url);
+            d.as_object_mut().map(|o| o.remove("serverUrl"));
         }
         (name, d)
     }).collect()
@@ -273,13 +278,14 @@ impl Hub {
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             crate::base::sys::write_atomic(&dir.join("tools.json"), json!({ "on": all }).to_string().as_bytes()).map_err(|e| e.to_string())?;
         }
+        let mut idle = Vec::new();
         for d in self.lock().rooms.values_mut().flat_map(|r| r.desks.values_mut()) {
-            if d.working {
-                d.renew = true;
-            } else if let Some(a) = d.agent.take() {
-                a.stop();
+            d.renew |= d.working;
+            if !d.working {
+                idle.extend(d.agent.take());
             }
         }
+        idle.iter().for_each(|a| a.stop());
         Ok(())
     }
 

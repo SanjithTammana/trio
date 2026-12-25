@@ -33,8 +33,10 @@ class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
             add(Plain("${seat?.name ?: first.seat} " + asks(first.command)))
             val cut = brief(first.command)
             add(Code(cut).apply { toolTipText = tip(first.command) })
-            if (cut != shown(first.command)) add(JButton("Show All").apply { isOpaque = false; addActionListener { all(this, first.command) } })
-            add(JButton("Allow Once").apply { isOpaque = false; addActionListener { host.source.answer(first.id, true) } })
+            // A line that is not cut here can still be wider than the panel.
+            if (cut != shown(first.command) || cut.length > 40) add(JButton("Show All").apply { isOpaque = false; addActionListener { all(this, first.command) } })
+            // Some agents offer no single yes; the service says so at the end.
+            add(JButton(if (first.command.endsWith(FOR_GOOD)) "Allow From Now On" else "Allow Once").apply { isOpaque = false; addActionListener { host.source.answer(first.id, true) } })
             add(JButton("Reject").apply { isOpaque = false; addActionListener { host.source.answer(first.id, false) } })
             if (open.size > 1) add(Plain("${open.size - 1} more").apply { foreground = Look.dim })
         }
@@ -42,6 +44,8 @@ class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
         if (hadFocus) SwingUtilities.invokeLater { requestFocusInWindow() }
     }
 }
+
+private const val FOR_GOOD = "this agent offers no single yes)"
 
 /** The first line of a command as it is, and how much more there is. */
 internal fun brief(command: String, most: Int = 90): String {
@@ -92,11 +96,11 @@ class MessageBox(hint: String, name: String, attach: (String, (String) -> Unit) 
     init {
         isOpaque = false; border = JBUI.Borders.compound(JBUI.Borders.customLineTop(Look.line), JBUI.Borders.empty(6, 8))
         val files = Attached(field, attach)
-        val go = {
+        val go = { files.ready {
             val typed = field.text; val with = files.take(); val all = (listOf(typed.trim()) + with).filter { it.isNotEmpty() }.joinToString("\n\n")
             // What did not arrive comes back, unless you wrote something else by then.
             if (all.isNotEmpty()) { field.text = ""; send(all) { if (field.text.isEmpty()) field.text = typed; files.give(with) } }
-        }
+        } }
         add(files, BorderLayout.NORTH); add(field, BorderLayout.CENTER); add(centred(TrioPanel.tool("Attach a file", "paperclip") { files.choose() }, TrioPanel.tool("Send", "send", go)), BorderLayout.EAST)
         field.addActionListener { go() }
     }

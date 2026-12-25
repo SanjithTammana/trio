@@ -1,7 +1,6 @@
 //! What an agent says when its plan has run out, and when it is back.
 
-use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone};
-use std::path::{Path, PathBuf};
+use chrono::{DateTime, Datelike, Local, NaiveTime, TimeZone};
 
 /// How long a limit stop lasts when its message names no reset time.
 const COOLDOWN_MIN: i64 = 60;
@@ -17,20 +16,6 @@ pub struct Stop {
     /// Only this agent's model is out (its server answers, but does not serve it): agents on
     /// other models of the same server stay in. Otherwise the whole account is out.
     pub model_only: bool,
-}
-
-/// Claude Code's config folder: `CLAUDE_CONFIG_DIR`, or `~/.claude`.
-fn claude_config() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| Some(crate::base::paths::home()?.join(".claude")))
-}
-
-/// The Claude Code settings files a run in `dir` reads: the user's own, and the two in that very
-/// folder (measured: not those of a folder above it, nor of one given with `--add-dir`). An agent bound
-/// to run in a repo reads what that repo commits there.
-pub fn claude_settings(dir: Option<&Path>) -> Vec<serde_json::Value> {
-    let here = dir.map(|d| d.join(".claude"));
-    let files = claude_config().map(|d| d.join("settings.json")).into_iter().chain(here.iter().flat_map(|d| ["settings.json", "settings.local.json"].map(|f| d.join(f))));
-    files.filter_map(|f| serde_json::from_str(std::fs::read_to_string(f).ok()?.trim_start_matches('\u{feff}')).ok()).collect()
 }
 
 /// A usage-limit stop from a failed run's text, if it names one. The reset time is read from
@@ -109,12 +94,15 @@ fn reset_time(s: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
         w = words.next()?.trim_end_matches([',', '.', ')']);
     }
     let mut t = w.to_string();
+    let mut words = words.map(|n| n.trim_start_matches('(').trim_end_matches([',', '.', ')']));
+    let mut next = words.next();
     if !t.ends_with("am") && !t.ends_with("pm")
-        && let Some(n) = words.next().map(|n| n.trim_end_matches([',', '.', ')']))
-        && (n == "am" || n == "pm")
+        && let Some(n) = next.filter(|n| *n == "am" || *n == "pm")
     {
         t.push_str(n);
+        next = words.next();
     }
+    let utc = next.is_some_and(|n| ["utc", "gmt", "z"].contains(&n));
     let (num, pm) = match (t.strip_suffix("am"), t.strip_suffix("pm")) {
         (Some(x), _) => (x, Some(false)),
         (_, Some(x)) => (x, Some(true)),
@@ -134,20 +122,19 @@ fn reset_time(s: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
         _ => h,
     };
     let time = NaiveTime::from_hms_opt(h, m, 0)?;
+    let make = |d: chrono::NaiveDate| if utc { Some(chrono::Utc.from_utc_datetime(&d.and_time(time)).with_timezone(&Local)) } else { Local.from_local_datetime(&d.and_time(time)).earliest() };
     if let Some(date) = on {
-        return Local.from_local_datetime(&date.and_time(time)).earliest();
+        return make(date);
     }
-    let mut date = now.date_naive();
+    let mut date = if utc { now.with_timezone(&chrono::Utc).date_naive() } else { now.date_naive() };
     if let Some(d) = day {
         while date.weekday() != d {
             date = date.succ_opt()?;
         }
     }
-    let mut at = Local.from_local_datetime(&date.and_time(time)).earliest()?;
-    if at <= now {
-        at += Duration::days(if day.is_some() { 7 } else { 1 });
-    }
-    Some(at)
+    let at = make(date)?;
+    // Days on the calendar: one of them can have 23 or 25 hours.
+    if at <= now { make(date.checked_add_days(chrono::Days::new(if day.is_some() { 7 } else { 1 }))?) } else { Some(at) }
 }
 
 #[cfg(test)]
@@ -169,6 +156,13 @@ mod tests {
         assert_eq!(clock(s.until), "2026-11-24T15:45");
         let s = limit_stop("Error: usage limit reached. Try again at 9:05 AM.", now).unwrap();
         assert_eq!(clock(s.until), "2026-11-25T09:05", "already past today: tomorrow");
+        // In another zone, whatever this computer's is: the next such time, within a day.
+        for text in ["resets 8:15 PM UTC", "resets 8:15pm (UTC)", "resets 20:15 GMT."] {
+            let s = limit_stop(&format!("Usage limit reached, {text}"), now).unwrap();
+            let t = chrono::DateTime::from_timestamp(s.until, 0).unwrap();
+            assert_eq!(t.format("%H:%M").to_string(), "20:15", "{text}");
+            assert!((1..=86_400).contains(&(s.until - now.timestamp())), "{text}");
+        }
         let s = limit_stop("You've hit your weekly limit \u{b7} resets Mon 9am", now).unwrap();
         assert_eq!(clock(s.until), "2026-11-30T09:00");
         let late = Local.with_ymd_and_hms(2026, 11, 24, 23, 58, 0).single().unwrap();

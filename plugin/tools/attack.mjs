@@ -41,8 +41,10 @@ async function drive(lines, ms) { const id = String(1000 + n++); fs.writeFileSyn
 let bad = 0; const no = (t) => { bad++; console.log('FAIL ' + t); };
 const end = Date.now() + 150000; let again = 1; while (!fs.existsSync(at('check/ready')) && Date.now() < end) { await sleep(300); if (!alive() && !fs.existsSync(at('log/idea.log'))) { if (!again--) break; console.log('note: the IDE ended before it began (too little memory?), once more'); await sleep(5000); start(); } }
 if (!fs.existsSync(at('check/ready'))) no('the IDE did not open the project');
+else if (process.argv.includes('--plain')) console.log(await drive(['size 1400 860', 'wait 3000', `plain ${seconds}${process.argv.includes('--cards') ? ' cards' : ''}`, 'wait 1000'], (seconds + 30) * 1000));
 else {
-  console.log(await drive(['size 1400 860', 'show Trio Chats', 'wait 5000', 'agents', 'new own:Alpha', 'wait 3000', 'say WRITE hello.txt hi', 'wait 3000', 'allow', 'wait 3000', 'states', `shotframe ${slash(at('first.png'))}`], 60000) ?? (no('no answer before the attack'), ''));
+  const first = await drive(['size 1400 860', 'show Trio Chats', 'wait 5000', 'agents', 'new own:Alpha', 'wait 3000', 'say WRITE hello.txt hi', 'wait 3000', 'allow', 'wait 3000', 'states', `shotframe ${slash(at('first.png'))}`], 60000);
+  if (first === null) no('no answer before the attack'); else { console.log(first); if (first.includes('FAILED')) no('see FAILED above'); }
   const said = await drive([`attack ${seed} ${seconds}`, `shotframe ${slash(at('after.png'))}`], (seconds + 130) * 1000);
   if (said === null) no('the window did not come back'); else { console.log(said); if (/WRONG|FAILED/.test(said)) no('see WRONG above'); const w = Number(/worst=(\d+)/.exec(said)?.[1]); if (w > 4000) no(`the window stood still for ${w} ms`); }
 }

@@ -62,7 +62,7 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         // Claude Code in a terminal reports to its chat. It must never be held up by Trio.
         Some("hook") => {
             let get = |f: &str| crate::base::text::flag(args, f).ok_or(USAGE.to_string());
-            let _ = tools::hook(&get("--chat")?, &get("--seat")?, &get("--port")?, &get("--key")?);
+            let _ = tools::hook(&get("--chat")?, &get("--seat")?, &get("--pass")?);
             Ok(())
         }
         _ => Err(USAGE.into()),

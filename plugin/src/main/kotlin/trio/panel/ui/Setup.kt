@@ -60,8 +60,8 @@ class SetupView(private val project: Project, private val back: () -> Unit) : JP
             row(if (f["git"].asBoolean) "check" else "alert-circle", "Git", if (f["git"].asBoolean) "Undo and own copies work" else "Not found. Without it there is no undo and no own copy. Install Git, then restart the IDE.", if (f["git"].asBoolean) null else Look.ask)
             row(if (f["node"].asBoolean) "check" else "point", "Node.js", if (f["node"].asBoolean) "Agents that need it can run" else "Not found. Some agents need it.")
             tools?.let(::tools)
-            list.add(JPanel(BorderLayout()).apply { isOpaque = false; border = JBUI.Borders.emptyTop(6); add(Flow(false, 6, 32).apply { add(JButton("Look Again").apply { isOpaque = false; addActionListener { tried.clear(); look(done.isVisible) } }); add(done) }) })
         }
+        list.add(JPanel(BorderLayout()).apply { isOpaque = false; border = JBUI.Borders.emptyTop(6); add(Flow(false, 6, 32).apply { add(JButton("Look Again").apply { isOpaque = false; addActionListener { tried.clear(); look(done.isVisible) } }); add(done) }) })
         list.revalidate(); list.repaint()
     }
 

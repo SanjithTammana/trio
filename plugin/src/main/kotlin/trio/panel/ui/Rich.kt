@@ -45,7 +45,7 @@ class Rich(private val project: Project, private val text: String) : JTextPane()
     private fun plain(to: String) = to.removePrefix("file://").let { if (Regex("/[A-Za-z]:.*").matches(it)) it.drop(1) else it }.let { t -> try { URLDecoder.decode(t.replace("+", "%2B"), Charsets.UTF_8) } catch (_: IllegalArgumentException) { t } }
     private fun go(to: String) {
         if (to.startsWith("https://") || to.startsWith("http://")) { BrowserUtil.browse(to); return }
-        val (path, line) = plain(to).let { t -> Regex("^(.*?)(?:#L|:)(\\d+)$").find(t)?.let { it.groupValues[1] to it.groupValues[2].toInt() - 1 } ?: (t to -1) }
+        val (path, line) = plain(to).let { t -> Regex("^(.*?)(?:#L|:)(\\d+)$").find(t)?.let { it.groupValues[1] to (it.groupValues[2].toIntOrNull() ?: 0) - 1 } ?: (t to -1) }
         // Only files of this project: what an agent links to is its own choice, not yours. Settled before the disk is
         // touched, since only looking at \\\\computer\\share already signs in there.
         val root = java.nio.file.Path.of(project.basePath ?: return).normalize()

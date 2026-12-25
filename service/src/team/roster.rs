@@ -50,7 +50,7 @@ impl Hub {
             // Lines of a removed seat stay with its handle, so a handle is never used twice.
             let k = (1..).find(|k| {
                 let h = if *k == 1 { base.clone() } else { format!("{base}{k}") };
-                !r.desks.contains_key(&h) && h != "trio"
+                !r.desks.contains_key(&h) && !["trio", "you", "all"].contains(&h.as_str())
             }).unwrap_or(1);
             let (handle, name) = if k == 1 { (base, role.clone()) } else { (format!("{base}{k}"), format!("{role} {k}")) };
             r.chat.seats.push(Seat {
@@ -70,26 +70,28 @@ impl Hub {
         if seat == LEAD {
             return Err("A chat needs its lead. Delete the chat instead, or give the lead another agent.".into());
         }
-        self.with(chat, |r| {
+        let ended = self.with(chat, |r| {
             r.chat.seat(seat).ok_or_else(|| format!("There is no {seat}"))?;
             let gone = r.chat.below(seat);
+            let mut ended = Vec::new();
             for h in &gone {
                 r.halt(h);
-                if let Some(a) = r.desks.get_mut(h).and_then(|d| d.agent.take()) {
-                    a.stop();
-                }
+                ended.extend(r.desks.get_mut(h).and_then(|d| d.agent.take()));
             }
             r.chat.seats.retain(|s| !gone.contains(&s.handle));
             r.rev += 1;
             r.touch();
-            Ok(())
-        }).ok_or("That chat is gone")?
+            Ok::<_, String>(ended)
+        }).ok_or("That chat is gone")??;
+        ended.iter().for_each(|a| a.stop());
+        Ok(())
     }
 
     /// `even_so`: also when the chat's copy has work that is not in the project.
     pub fn delete(&self, chat: &str, even_so: bool) -> Result<(), String> {
         let copy = self.chat(chat).and_then(|c| c.copy);
         if copy.is_some() && !even_so {
+            self.with(chat, |r| r.still()).unwrap_or(Ok(()))?;
             match self.review(chat) {
                 Ok((_, f)) if f.is_empty() => match self.unseen(chat) {
                     Ok(u) if u.is_empty() => {}
@@ -100,7 +102,16 @@ impl Hub {
                 Err(e) => return Err(format!("Its copy could not be checked: {e}")),
             }
         }
-        let Some(mut room) = self.lock().rooms.remove(chat) else { return Ok(()) };
+        let Some(mut room) = ({
+            let mut i = self.lock();
+            if let Some(r) = i.rooms.get(chat)
+                && i.held.iter().any(|h| super::hub::overlap(h, r.chat.place()))
+            {
+                return Err("Its files are being changed right now. Try again in a moment.".into());
+            }
+            i.given.remove(chat);
+            i.rooms.remove(chat)
+        }) else { return Ok(()) };
         let seats: Vec<String> = room.desks.keys().cloned().collect();
         for h in seats {
             room.halt(&h);
@@ -136,16 +147,19 @@ impl Hub {
     /// Put another agent in a seat. The seat keeps its place and record; the new agent is briefed from the chat.
     pub fn switch(self: &Arc<Self>, chat: &str, seat: &str, agent: &str, model: Option<&str>) -> Result<(), String> {
         let name = choose::name(agent);
-        self.with(chat, |r| {
+        let old = self.with(chat, |r| {
             if r.desks.get(seat).is_none_or(|d| d.working) {
                 return Err("It is working. Stop it first.".to_string());
             }
             let s = r.chat.seat(seat).ok_or("It was removed")?;
             if s.agent == agent && s.model.as_deref() == model {
-                return Ok(());
+                return Ok(None);
             }
             r.reseat(seat, agent, &name, model)
         }).ok_or("That chat is gone")??;
+        if let Some(a) = old {
+            a.stop();
+        }
         // What waited for the agent before it goes to this one.
         self.pump(chat, seat);
         Ok(())

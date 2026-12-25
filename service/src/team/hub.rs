@@ -46,6 +46,9 @@ pub(super) struct Desk {
     pub(super) out: Option<i64>,
     /// How this turn goes: failures that repeat, and whether the person was told.
     pub(super) trouble: crate::agents::trouble::Trouble,
+    /// What steps of this turn really are, by id, where their line does not say it all: nobody says yes to
+    /// half a command, or to a nicer name for one. True when it is the command itself.
+    pub(super) full: HashMap<String, (bool, String)>,
     pub(super) told: bool,
     /// Results in a row it gave without having done anything.
     pub(super) talk: u32,
@@ -76,6 +79,8 @@ pub(super) struct Inner {
     pub(super) out: HashMap<String, (i64, bool)>,
     /// Tool servers the editor handed to a chat (`mcp`).
     pub(super) given: HashMap<String, Vec<serde_json::Value>>,
+    /// Folders in which an undo, or work going into the project, changes files right now (`changes`).
+    pub(super) held: Vec<String>,
 }
 
 pub struct Hub {
@@ -232,7 +237,7 @@ impl Room {
         let Some(d) = self.desks.get_mut(seat) else { return };
         d.writes = writes;
         (d.working, d.stopping, d.out, d.told) = (true, false, None, false);
-        d.trouble = Default::default();
+        (d.trouble, d.full) = Default::default();
         for t in self.chat.tasks.iter_mut().filter(|t| notes.iter().any(|n| n.task == t.id)) {
             t.started = Some(now());
         }
@@ -308,6 +313,8 @@ impl Room {
 
 impl Hub {
     pub fn open() -> Arc<Self> {
+        // What a crash left of the files Claude Code starts with (`claude`).
+        let _ = store::home().map(|h| std::fs::remove_dir_all(h.join("claude")));
         let mut inner = Inner::default();
         for (mut chat, lines) in store::load() {
             // The service ended in the middle of something: say so instead of showing it as working.
@@ -361,12 +368,12 @@ impl Hub {
     }
 
     /// The same, with the name and folder of every other chat in which somebody changes files now.
-    pub(super) fn with_all<T>(&self, chat: &str, f: impl FnOnce(&mut Room, &[(String, String)]) -> T) -> Option<T> {
+    pub(super) fn with_all<T>(&self, chat: &str, f: impl FnOnce(&mut Room, &[(String, String)], &[String]) -> T) -> Option<T> {
         let mut i = self.lock();
+        let i = &mut *i;
         let others: Vec<(String, String)> = i.rooms.values().filter(|r| r.chat.id != chat && r.desks.values().any(|d| d.working && d.writes)).map(|r| (r.chat.title.clone(), r.chat.place().to_string())).collect();
-        let out = f(i.rooms.get_mut(chat)?, &others);
+        let out = f(i.rooms.get_mut(chat)?, &others, &i.held);
         i.ears.retain(|e| e.send(chat.to_string()).is_ok());
-        drop(i);
         self.turned.notify_all();
         Some(out)
     }
@@ -384,15 +391,17 @@ impl Hub {
     pub fn save(&self) {
         // First, so that an older state never lands on top of a newer one.
         let _writing = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let mut idle: Vec<Arc<dyn Agent>> = Vec::new();
         let work: Vec<(Chat, Vec<Line>)> = {
             let mut i = self.lock();
-            let idle: Vec<Arc<dyn Agent>> = i.rooms.values_mut().flat_map(|r| r.desks.values_mut()).filter(|d| !d.working && d.queue.is_empty() && d.used.is_some_and(|u| u.elapsed() > IDLE) && d.agent.as_ref().is_some_and(|a| !a.watched())).filter_map(|d| d.agent.take()).collect();
-            idle.iter().for_each(|a| a.stop());
+            idle.extend(i.rooms.values_mut().flat_map(|r| r.desks.values_mut()).filter(|d| !d.working && d.queue.is_empty() && d.used.is_some_and(|u| u.elapsed() > IDLE) && d.agent.as_ref().is_some_and(|a| !a.watched())).filter_map(|d| d.agent.take()));
             i.rooms.values_mut().filter_map(|r| std::mem::take(&mut r.dirty).then_some(r)).map(|r| {
                 let lines = std::mem::take(&mut r.unsaved).into_iter().filter_map(|(s, n)| r.desks.get(&s)?.lines.iter().rev().find(|l| l.n == n).cloned()).collect();
                 (r.chat.clone(), lines)
             }).collect()
         };
+        // Ending one can take seconds, and nobody has to wait for that.
+        std::thread::spawn(move || idle.iter().for_each(|a| a.stop()));
         for (chat, lines) in work {
             if !self.lock().rooms.contains_key(&chat.id) {
                 continue;
@@ -410,7 +419,8 @@ impl Hub {
     }
 
     pub fn busy(&self) -> bool {
-        self.lock().rooms.values().any(|r| !r.settled())
+        let i = self.lock();
+        !i.held.is_empty() || i.rooms.values().any(|r| !r.settled())
     }
 
     /// The chats of a folder, or all of them, newest first.
@@ -488,12 +498,17 @@ impl Hub {
 
     /// Start the seat's next turn if it is free and something waits for it.
     pub(super) fn pump(self: &Arc<Self>, chat: &str, seat: &str) {
-        let notes = self.with_all(chat, |r, others| {
+        let notes = self.with_all(chat, |r, others, held| {
             let d = r.desks.get(seat)?;
             if d.working || d.queue.is_empty() || d.out.is_some_and(|u| u > now() / 1000) || r.writer(seat).is_some() {
                 return None;
             }
-            if r.chat.seat(seat).is_some_and(|s| s.mode != super::modes::READ)
+            let writes = r.chat.seat(seat).is_some_and(|s| s.mode != super::modes::READ);
+            // Tried again as soon as that is done.
+            if writes && held.iter().any(|h| overlap(h, r.chat.place())) {
+                return None;
+            }
+            if writes
                 && let Some(o) = others.iter().find(|o| overlap(&o.1, r.chat.place()))
             {
                 let note = format!("Waits for the chat \"{}\": it changes files in the same folder now.", o.0);
@@ -525,11 +540,13 @@ impl Hub {
             self.pump(chat, &h);
         }
         // Another chat may have waited for this folder.
-        let next: Vec<(String, String)> = {
-            let i = self.lock();
-            let here = i.rooms.get(chat).map(|r| r.chat.place().to_string());
-            i.rooms.values().filter(|r| r.chat.id != chat && here.as_deref().is_none_or(|h| overlap(h, r.chat.place()))).flat_map(|r| r.waiting().into_iter().map(|h| (r.chat.id.clone(), h))).collect()
-        };
+        let here = self.lock().rooms.get(chat).map(|r| r.chat.place().to_string());
+        self.go_on_at(here.as_deref());
+    }
+
+    /// Whoever waits for this folder can go on; without one, everybody.
+    pub(super) fn go_on_at(self: &Arc<Self>, here: Option<&str>) {
+        let next: Vec<(String, String)> = self.lock().rooms.values().filter(|r| here.is_none_or(|h| overlap(h, r.chat.place()))).flat_map(|r| r.waiting().into_iter().map(|h| (r.chat.id.clone(), h))).collect();
         next.iter().for_each(|(c, h)| self.pump(c, h));
     }
 
@@ -539,7 +556,12 @@ impl Hub {
 
     /// Put a question of Trio's own to the person, as `seat`, and wait for the answer.
     pub fn ask_person(&self, chat: &str, seat: &str, what: &str) -> Result<bool, String> {
-        let id = self.with(chat, |r| {
+        let id = self.put_question(chat, seat, what)?;
+        self.answered(chat, &id)
+    }
+
+    pub(super) fn put_question(&self, chat: &str, seat: &str, what: &str) -> Result<String, String> {
+        self.with(chat, |r| {
             r.chat.seat(seat)?;
             let id = r.chat.id_for("q");
             r.open.insert(id.clone(), (None, Value::Null, json!("yes"), json!("no")));
@@ -549,7 +571,11 @@ impl Hub {
                 l.text = what.into();
             });
             Some(id)
-        }).flatten().ok_or("not in this chat")?;
+        }).flatten().ok_or_else(|| "not in this chat".into())
+    }
+
+    /// Wait for the answer to a question.
+    pub(super) fn answered(&self, chat: &str, id: &str) -> Result<bool, String> {
         let mut i = self.lock();
         loop {
             match i.rooms.get(chat).and_then(|r| r.chat.asks.iter().find(|a| a.id == id)) {
@@ -575,13 +601,15 @@ impl Hub {
         let (hub, chat) = (self.clone(), chat.to_string());
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(8));
-            hub.with(&chat, |r| r.desks.values().filter(|d| d.stopping).filter_map(|d| d.agent.as_ref()).filter(|a| stubborn.iter().any(|s| Arc::ptr_eq(s, a))).for_each(|a| a.stop()));
+            let still = hub.with(&chat, |r| r.desks.values().filter(|d| d.stopping).filter_map(|d| d.agent.clone()).filter(|a| stubborn.iter().any(|s| Arc::ptr_eq(s, a))).collect::<Vec<_>>());
+            still.iter().flatten().for_each(|a| a.stop());
         });
     }
 
     pub fn close(&self) {
         self.save();
-        let mut i = self.lock();
-        i.rooms.values_mut().flat_map(|r| r.desks.values_mut()).filter_map(|d| d.agent.take()).for_each(|a| a.stop());
+        let all: Vec<_> = self.lock().rooms.values_mut().flat_map(|r| r.desks.values_mut()).filter_map(|d| d.agent.take()).collect();
+        // At once: another service may be waiting for this one to end.
+        std::thread::scope(|s| all.iter().for_each(|a| drop(s.spawn(|| a.stop()))));
     }
 }

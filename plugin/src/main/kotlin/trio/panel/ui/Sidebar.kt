@@ -67,8 +67,8 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
             q.dispose()
             if (moved) SwingUtilities.invokeLater { TreeUtil.invalidateCacheAndRepaint(getUI()) }
         }
-        /** An agent's name matters more than its state, so a long state is the one cut short. */
-        fun side(item: Item, depth: Int, m: FontMetrics) = if (item.seat == null) item.side else clip(item.side, m, (space(depth) - getFontMetrics(Look.text).stringWidth(item.name) - px(12)).coerceAtLeast(0))
+        /** An agent's name matters more than its state, so a long state is the one cut short. A list too narrow for both shows none. */
+        fun side(item: Item, depth: Int, m: FontMetrics) = if (item.seat == null) item.side.takeIf { m.stringWidth(it) + px(24) < space(depth) }.orEmpty() else clip(item.side, m, (space(depth) - getFontMetrics(Look.text).stringWidth(item.name) - px(12)).coerceAtLeast(0))
     }
 
     private val cards = CardLayout(); private val body = JPanel(cards).apply { isOpaque = false }
@@ -79,7 +79,7 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
 
     init {
         Disposer.register(parent, this)
-        val new = JButton("New Chat", Mark("plus", 14)).apply { addActionListener { if (TrioRooms.PRETEND) rooms.new() else choose(if (rooms.teams.isEmpty()) "Who Leads?" else "Your Team, or Who Leads?", rooms.agents.sortedByDescending { it.key == service<Everywhere>().state.agent }, listOf(Separator.create(), ownCopy) + dropTeams(), teamActions()) { rooms.new(it, copy.also { copy = false }) }.showUnderneathOf(this) } }
+        val new = JButton("New Chat", Mark("plus", 14)).apply { addActionListener { copy = false; if (TrioRooms.PRETEND) rooms.new() else choose(if (rooms.teams.isEmpty()) "Who Leads?" else "Your Team, or Who Leads?", rooms.agents.sortedByDescending { it.key == service<Everywhere>().state.agent }, listOf(Separator.create(), ownCopy) + dropTeams(), teamActions()) { rooms.new(it, copy.also { copy = false }) }.showUnderneathOf(this) } }
         val sub = JButton("Sub-session", Mark("plus", 14)).apply { toolTipText = "Adds an agent to the marked chat, or below the marked agent"; addActionListener { item(tree.selectionPath)?.let { kinds(it).showUnderneathOf(this) } } }
         tree.addTreeSelectionListener { sub.isEnabled = item(tree.selectionPath) != null }; sub.isEnabled = false
         add(Flow(false, 2, 32).apply { border = JBUI.Borders.empty(6, 8); add(new); add(sub) }, BorderLayout.NORTH)
@@ -222,7 +222,12 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
         for (i in at.childCount - 1 downTo 0) (at.getChildAt(i) as DefaultMutableTreeNode).let { n -> if (items.none { same(it, n.userObject as Item) }) model.removeNodeFromParent(n) }
         for ((i, new) in items.withIndex()) {
             val n = if (i < at.childCount) at.getChildAt(i) as DefaultMutableTreeNode else null
-            if (n == null || !same(n.userObject as Item, new)) model.insertNodeInto(DefaultMutableTreeNode(new), at, i)
+            if (n == null || !same(n.userObject as Item, new)) {
+                // Further down already: the order changed.
+                val old = (i until at.childCount).map { at.getChildAt(it) as DefaultMutableTreeNode }.firstOrNull { same(it.userObject as Item, new) }
+                old?.let { model.removeNodeFromParent(it); it.userObject = new }
+                model.insertNodeInto(old ?: DefaultMutableTreeNode(new), at, i)
+            }
             else if (n.userObject != new) { n.userObject = new; model.nodeChanged(n) }
         }
     }

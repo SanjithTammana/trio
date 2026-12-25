@@ -74,6 +74,23 @@ pub struct Change {
     /// Paths that were taken back.
     #[serde(default)]
     pub undone: Vec<String>,
+    /// How many files it was; `files` lists only the first ones.
+    #[serde(default)]
+    pub total: usize,
+    /// The agent that sat there then.
+    #[serde(default)]
+    pub agent: String,
+}
+
+impl Change {
+    /// Whether anything of it is still to be taken back.
+    pub fn stands(&self) -> bool {
+        self.undone.len() < self.total.max(self.files.len())
+    }
+
+    pub fn cut(&self) -> bool {
+        self.total > self.files.len()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -119,6 +136,9 @@ pub struct Switch {
     pub at: i64,
     pub from: String,
     pub to: String,
+    /// The key of the one before.
+    #[serde(default)]
+    pub agent: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -233,6 +253,13 @@ fn dir(id: &str) -> Result<PathBuf, String> {
     Ok(home()?.join("chats").join(id))
 }
 
+/// Whether the last line was cut off, by a crash or a full disk. The next one must not join it.
+fn torn(file: &std::path::Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut b = [0];
+    std::fs::File::open(file).and_then(|mut f| f.seek(SeekFrom::End(-1)).and_then(|_| f.read_exact(&mut b))).is_ok() && b != *b"\n"
+}
+
 pub fn save(chat: &Chat, lines: &[Line]) -> Result<(), String> {
     let dir = dir(&chat.id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -243,6 +270,9 @@ pub fn save(chat: &Chat, lines: &[Line]) -> Result<(), String> {
             text.push('\n');
         }
         let file = dir.join("lines.jsonl");
+        if torn(&file) {
+            text.insert(0, '\n');
+        }
         std::fs::OpenOptions::new().create(true).append(true).open(&file).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| format!("{}: {e}", file.display()))?;
     }
     let file = dir.join("chat.json");
@@ -289,6 +319,17 @@ pub fn remove(id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_after_a_torn_one_is_kept() {
+        let f = std::env::temp_dir().join(format!("trio-torn-{}", std::process::id()));
+        for (text, cut) in [("", false), ("{}\n", false), ("{}\n{\"n\":", true)] {
+            std::fs::write(&f, text).unwrap();
+            assert_eq!(torn(&f), cut, "{text:?}");
+        }
+        std::fs::remove_file(&f).unwrap();
+        assert!(!torn(&f));
+    }
 
     #[test]
     fn short_keeps_one_line() {

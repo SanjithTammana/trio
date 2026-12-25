@@ -13,6 +13,8 @@ import javax.swing.*
 
 /** The files that go with the next message: chosen, dropped on the box or pasted into it. [send] gets a path and answers with the line that names it. */
 class Attached(private val field: JTextField, private val send: (String, (String) -> Unit) -> Unit) : JPanel(java.awt.BorderLayout()) {
+    /** Files on their way to the service, and what waits for them. */
+    private var coming = 0; private var then: (() -> Unit)? = null
     private val lines = ArrayList<String>(); private val row = Flow(false, 6, 28)
     init {
         isOpaque = false; isVisible = false; border = JBUI.Borders.emptyBottom(4); add(row)
@@ -32,15 +34,23 @@ class Attached(private val field: JTextField, private val send: (String, (String
         }
     }
     private fun picture(i: Image) {
+        if (i.getWidth(null) <= 0 || i.getHeight(null) <= 0) return
         val b = BufferedImage(i.getWidth(null), i.getHeight(null), BufferedImage.TYPE_INT_ARGB); b.createGraphics().run { drawImage(i, 0, 0, null); dispose() }
         val dir = Files.createTempDirectory("trio-paste").toFile(); val f = File(dir, "pasted.png"); javax.imageio.ImageIO.write(b, "png", f)
-        send(f.path) { took(it) }
+        add(f.path)
         // The service has its own copy by then.
         Timer(60_000) { f.delete(); dir.delete() }.apply { isRepeats = false; start() }
     }
     fun choose() = FileChooser.chooseFiles(FileChooserDescriptorFactory.createMultipleFilesNoJarsDescriptor().withTitle("Attach Files"), null, null) { all -> all.forEach { add(it.path) } }
-    fun add(path: String) = send(path) { took(it) }
-    private fun took(line: String) { lines += line; draw() }
+    fun add(path: String) { coming++; send(path) { took(it) } }
+    private fun took(line: String) {
+        // One did not make it, and you were told: the message stays in the box, so you decide.
+        if (line.isNotEmpty()) lines += line else then = null
+        coming--; draw()
+        if (coming == 0) then?.also { then = null }?.invoke()
+    }
+    /** Now, or as soon as every file has arrived: a message must not leave without its files. */
+    fun ready(f: () -> Unit) { if (coming == 0) f() else then = f }
     private fun draw() {
         row.removeAll(); isVisible = lines.isNotEmpty()
         for (l in lines) row.add(JButton(l.substringAfterLast('/').substringAfterLast('\\').replace(Regex("^\\d{8}-\\d{6}-(\\d+-)?"), ""), Mark("x", 12)).apply { val name = text; text = ""; noHtml(); text = name; isOpaque = false; horizontalTextPosition = SwingConstants.LEFT; toolTipText = "Leave it out"; font = Look.small; addActionListener { lines -= l; draw() } })

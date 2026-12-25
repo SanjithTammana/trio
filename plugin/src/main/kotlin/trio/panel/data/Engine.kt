@@ -10,6 +10,8 @@ import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.SystemInfo
+import com.intellij.util.EnvironmentUtil
 import com.intellij.util.concurrency.AppExecutorUtil
 import trio.panel.air.AirDoor
 import java.io.OutputStream
@@ -38,7 +40,7 @@ class Engine : Disposable {
     private var out: OutputStream? = null
     private var socket: Socket? = null
     @Volatile private var at: Pair<Int, String>? = null
-    private var starting = false; private var gone = false
+    private var starting = false; @Volatile private var gone = false
     /** Why there is no connection, in words for the person. Null while there is one, or none was needed yet. */
     @Volatile var problem: String? = null; private set
     @Volatile var up = false; private set
@@ -60,7 +62,10 @@ class Engine : Disposable {
         // Air gets this version's place first; then older versions nobody runs can go.
         if (AirDoor.on) runCatching { AirDoor.add() }
         runCatching { Files.list(mine.parent.parent).use { all -> all.filter { it != mine.parent }.forEach { old -> runCatching { Files.deleteIfExists(old.resolve(mine.fileName)); Files.deleteIfExists(old) } } } }
-        val p = ProcessBuilder(mine.toString(), "team", "ensure").redirectErrorStream(true).start()
+        val p = ProcessBuilder(mine.toString(), "team", "ensure").redirectErrorStream(true).apply {
+            // An IDE started from the Dock or a menu does not know the PATH of your terminal, where the agents are.
+            if (!SystemInfo.isWindows) EnvironmentUtil.getEnvironmentMap().let { if (it.isNotEmpty()) environment().putAll(it) }
+        }.start()
         p.outputStream.close()
         if (!p.waitFor(40, TimeUnit.SECONDS)) { p.destroyForcibly(); error("Trio's service did not answer") }
         val said = p.inputStream.bufferedReader().readText().trim()
@@ -70,10 +75,11 @@ class Engine : Disposable {
         val o = s.getOutputStream(); val lines = s.getInputStream().bufferedReader()
         o.write("${JsonObject().apply { add("token", at["token"]); addProperty("as", "panel") }}\n".toByteArray()); o.flush()
         check(lines.readLine()?.contains("team") == true) { "Trio's service did not answer" }
+        if (synchronized(this) { gone }) { s.close(); return }
         synchronized(this) { out = o; socket = s; this.at = at["port"].asInt to at["token"].asString; up = true; problem = null }
         AppExecutorUtil.getAppExecutorService().execute {
             try { while (true) heard(JsonParser.parseString(lines.readLine() ?: break).asJsonObject) } catch (_: java.io.IOException) {}
-            synchronized(this) { up = false; out = null }
+            synchronized(this) { up = false; out = null; this.at = null }
             runCatching { s.close() }
             waiting.keys.toList().forEach { waiting.remove(it)?.completeExceptionally(IllegalStateException("Trio's service stopped")) }
             retry()
@@ -113,7 +119,7 @@ class Engine : Disposable {
         o.write("${JsonObject().apply { addProperty("token", token); addProperty("as", "terminal"); addProperty("chat", chat); addProperty("seat", seat) }}\n".toByteArray()); o.flush()
         val i = s.getInputStream(); while (true) { val b = i.read(); if (b < 0) { s.close(); error("Trio's service did not answer") }; if (b == '\n'.code) return s }
     }
-    override fun dispose() { gone = true; runCatching { socket?.close() } }
+    override fun dispose() { synchronized(this) { gone = true; runCatching { socket?.close() } } }
 
     companion object {
         private val LOG = logger<Engine>()
@@ -131,7 +137,9 @@ class Engine : Disposable {
          * Trio's program. The plugin brings it, and starts a copy outside its own folder: the service outlives the IDE,
          * and Windows would not let a plugin update replace a program that runs.
          */
-        val program: () -> Path = {
+        val program: () -> Path = { known?.takeIf { Files.isRegularFile(it) } ?: copy().also { known = it } }
+        @Volatile private var known: Path? = null
+        private fun copy(): Path {
             val (kind, name) = kind(System.getProperty("os.name"), System.getProperty("os.arch"))
             val brought = PathManager.getJarForClass(Engine::class.java)?.parent?.parent?.resolve("bin")?.resolve(kind)?.resolve(name)
             if (brought == null || !Files.isRegularFile(brought)) error("This build of the plugin has no Trio service for your computer ($kind)")
@@ -143,7 +151,7 @@ class Engine : Disposable {
                 Files.copy(brought, part, StandardCopyOption.REPLACE_EXISTING); part.toFile().setExecutable(true)
                 try { Files.move(part, to, StandardCopyOption.ATOMIC_MOVE) } catch (e: java.io.IOException) { Files.deleteIfExists(part); if (!Files.isRegularFile(to)) throw e }
             }
-            to
+            return to
         }
     }
 }

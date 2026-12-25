@@ -16,15 +16,12 @@ fn clock(until: i64) -> String {
 }
 
 impl Room {
-    /// Put another agent in a seat. The seat keeps its place and record.
-    pub(super) fn reseat(&mut self, seat: &str, agent: &str, name: &str, model: Option<&str>) -> Result<(), String> {
+    /// Put another agent in a seat. The seat keeps its place and record. The one before is still to be stopped.
+    pub(super) fn reseat(&mut self, seat: &str, agent: &str, name: &str, model: Option<&str>) -> Result<Option<Arc<dyn super::seat::Agent>>, String> {
         let old = self.desks.get_mut(seat).and_then(|d| d.agent.take());
         let s = self.chat.seat_mut(seat).ok_or("It was removed")?;
-        if let Some(a) = old {
-            a.stop();
-        }
         if s.agent != agent && s.session.is_some() {
-            s.switches.push(Switch { at: now(), from: s.provider.clone(), to: name.into() });
+            s.switches.push(Switch { at: now(), from: s.provider.clone(), to: name.into(), agent: s.agent.clone() });
         }
         (s.agent, s.provider, s.session, s.model, s.on, s.own) = (agent.into(), name.into(), None, model.map(str::to_string), None, None);
         (s.full, s.bill, s.look) = (None, 0.0, false);
@@ -33,14 +30,14 @@ impl Room {
         }
         self.rev += 1;
         self.touch();
-        Ok(())
+        Ok(old)
     }
 
     /// Who may take this seat now, in the person's order. A reviewer is never somebody who wrote what it reviews.
     fn may_stand(&self, seat: &str) -> Vec<String> {
         let Some(s) = self.chat.seat(seat) else { return Vec::new() };
         let reviews = s.role.to_lowercase().contains("review");
-        let wrote = |agent: &str| self.chat.changes.iter().filter(|c| c.at >= self.chat.started).any(|c| self.chat.seat(&c.seat).is_some_and(|w| w.agent == agent));
+        let wrote = |agent: &str| self.chat.changes.iter().filter(|c| c.at >= self.chat.started).any(|c| self.wrote_by(c) == Some(agent));
         self.chat.stand_ins.iter().filter(|a| **a != s.agent && !(reviews && wrote(a))).cloned().collect()
     }
 }
@@ -84,9 +81,11 @@ impl Hub {
         }
         let name = me.name.clone();
         let why = super::store::short(why.strip_prefix(&format!("{}: ", me.provider)).unwrap_or(why), 120);
+        let mut old = None;
         if let Some(a) = may.iter().find(|a| !out.contains_key(*a)) {
             let to = named(a);
-            if r.reseat(seat, a, &to, None).is_ok() {
+            if let Ok(was) = r.reseat(seat, a, &to, None) {
+                old = was;
                 if let Some(d) = r.desks.get_mut(seat) {
                     d.stands = true;
                 }
@@ -94,14 +93,14 @@ impl Hub {
             }
         } else {
             // Everybody is out: the one who is back first goes on.
-            let home = me.switches.iter().rev().find_map(|s| listed.iter().find(|c| c.name == s.from).map(|c| c.key.clone()));
-            let first = may.iter().chain(home.as_ref()).filter_map(|a| out.get(a).filter(|u| !u.1).map(|u| (u.0, a))).min().filter(|f| broken || f.0 < until);
+            let home: Vec<String> = me.switches.iter().filter_map(|s| Some(s.agent.clone()).filter(|a| !a.is_empty()).or_else(|| listed.iter().find(|c| c.name == s.from).map(|c| c.key.clone()))).collect();
+            let first = may.iter().chain(&home).filter_map(|a| out.get(a).filter(|u| !u.1).map(|u| (u.0, a))).min().filter(|f| broken || f.0 < until);
             let (until, who) = match first {
                 Some((u, a)) => (u, named(a)),
                 None => (until, me.provider.clone()),
             };
             if let Some((_, a)) = first {
-                let _ = r.reseat(seat, a, &who, None);
+                old = r.reseat(seat, a, &who, None).ok().flatten();
             }
             if let Some(d) = r.desks.get_mut(seat) {
                 d.out = Some(until);
@@ -110,6 +109,10 @@ impl Hub {
             r.alarm(&format!("{name} is {} ({}: {why}). Your message is kept and runs at about {} with {who}.{tip}", if broken { "stuck" } else { "out of usage" }, me.provider, clock(until)));
         }
         drop(i);
+        // Ending one can take seconds, and nobody else has to wait for that.
+        if let Some(a) = old {
+            a.stop();
+        }
         self.tell(chat);
     }
 

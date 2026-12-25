@@ -4,6 +4,7 @@ import com.intellij.notification.Notification
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.project.Project
@@ -23,13 +24,18 @@ data class Alert(val key: String, val title: String, val text: String, val urgen
 class Alerts(private val project: Project, private val rooms: TrioRooms) {
     private class Known(var state: RoomState) { val shown = HashMap<String, Notification>() }
     private val known = HashMap<String, Known>()
+    private val up = ArrayList<Notification>()
 
     init {
         project.messageBus.connect(rooms).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
-            override fun selectionChanged(event: FileEditorManagerEvent) { rooms.front()?.let { known[it.id]?.clear { true } } }
+            // Not while the tabs are being changed: a balloon that goes takes itself out of the same window.
+            override fun selectionChanged(event: FileEditorManagerEvent) = ApplicationManager.getApplication().invokeLater({ rooms.front()?.let { known[it.id]?.clear { true } } }, project.disposed)
         })
     }
     private fun Known.clear(which: (String) -> Boolean) = shown.keys.filter(which).forEach { shown.remove(it)!!.expire() }
+
+    /** A chat that is gone has nothing to say any more. */
+    fun forget(id: String) { known.remove(id)?.clear { true } }
 
     fun look(room: Room) {
         val now = room.source.state()
@@ -45,9 +51,15 @@ class Alerts(private val project: Project, private val rooms: TrioRooms) {
 
     private fun tell(room: Room, k: Known, a: Alert, active: Boolean) {
         val title = "${a.title}: ${TrioRooms.short(room.title)}"
-        val n = NotificationGroupManager.getInstance().getNotificationGroup("Trio").createNotification(StringUtil.escapeXmlEntities(title), StringUtil.escapeXmlEntities(a.text), if (a.urgent) NotificationType.WARNING else NotificationType.INFORMATION)
+        up.removeIf { it.isExpired }
+        // One at a time over the window, and what needs you stays: the IDE cannot always fold a pile of them. The others wait under the bell.
+        val quiet = !a.urgent && up.any { it.type == NotificationType.WARNING && it != k.shown[a.key] }
+        val n = NotificationGroupManager.getInstance().getNotificationGroup(if (quiet) "Trio, Under the Bell" else "Trio").createNotification(StringUtil.escapeXmlEntities(title), StringUtil.escapeXmlEntities(a.text), if (a.urgent) NotificationType.WARNING else NotificationType.INFORMATION)
         n.addAction(NotificationAction.createSimpleExpiring(if (a.tab != null) "Open Terminal" else "Open Chat") { rooms.open(room, a.tab) })
-        k.shown.put(a.key, n)?.expire(); n.notify(project)
+        k.shown.put(a.key, n)?.expire()
+        if (!quiet) { up.forEach { it.hideBalloon() }; up.clear(); up += n }
+        // Not in the same go: the IDE is still taking the one before off the window.
+        ApplicationManager.getApplication().invokeLater({ if (!n.isExpired) n.notify(project) }, project.disposed)
         if (!active) SystemNotifications.getInstance().notify("Trio", title, a.text)
     }
 

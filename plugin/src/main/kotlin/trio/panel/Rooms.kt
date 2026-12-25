@@ -20,6 +20,8 @@ class Room(val source: RoomSource) { val id get() = source.id; val title get() =
 @Service(Service.Level.PROJECT)
 class TrioRooms(private val project: Project) : Disposable {
     private val listeners = LinkedHashSet<() -> Unit>()
+    /** Chats of other projects. The service tells of them too. */
+    private val foreign = HashSet<String>()
     private val spare = ArrayDeque(listOf("verbose", "strict", "watch", "force", "plain"))
     private val engine by lazy { service<Engine>() }
     var all: List<Room> = emptyList(); private set
@@ -40,7 +42,8 @@ class TrioRooms(private val project: Project) : Disposable {
                 override fun changed(chats: Set<String>) {
                     val known = all.associateBy { it.id }
                     chats.forEach { (known[it]?.source as? TeamRoom)?.fetch() }
-                    if (chats.any { it !in known }) load(false)
+                    val new = chats.filter { it !in known && it !in foreign }
+                    if (new.isNotEmpty()) load(false, new)
                 }
             })
             if (engine.up) load(true) else engine.connect()
@@ -48,12 +51,12 @@ class TrioRooms(private val project: Project) : Disposable {
     }
 
     /** Asks which chats this project has. */
-    private fun load(again: Boolean) {
+    private fun load(again: Boolean, asked: List<String> = emptyList()) {
         val here = project.basePath ?: return
         engine.ask("list", "cwd" to here).whenComplete { r, _ -> ApplicationManager.getApplication().invokeLater({
             if (r != null) {
                 val ids = r.asJsonArray.map { it.asJsonObject["id"].asString }; val known = all.associateBy { it.id }
-                ready = true
+                ready = true; if (again) foreign.clear(); foreign += asked - ids.toSet()
                 val now = ids.map { known[it] ?: team(it) }
                 all.filter { it !in now }.forEach { drop(it) }
                 all = now
@@ -72,7 +75,7 @@ class TrioRooms(private val project: Project) : Disposable {
     private fun names(r: Room) = FileEditorManager.getInstance(project).openFiles.forEach { f -> if (f is TrioFile && f.chat == r.id) TrioFiles.name(project, f, if (f.seat == null) short(r.title) else named(r, f.seat)) }
     private fun named(r: Room, seat: String) = r.source.state().seat(seat.removeSuffix(TERMINAL))?.name?.let { if (seat.endsWith(TERMINAL)) "$it: terminal" else it }.orEmpty()
     /** Closes what shows a chat that no longer exists. */
-    private fun drop(r: Room) { val m = FileEditorManager.getInstance(project); m.openFiles.filter { (it as? TrioFile)?.chat == r.id }.forEach { m.closeFile(it) }; (r.source as? Disposable)?.let { Disposer.dispose(it) } }
+    private fun drop(r: Room) { alerts.forget(r.id); val m = FileEditorManager.getInstance(project); m.openFiles.filter { (it as? TrioFile)?.chat == r.id }.forEach { m.closeFile(it) }; (r.source as? Disposable)?.let { Disposer.dispose(it) } }
     private fun say(problem: String) = Messages.showErrorDialog(project, trio.panel.ui.words(problem), "Trio")
 
     fun onChange(parent: Disposable, f: () -> Unit) { listeners += f; Disposer.register(parent) { listeners -= f } }

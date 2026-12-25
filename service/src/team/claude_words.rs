@@ -27,6 +27,9 @@ pub fn step(e: &Value) -> Value {
     }
     if let Some(t) = tool.strip_prefix("mcp__trio__") {
         u["rawInput"] = json!({ "server": "trio", "tool": t, "arguments": i });
+    } else if i.is_object() {
+        // What the model fills in can look like that line, so it says that it is not.
+        u["rawInput"]["claude_tool"] = json!(tool);
     }
     u
 }

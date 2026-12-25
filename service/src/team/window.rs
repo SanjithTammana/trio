@@ -2,9 +2,11 @@
 
 use super::claude::{Claude, KEY};
 use super::hub::Hub;
+use super::seat::Agent;
 use super::wire::Out;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 impl Hub {
@@ -56,10 +58,12 @@ impl Hub {
             }
         };
         let show = claude.watch();
-        let to = out.clone();
+        let (to, open) = (out.clone(), Arc::new(AtomicBool::new(true)));
+        let shut = open.clone();
         std::thread::spawn(move || {
             while let Ok(b) = show.recv() {
-                if !to.raw(&b) {
+                // `watched` sends an empty piece now and then; that wakes this after the window was closed.
+                if !shut.load(Ordering::Relaxed) || !to.raw(&b) {
                     return;
                 }
             }
@@ -74,5 +78,7 @@ impl Hub {
                 claude.resize(c.min(500) as u16, r.min(300) as u16);
             }
         }
+        open.store(false, Ordering::Relaxed);
+        claude.watched();
     }
 }

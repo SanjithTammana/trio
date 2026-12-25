@@ -329,7 +329,7 @@ fn one(s: TcpStream, lines: BufReader<TcpStream>, hello: &Value, hub: &Arc<Hub>)
             });
             lines.for_each(|l| {
                 // Some of these take seconds or minutes. Stop, and everything else, never waits for them.
-                let slow = |l: &str| serde_json::from_str::<Value>(l).is_ok_and(|m| matches!(m["op"].as_str(), Some("check" | "agents" | "setup" | "clean" | "tools" | "try_tool" | "review" | "sides" | "apply" | "undo" | "undo_finish" | "new")));
+                let slow = |l: &str| serde_json::from_str::<Value>(l).is_ok_and(|m| m["text"].as_str().is_some_and(|t| t.starts_with('/')) || matches!(m["op"].as_str(), Some("attach" | "delete" | "check" | "agents" | "setup" | "clean" | "tools" | "try_tool" | "review" | "sides" | "apply" | "undo" | "undo_finish" | "new")));
                 if slow(&l) {
                     let (out, hub) = (out.clone(), hub.clone());
                     std::thread::spawn(move || answer(&l, &out, &hub));

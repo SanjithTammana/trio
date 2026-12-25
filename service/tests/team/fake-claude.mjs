@@ -31,6 +31,8 @@ async function turn(text) {
   if (last.includes('SLOW')) { for (let i = 0; i < 200 && !stopped; i++) await new Promise((r) => setTimeout(r, 50)); if (stopped) { busy = false; deaf = Date.now() + 700; return hook('Interrupt', { source: 'user', reason: 'stop' }); } }
   if (last.includes('WRITE')) say = (await tool('Write', { file_path: 'claude.txt', content: 'x' }, () => fs.writeFileSync('claude.txt', 'x\n'))) ? 'Wrote claude.txt.' : 'You said no.';
   if (last.includes('ECHO')) say = text;
+  // Prints as fast as it can and looks at nothing that is typed meanwhile.
+  if (last.includes('FLOOD')) for (const end = Date.now() + 8000; Date.now() < end;) fs.writeSync(1, ('x'.repeat(200) + '\r\n').repeat(50));
   await hook('MessageDisplay', { message_id: 'm' + ++n, index: 0, final: true, delta: say }); out(say);
   busy = false;
   await hook('Stop', { last_assistant_message: say });

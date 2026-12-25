@@ -116,7 +116,13 @@ class Attack(private val project: Project, seed: Int) {
     /** The service that belongs to this test's own folder, by the program it was started from. */
     private fun kill() { val of = File(home(), "bin").canonicalPath; ProcessHandle.allProcesses().filter { p -> p.info().command().orElse("").let { it.isNotEmpty() && File(it).canonicalPath.startsWith(of) } }.toList().randomOrNull(rnd)?.destroyForcibly() }
 
+    /** Who takes a part out of the window while Java walks through it: that makes Java stumble. */
+    private val thieves = LinkedHashMap<String, Int>()
+    private val spy = AWTEventListener { e -> if (e.id == ContainerEvent.COMPONENT_REMOVED) { val s = Throwable().stackTrace; val i = s.indexOfFirst { it.methodName == "createHierarchyEvents" || it.methodName == "createChildHierarchyEvents" }
+        if (i > 0) { val c = e as ContainerEvent; thieves.merge("${c.child.javaClass.name} out of ${c.container.javaClass.name} by " + s.take(i).filter { !it.className.startsWith("java.") && !it.className.startsWith("trio.check") }.take(9).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }, 1, Int::plus) } } }
+
     suspend fun run(seconds: Int): String {
+        Toolkit.getDefaultToolkit().addAWTEventListener(spy, AWTEvent.CONTAINER_EVENT_MASK)
         val ui = Dispatchers.EDT + ModalityState.any().asContextElement()
         NotificationsConfigurationImpl.getInstanceImpl().SYSTEM_NOTIFICATIONS = false
         val edt = arrayOfNulls<Thread>(1); withContext(ui) { edt[0] = Thread.currentThread() }
@@ -130,7 +136,20 @@ class Attack(private val project: Project, seed: Int) {
         on = false; watch.join(2000)
         val left = withContext(ui) { over().filter { it is Dialog || popups().isNotEmpty() }.map { it.javaClass.simpleName } }
         val fine = after(ui)
-        return "steps=$steps paints=$paints worst=${worst} ms${if (worst > 1500) " at $stuck" else ""}\n   did ${did.entries.sortedByDescending { it.value }.joinToString { "${it.key} ${it.value}" }}\n   left open: $left\n   $fine\n" + wrong.entries.joinToString("") { "   WRONG x${it.value} ${it.key}\n" }
+        return "steps=$steps paints=$paints worst=${worst} ms${if (worst > 1500) " at $stuck" else ""}\n   did ${did.entries.sortedByDescending { it.value }.joinToString { "${it.key} ${it.value}" }}\n   left open: $left\n   $fine\n" + thieves.entries.joinToString("") { "   removed during a walk x${it.value}: ${it.key}\n" } + wrong.entries.joinToString("") { "   WRONG x${it.value} ${it.key}\n" }
+    }
+    /** The same moves with files of the IDE alone and nothing of Trio in the window: what goes wrong here is not Trio's. */
+    suspend fun plain(seconds: Int, cards: Boolean): String {
+        Toolkit.getDefaultToolkit().addAWTEventListener(spy, AWTEvent.CONTAINER_EVENT_MASK)
+        val sent = ArrayDeque<com.intellij.notification.Notification>()
+        val ui = Dispatchers.EDT + ModalityState.nonModal().asContextElement(); val m = FileEditorManager.getInstance(project)
+        val dir = File(project.basePath!!, "plain").apply { mkdirs() }; for (i in 0..11) File(dir, "f$i.txt").writeText("line\n".repeat(50))
+        withContext(ui) { ToolWindowManager.getInstance(project).getToolWindow("Trio Chats")?.hide(); m.openFiles.forEach { m.closeFile(it) } }
+        val files = (0..11).mapNotNull { com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByIoFile(File(dir, "f$it.txt")) }
+        val end = System.nanoTime() + seconds * 1_000_000_000L; var n = 0
+        while (System.nanoTime() < end) { later(ModalityState.nonModal()) { when (rnd.nextInt(if (cards) 5 else 3)) { 3 -> com.intellij.notification.Notification("Trio", "Plain", "Card ${n}", com.intellij.notification.NotificationType.INFORMATION).let { sent += it; it.notify(project) }; 4 -> if (sent.size > 4) sent.removeFirst().expire(); 0 -> { frame.setSize(rnd.nextInt(320, 1700), rnd.nextInt(240, 1100)); frame.validate() }; 1 -> m.openFile(files.random(rnd), true); else -> m.openFiles.toList().randomOrNull(rnd)?.let { m.closeFile(it) } } }; n++; delay(rnd.nextLong(5, 60)) }
+        val mine = withContext(ui) { all(frame.rootPane).count { it.javaClass.name.startsWith("trio.") } }
+        return "$n moves with ${files.size} plain files, parts of Trio in the window: $mine, cards: ${if (cards) "yes" else "no"}\n" + thieves.entries.joinToString("") { "   removed during a walk x${it.value}: ${it.key}\n" }
     }
     private fun shows() = com.intellij.util.ui.UIUtil.findComponentsOfType(frame.rootPane, Sidebar::class.java).firstOrNull()?.lines()?.count { !it.startsWith(" ") }
     private suspend fun after(ui: kotlin.coroutines.CoroutineContext): String {

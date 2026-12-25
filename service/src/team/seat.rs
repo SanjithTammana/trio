@@ -73,7 +73,7 @@ pub fn check(key: &str) -> Result<(), String> {
     let dir = super::store::home()?.join("check");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let a = Acp::start(key, &Place { chat: "", seat: "", cwd: &dir.display().to_string(), mode: modes::READ }, Arc::new(Deaf))?;
-    let r = a.call("session/new", json!({ "cwd": a.cwd, "mcpServers": [] }), Some(SETUP)).map(|_| ());
+    let r = a.greet().and_then(|()| a.call("session/new", json!({ "cwd": a.cwd, "mcpServers": [] }), Some(SETUP))).map(|_| ());
     a.stop();
     r
 }
@@ -145,14 +145,14 @@ impl Acp {
         let said = Arc::new(Mutex::new(String::new()));
         let keep = said.clone();
         std::thread::spawn(move || {
-            for l in BufReader::new(stderr).lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
+            for l in lines_of(stderr).filter(|l| !l.trim().is_empty()) {
                 *keep.lock().unwrap() = l;
             }
         });
         let agent = Arc::new(Self { cwd: at.cwd.into(), mode: at.mode.into(), told, out, waiting: Mutex::new(Some(HashMap::new())), next: AtomicU64::new(1), tree: Mutex::new(tree), said, name, can: Mutex::new(Value::Null) });
         let me = agent.clone();
         std::thread::spawn(move || {
-            for l in BufReader::new(stdout).lines().map_while(Result::ok) {
+            for l in lines_of(stdout) {
                 if let Ok(m) = serde_json::from_str::<Value>(&l) {
                     me.heard(m, &*ears);
                 }
@@ -161,13 +161,21 @@ impl Acp {
             me.waiting.lock().unwrap().take();
             let _ = child.wait();
         });
-        let init = agent.call("initialize", json!({
+        Ok(agent)
+    }
+
+    /// The first words with it. Apart from starting it, so that Stop reaches it meanwhile.
+    fn greet(&self) -> Result<(), String> {
+        if !self.can.lock().unwrap().is_null() {
+            return Ok(());
+        }
+        let init = self.call("initialize", json!({
             "protocolVersion": 1,
             "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
             "clientInfo": { "name": "trio", "title": "Trio", "version": env!("CARGO_PKG_VERSION") },
-        }), Some(SETUP)).inspect_err(|_| agent.stop())?;
-        *agent.can.lock().unwrap() = init["agentCapabilities"].clone();
-        Ok(agent)
+        }), Some(SETUP)).inspect_err(|_| self.stop())?;
+        *self.can.lock().unwrap() = init["agentCapabilities"].clone();
+        Ok(())
     }
 
     fn heard(&self, m: Value, ears: &dyn Ears) {
@@ -306,6 +314,7 @@ impl Acp {
 
 impl Agent for Acp {
     fn session(self: Arc<Self>, earlier: Option<&str>, tools: Value, wanted: Option<&str>) -> Result<Session, String> {
+        self.greet()?;
         self.open(earlier, &tools, wanted)
     }
 
@@ -328,7 +337,14 @@ impl Agent for Acp {
 
     fn stop(&self) {
         self.tree.lock().unwrap().kill();
+        // It counts as gone at once, and nobody waits for its answers any more.
+        self.waiting.lock().unwrap().take();
     }
+}
+
+/// Line by line. A letter that is no proper text does not end it.
+fn lines_of(r: impl std::io::Read) -> impl Iterator<Item = String> {
+    BufReader::new(r).split(b'\n').map_while(Result::ok).map(|l| String::from_utf8_lossy(&l).into_owned())
 }
 
 /// The values of a select option, whose choices can be in groups.

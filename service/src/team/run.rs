@@ -14,7 +14,13 @@ use std::time::Instant;
 impl Hub {
     /// The seat's agent with an open session.
     pub(super) fn agent(self: &Arc<Self>, chat: &str, seat: &str) -> Result<(Arc<dyn Agent>, String), String> {
-        let (s, cwd, have) = self.with(chat, |r| Some((r.chat.seat(seat)?.clone(), r.chat.place().to_string(), r.desks.get(seat)?.agent.clone().filter(|a| a.alive())))).flatten().ok_or("It was removed")?;
+        let (s, cwd, project, have) = self.with(chat, |r| {
+            let d = r.desks.get_mut(seat)?;
+            // With another mode or other tools it starts anew, unless the person just wrote in its own window.
+            let have = d.agent.clone().filter(|a| a.alive() && (!d.renew || a.begun()));
+            d.renew &= have.is_some();
+            Some((r.chat.seat(seat)?.clone(), r.chat.place().to_string(), r.chat.cwd.clone(), have))
+        }).flatten().ok_or("It was removed")?;
         if let (Some(a), Some(id)) = (have, &s.session) {
             return Ok((a, id.clone()));
         }
@@ -23,21 +29,36 @@ impl Hub {
         }
         let ears = Arc::new(SeatEars { hub: self.clone(), chat: chat.into(), seat: seat.into() });
         let a = seat::start(&s.agent, &Place { chat, seat, cwd: &cwd, mode: &s.mode }, ears)?;
-        // A terminal can be opened before its program is ready: it may be waiting for the person.
-        if a.clone().terminal().is_some() {
-            self.with(chat, |r| r.desks.get_mut(seat).map(|d| d.agent = Some(a.clone())));
+        // Now, so that Stop reaches it while it starts, and so that a terminal can be opened: it may be
+        // waiting for the person.
+        let Some(old) = self.with(chat, |r| {
+            // Stop can also have come before there was anything to stop.
+            let d = r.desks.get_mut(seat).filter(|d| !d.stopping)?;
+            Some(d.agent.replace(a.clone()))
+        }).flatten() else {
+            a.stop();
+            return Err("Stopped".into());
+        };
+        if let Some(old) = old {
+            old.stop();
         }
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let failed = |e: String| {
+            // Whoever comes next must not take it for one that works.
+            self.with(chat, |r| r.desks.get_mut(seat).map(|d| d.agent.take_if(|now| Arc::ptr_eq(now, &a))));
+            a.stop();
+            e
+        };
+        let exe = std::env::current_exe().map_err(|e| failed(e.to_string()))?;
         let (port, key) = super::wire::key("tools", chat, seat);
         let env = json!([{ "name": "TRIO_PORT", "value": port.to_string() }, { "name": "TRIO_KEY", "value": key }]);
         let mut tools = json!([{ "name": "trio", "command": exe, "args": ["team", "tools", "--chat", chat, "--seat", seat], "env": env }]);
         // One that only reads gets none: Trio cannot tell which of their tools change something.
         if s.mode != super::modes::READ {
             let given = self.handed(chat);
-            let more = if s.agent == super::claude::KEY { vec![json!({ "claude": super::mcp::claude(&cwd, &given) })] } else { super::mcp::acp(&s.agent, &cwd, &given) };
+            let more = if s.agent == super::claude::KEY { vec![json!({ "claude": super::mcp::claude(&project, &given) })] } else { super::mcp::acp(&s.agent, &project, &given) };
             tools.as_array_mut().into_iter().for_each(|t| t.extend(more.clone()));
         }
-        let got = a.clone().session(s.session.as_deref(), tools, s.model.as_deref()).inspect_err(|_| a.stop())?;
+        let got = a.clone().session(s.session.as_deref(), tools, s.model.as_deref()).map_err(failed)?;
         let kept = self.with(chat, |r| {
             if let Some(m) = &got.moved {
                 r.line(seat, "text", |l| {
@@ -56,11 +77,8 @@ impl Hub {
                 me.seen = 0;
             }
             let d = r.desks.get_mut(seat)?;
-            if let Some(old) = d.agent.replace(a.clone())
-                && !Arc::ptr_eq(&old, &a)
-            {
-                old.stop();
-            }
+            // Taken away while it started.
+            d.agent.as_ref().filter(|now| Arc::ptr_eq(now, &a))?;
             d.renew |= changed;
             d.unbriefed |= !got.continued;
             (!d.stopping).then_some(())
@@ -130,7 +148,7 @@ impl Hub {
             self.go_on(chat);
             return;
         }
-        self.with(chat, |r| {
+        let old = self.with(chat, |r| {
             let ids: Vec<String> = notes.iter().map(|n| n.task.clone()).collect();
             let stopped = r.desks.get(seat).is_some_and(|d| d.stopping) || matches!(&result, Ok((why, _)) if why == "cancelled");
             let (ok, end, words) = match &result {
@@ -154,16 +172,12 @@ impl Hub {
             });
             r.end_tasks(&ids, ok);
             r.wrapping += 1;
-            if let Some(d) = r.desks.get_mut(seat) {
+            let old = r.desks.get_mut(seat).and_then(|d| {
                 (d.working, d.writes, d.stopping, d.stands, d.used) = (false, false, false, false, Some(Instant::now()));
-                if std::mem::take(&mut d.renew)
-                    && let Some(a) = d.agent.take()
-                {
-                    a.stop();
-                }
-            }
+                if std::mem::take(&mut d.renew) { d.agent.take() } else { None }
+            });
             if r.chat.seat(seat).is_none() {
-                return;
+                return old;
             }
             // Whether it did anything besides writing and handing work around.
             let from = r.desks[seat].lines.iter().rposition(|l| l.kind == "start").unwrap_or(0);
@@ -193,7 +207,12 @@ impl Hub {
                 }
                 r.queue(&g, Some(seat), &text, false);
             }
+            old
         });
+        // Ending one can take seconds, and nobody else has to wait for that.
+        if let Some(a) = old.flatten() {
+            a.stop();
+        }
         if let (Ok(_), Some(s)) = (&result, self.chat(chat).and_then(|c| c.seat(seat).cloned())) {
             self.is_back(&s.agent);
         }

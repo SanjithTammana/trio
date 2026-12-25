@@ -59,6 +59,7 @@ impl Hub {
     /// itself refuses in `read` holds at once.
     pub fn mode(self: &Arc<Self>, chat: &str, seat: Option<&str>, mode: &str) -> Result<(), String> {
         let mode = known(mode)?;
+        let mut ended = Vec::new();
         let wake = self.with(chat, |r| {
             if let Some(s) = seat
                 && r.chat.seat(s).is_none()
@@ -71,8 +72,8 @@ impl Hub {
                 let Some(d) = r.desks.get_mut(&s.handle) else { continue };
                 if d.working {
                     d.renew = true;
-                } else if let Some(a) = d.agent.take() {
-                    a.stop();
+                } else {
+                    ended.extend(d.agent.take());
                 }
             }
             // What it asked for before is not given any more.
@@ -87,6 +88,7 @@ impl Hub {
             // A seat that waited for its turn to write may go on now.
             Ok(r.waiting())
         }).ok_or("That chat is gone")??;
+        ended.iter().for_each(|a| a.stop());
         wake.iter().for_each(|h| self.pump(chat, h));
         Ok(())
     }

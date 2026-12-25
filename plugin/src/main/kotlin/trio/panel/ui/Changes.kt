@@ -72,9 +72,9 @@ class ChangeCard(private val host: Host, private val c: Change) : JPanel(BorderL
             if (off) text = "$text, undone" else if (f.how == "A") text = "$text, new" else if (f.how == "D") text = "$text, deleted"
             hand { Diffs.show(host.project, host.source, c.id, c.files, i, "After") }
         }
-        add(name, BorderLayout.WEST)
-        add(Plain(if (f.add == null) "" else "+${f.add}  −${f.del}").apply { font = Look.mono; foreground = Look.dim; horizontalAlignment = SwingConstants.RIGHT })
-        add(centred(TrioPanel.tool(if (off) "Do ${f.path} again" else "Undo ${f.path}", if (off) "arrow-forward-up" else "arrow-back-up") { act(listOf(f.path), off) }), BorderLayout.EAST)
+        // In a narrow panel the name gives way, not the button.
+        add(name.apply { minimumSize = java.awt.Dimension(0, 0) })
+        add(centred(Plain(if (f.add == null) "" else "+${f.add}  −${f.del}").apply { font = Look.mono; foreground = Look.dim }, TrioPanel.tool(if (off) "Do ${f.path} again" else "Undo ${f.path}", if (off) "arrow-forward-up" else "arrow-back-up") { act(listOf(f.path), off) }), BorderLayout.EAST)
     }
     private fun act(paths: List<String>?, again: Boolean) { saved { host.source.undo(c.id, paths, again) } }
 

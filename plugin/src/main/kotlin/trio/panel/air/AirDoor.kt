@@ -61,7 +61,8 @@ object AirDoor {
         if (had == null) mine.add("args", com.google.gson.JsonArray().apply { add("acp") })
         System.getenv("TRIO_HOME")?.let { h -> mine.add("env", JsonObject().apply { addProperty("TRIO_HOME", h) }) }
         Files.createDirectories(f.parent)
-        if (Files.exists(f)) Files.copy(f, f.resolveSibling("acp.before-trio.json"), StandardCopyOption.REPLACE_EXISTING)
+        // Once: later there is a Trio in it.
+        f.resolveSibling("acp.before-trio.json").let { if (Files.exists(f) && !Files.exists(it)) Files.copy(f, it) }
         val part = Files.createTempFile(f.parent, "acp", ".part")
         Files.writeString(part, GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(all) + "\n")
         Files.move(part, f, StandardCopyOption.REPLACE_EXISTING)
@@ -79,12 +80,13 @@ object AirDoor {
         var tries = 0
         val t = Timer(1000, null)
         t.addActionListener {
-            if (project.isDisposed || tries++ >= 90) { t.stop(); LOG.warn("Air did not list chat ${room.id}"); return@addActionListener }
+            if (project.isDisposed || room !in project.service<TrioRooms>().all) { t.stop(); return@addActionListener }
+            if (tries++ >= 90) { t.stop(); LOG.warn("Air did not list chat ${room.id}"); return@addActionListener }
             val id = known(project, room.id)
             if (id != null) {
                 t.stop(); shownFor?.show()
                 run(project, open) { add(key("agentId"), AGENT); add(key("localSessionId"), id); add(key("projectDirectory"), project.basePath!!) }
-                back?.let { b -> Timer(1500) { if (!project.isDisposed) b() }.apply { isRepeats = false; start() } }
+                back?.let { b -> Timer(1500) { if (!project.isDisposed && room in project.service<TrioRooms>().all) b() }.apply { isRepeats = false; start() } }
                 return@addActionListener
             }
             // Air asks an agent for its chats only once its own list has been on screen.

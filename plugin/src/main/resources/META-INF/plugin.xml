@@ -27,6 +27,7 @@
     <fileIconProvider implementation="trio.panel.TrioIcons"/>
     <editorTabTitleProvider implementation="trio.panel.TrioTitles" order="first"/>
     <notificationGroup id="Trio" displayType="STICKY_BALLOON"/>
+    <notificationGroup id="Trio, Under the Bell" displayType="NONE"/>
     <!-- check -->
   </extensions>
   <projectListeners>
