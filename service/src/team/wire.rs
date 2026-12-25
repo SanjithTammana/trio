@@ -7,25 +7,26 @@ use super::{choose, door, mcp, modes, seat, setup, stand, store, teams};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// With no door open and nobody working, the service ends after this.
 const UNUSED: Duration = Duration::from_secs(10 * 60);
+/// Tests shorten it, so that one that was cut off leaves nothing running.
+const UNUSED_FOR: &str = "TRIO_UNUSED_SECONDS";
 
 /// Connections that have not shown a token or key yet.
 const STRANGERS: usize = 32;
 
 pub struct Service {
-    port: u16,
-    token: String,
-    build: String,
+    pub(super) port: u16,
+    pub(super) token: String,
+    pub(super) build: String,
 }
 
 /// What this program contains, so a newer Trio replaces an older service and a mere copy does not.
-fn build() -> String {
+pub(super) fn build() -> String {
     static BUILD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     BUILD
         .get_or_init(|| {
@@ -40,18 +41,19 @@ impl Service {
         json!({ "port": self.port, "token": self.token, "build": self.build })
     }
 
-    fn saved() -> Option<Self> {
+    pub(super) fn saved() -> Option<Self> {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(store::home().ok()?.join("service.json")).ok()?).ok()?;
         Some(Self { port: v["port"].as_u64()?.try_into().ok()?, token: v["token"].as_str()?.into(), build: v["build"].as_str()?.into() })
     }
 
     /// Connect and say who this is. Fails when the service is no longer there.
-    fn connect(&self, kind: &str) -> Result<TcpStream, String> {
+    pub(super) fn connect(&self, kind: &str) -> Result<TcpStream, String> {
         self.hello(&json!({ "token": self.token, "as": kind }))
     }
 
     fn hello(&self, first: &Value) -> Result<TcpStream, String> {
-        let mut s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), Duration::from_secs(3)).map_err(|e| e.to_string())?;
+        let mut s =
+            TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), Duration::from_secs(3)).map_err(|e| e.to_string())?;
         s.set_nodelay(true).map_err(|e| e.to_string())?;
         writeln!(s, "{first}").map_err(|e| e.to_string())?;
         // Read the greeting byte by byte: nothing after it may be swallowed.
@@ -62,97 +64,6 @@ impl Service {
         }
         s.set_read_timeout(None).map_err(|e| e.to_string())?;
         if serde_json::from_slice::<Value>(&line).is_ok_and(|v| v["trio"] == "team") { Ok(s) } else { Err("no Trio service there".into()) }
-    }
-}
-
-/// The running service, started first when there is none.
-pub fn ensure() -> Result<Service, String> {
-    service(true)
-}
-
-/// With `replace`, an idle service of another build makes way for this one.
-fn service(replace: bool) -> Result<Service, String> {
-    let _one = crate::base::oslock::hold(&store::home()?.join("start.lock"), Duration::from_secs(20))?;
-    if let Some(s) = Service::saved()
-        && let Ok(mut c) = s.connect("panel")
-    {
-        if !replace || s.build == build() {
-            return Ok(s);
-        }
-        // An older build: replace it, unless somebody is working in it.
-        let _ = writeln!(c, "{}", json!({ "id": 1, "op": "quit" }));
-        let mut l = String::new();
-        let _ = c.set_read_timeout(Some(Duration::from_secs(10)));
-        let quits = BufReader::new(c).read_line(&mut l).is_ok() && serde_json::from_str::<Value>(&l).is_ok_and(|v| v["ok"] == true);
-        if !quits {
-            return Ok(s);
-        }
-    }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    start(&exe)?;
-    let until = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < until {
-        if let Some(s) = Service::saved().filter(|s| s.build == build())
-            && s.connect("panel").is_ok()
-        {
-            return Ok(s);
-        }
-        std::thread::sleep(Duration::from_millis(60));
-    }
-    Err("Trio's service did not start".into())
-}
-
-/// Start the service so that it outlives whoever asked for it: closing one window must not stop
-/// a team another one shows.
-fn start(exe: &std::path::Path) -> Result<(), String> {
-    let command = || {
-        let mut c = crate::base::sys::command(exe);
-        c.args(["team", "serve"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        if let Some(h) = crate::base::paths::home() {
-            c.current_dir(h);
-        }
-        c
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::{io::AsRawHandle, process::CommandExt};
-        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-        // Windows hands every inheritable handle to a child, our own pipes included. Whoever reads
-        // them would wait for the service to end.
-        for h in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
-            // SAFETY: changes a flag of this process's own standard handles; a missing one just fails.
-            unsafe {
-                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
-            }
-        }
-        const NO_WINDOW: u32 = 0x0800_0000;
-        const LEAVE_JOB: u32 = 0x0100_0000;
-        // Not every job lets a process leave it; then the service lives as long as that window.
-        command().creation_flags(NO_WINDOW | LEAVE_JOB).spawn().or_else(|_| command().creation_flags(NO_WINDOW).spawn()).map_err(|e| e.to_string())?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command().process_group(0).spawn().map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-/// `trio acp`: carry an editor's ACP between its pipes and the service.
-pub fn pipe_editor() -> Result<(), String> {
-    // An editor may still start an older copy of Trio. It joins the service there is.
-    let mut s = service(false)?.connect("editor")?;
-    let mut up = s.try_clone().map_err(|e| e.to_string())?;
-    std::thread::spawn(move || {
-        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut up);
-        let _ = up.shutdown(Shutdown::Both);
-    });
-    let (mut out, mut buf) = (std::io::stdout().lock(), [0u8; 16 * 1024]);
-    loop {
-        match s.read(&mut buf) {
-            Ok(0) | Err(_) => return Ok(()),
-            Ok(n) => out.write_all(&buf[..n]).and_then(|()| out.flush()).map_err(|e| e.to_string())?,
-        }
     }
 }
 
@@ -168,7 +79,8 @@ pub fn key(kind: &str, chat: &str, seat: &str) -> (u16, String) {
 
 /// One request to the running service, from the seat's own tools or hooks.
 pub fn once(kind: &str, chat: &str, seat: &str, (port, key): (u16, &str), request: &Value) -> Result<Value, String> {
-    let mut s = Service { port, token: String::new(), build: String::new() }.hello(&json!({ "key": key, "as": kind, "chat": chat, "seat": seat }))?;
+    let mut s = Service { port, token: String::new(), build: String::new() }
+        .hello(&json!({ "key": key, "as": kind, "chat": chat, "seat": seat }))?;
     writeln!(s, "{request}").map_err(|e| e.to_string())?;
     let mut l = String::new();
     BufReader::new(s).read_line(&mut l).map_err(|e| e.to_string())?;
@@ -210,7 +122,11 @@ pub fn serve() -> Result<(), String> {
     }
     let _only = lock.ok_or("Trio's service is already running")?;
     let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
-    let me = Service { port: l.local_addr().map_err(|e| e.to_string())?.port(), token: crate::base::ids::uuid_v4() + &crate::base::ids::uuid_v4(), build: build() };
+    let me = Service {
+        port: l.local_addr().map_err(|e| e.to_string())?.port(),
+        token: crate::base::ids::uuid_v4() + &crate::base::ids::uuid_v4(),
+        build: build(),
+    };
     let _ = ME.set((me.port, me.token.clone()));
     let hub = Hub::open();
     // What agents print can hold secrets: nobody else on this computer may look.
@@ -224,12 +140,13 @@ pub fn serve() -> Result<(), String> {
     let doors = Arc::new(AtomicUsize::new(0));
     let (h, d) = (hub.clone(), doors.clone());
     std::thread::spawn(move || {
+        let most = std::env::var(UNUSED_FOR).ok().and_then(|s| s.parse().ok()).map_or(UNUSED, Duration::from_secs);
         let mut used = Instant::now();
         loop {
-            std::thread::sleep(Duration::from_secs(15));
+            std::thread::sleep((most / 4).clamp(Duration::from_secs(1), Duration::from_secs(15)));
             if d.load(Ordering::Relaxed) > 0 || h.busy() {
                 used = Instant::now();
-            } else if used.elapsed() > UNUSED {
+            } else if used.elapsed() > most {
                 h.close();
                 std::process::exit(0);
             }
@@ -329,7 +246,30 @@ fn one(s: TcpStream, lines: BufReader<TcpStream>, hello: &Value, hub: &Arc<Hub>)
             });
             lines.for_each(|l| {
                 // Some of these take seconds or minutes. Stop, and everything else, never waits for them.
-                let slow = |l: &str| serde_json::from_str::<Value>(l).is_ok_and(|m| m["text"].as_str().is_some_and(|t| t.starts_with('/')) || matches!(m["op"].as_str(), Some("attach" | "delete" | "check" | "agents" | "setup" | "clean" | "tools" | "try_tool" | "review" | "sides" | "apply" | "undo" | "undo_finish" | "new")));
+                let slow = |l: &str| {
+                    serde_json::from_str::<Value>(l).is_ok_and(|m| {
+                        m["text"].as_str().is_some_and(|t| t.starts_with('/'))
+                            || matches!(
+                                m["op"].as_str(),
+                                Some(
+                                    "attach"
+                                        | "delete"
+                                        | "check"
+                                        | "agents"
+                                        | "setup"
+                                        | "clean"
+                                        | "tools"
+                                        | "try_tool"
+                                        | "review"
+                                        | "sides"
+                                        | "apply"
+                                        | "undo"
+                                        | "undo_finish"
+                                        | "new"
+                                )
+                            )
+                    })
+                };
                 if slow(&l) {
                     let (out, hub) = (out.clone(), hub.clone());
                     std::thread::spawn(move || answer(&l, &out, &hub));
@@ -424,7 +364,15 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
             if get("mode").is_some_and(|m| m != super::modes::READ) {
                 return Err("A teammate you propose has the usual mode, or \"read\".".into());
             }
-            if !hub.ask_person(chat, from, &format!("Add a {role} to the team{}: {}", if get("mode").is_some() { " (only reads)" } else { "" }, store::short(get("why").unwrap_or("no reason given"), 200)))? {
+            if !hub.ask_person(
+                chat,
+                from,
+                &format!(
+                    "Add a {role} to the team{}: {}",
+                    if get("mode").is_some() { " (only reads)" } else { "" },
+                    store::short(get("why").unwrap_or("no reason given"), 200)
+                ),
+            )? {
                 return Err("The person said no.".into());
             }
             let handle = hub.add(chat, role, None, (from != store::LEAD).then_some(from), None, get("mode"))?;

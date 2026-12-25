@@ -57,7 +57,11 @@ pub fn quiet(b: &[u8]) -> Vec<u8> {
             let end = b[i + 2..].iter().position(|c| (0x40..=0x7e).contains(c)).map(|n| i + 2 + n);
             if let Some(end) = end {
                 let body = &b[i + 2..end];
-                let asks = matches!(b[end], b'c' | b'n') || (b[end] == b'q' && body.first() == Some(&b'>')) || (b[end] == b'p' && body.contains(&b'$')) || (b[end] == b'u' && body == b"?") || (b[end] == b't' && body.len() <= 2);
+                let asks = matches!(b[end], b'c' | b'n')
+                    || (b[end] == b'q' && body.first() == Some(&b'>'))
+                    || (b[end] == b'p' && body.contains(&b'$'))
+                    || (b[end] == b'u' && body == b"?")
+                    || (b[end] == b't' && body.len() <= 2);
                 if !asks {
                     out.extend_from_slice(&b[i..=end]);
                 }
@@ -108,7 +112,10 @@ mod tests {
 
     #[test]
     fn a_recording_asks_nothing() {
-        assert_eq!(quiet(b"a\x1b[c\x1b[6n\x1b[31mred\x1b[0m\x1b]11;?\x07\x1b]0;title\x07\x1b[>0q\x1b[2 q\x1b[?u!"), b"a\x1b[31mred\x1b[0m\x1b]0;title\x07\x1b[2 q!");
+        assert_eq!(
+            quiet(b"a\x1b[c\x1b[6n\x1b[31mred\x1b[0m\x1b]11;?\x07\x1b]0;title\x07\x1b[>0q\x1b[2 q\x1b[?u!"),
+            b"a\x1b[31mred\x1b[0m\x1b]0;title\x07\x1b[2 q!"
+        );
     }
 
     #[test]

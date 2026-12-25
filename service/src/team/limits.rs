@@ -2,8 +2,9 @@
 //! usage is back, or as soon as another agent takes the seat. And what the person allows the team to
 //! do by itself: so many turns, so many dollars. That pauses it between turns, never within one.
 
-use super::hub::{Hub, Note, Room};
-use super::store::now;
+use super::hub::Hub;
+use super::room::{Note, Room};
+use super::store::{End, Kind, Trouble, now};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -36,10 +37,15 @@ pub struct Cost {
 impl Limit {
     fn over(&self, turns: u32, cost: &Cost) -> Option<String> {
         if turns > self.turns {
-            return Some(format!("The team took {} on its own, so I paused it. Write to go on.", if self.turns == 1 { "1 turn".into() } else { format!("{} turns", self.turns) }));
+            return Some(format!(
+                "The team took {} on its own, so I paused it. Write to go on.",
+                if self.turns == 1 { "1 turn".into() } else { format!("{} turns", self.turns) }
+            ));
         }
         let (max, spent) = (self.dollars?, cost.spent - cost.before);
-        (spent >= max).then(|| format!("The team spent ${spent:.2} since your last message (your limit is ${max:.2}), so I paused it. Write to go on."))
+        (spent >= max).then(|| {
+            format!("The team spent ${spent:.2} since your last message (your limit is ${max:.2}), so I paused it. Write to go on.")
+        })
     }
 }
 
@@ -49,14 +55,15 @@ impl Room {
         self.alone += 1;
         let Some(why) = self.chat.limit.over(self.alone, &self.chat.cost) else { return true };
         let waiting: Vec<String> = self.desks.values_mut().flat_map(|d| d.queue.drain(..)).map(|n| n.task).collect();
-        self.end_tasks(&waiting, false);
-        self.alarm(&why);
+        self.end_tasks(&waiting, End::Paused);
+        self.alarm(&why, Trouble::paused());
         false
     }
 
     /// The person wrote: the team may go on from here.
     pub(super) fn afresh(&mut self) {
         self.alone = 0;
+        self.clear_trouble(|t| t.kind == Kind::Paused);
         self.chat.cost.before = self.chat.cost.spent;
         self.desks.values_mut().for_each(|d| d.talk = 0);
     }
@@ -67,7 +74,9 @@ impl Room {
         if let (Some(used), Some(size)) = (u["used"].as_f64(), u["size"].as_f64().filter(|s| *s > 0.0)) {
             s.full = Some((used / size * 100.0).clamp(0.0, 100.0) as u8);
         }
-        if let Some(now) = u["cost"]["amount"].as_f64().filter(|a| a.is_finite() && *a >= 0.0 && u["cost"]["currency"].as_str().is_none_or(|c| c == "USD")) {
+        if let Some(now) =
+            u["cost"]["amount"].as_f64().filter(|a| a.is_finite() && *a >= 0.0 && u["cost"]["currency"].as_str().is_none_or(|c| c == "USD"))
+        {
             // A new session counts from nothing.
             let more = if now >= s.bill { now - s.bill } else { now };
             s.bill = now;
@@ -106,17 +115,27 @@ impl Hub {
             r.chat.limit = Limit { turns, dollars };
             r.rev += 1;
             r.touch();
-        }).ok_or_else(|| "That chat is gone".into())
+        })
+        .ok_or_else(|| "That chat is gone".into())
     }
 
     /// Agents whose usage is back get what was kept for them.
     pub(super) fn back(self: &Arc<Self>) {
         let due: Vec<(String, String)> = {
             let mut i = self.lock();
-            i.rooms.iter_mut().flat_map(|(c, r)| r.desks.iter_mut().filter(|(_, d)| d.out.is_some_and(|u| u <= now() / 1000)).map(|(h, d)| {
-                d.out = None;
-                (c.clone(), h.clone())
-            }).collect::<Vec<_>>()).collect()
+            i.rooms
+                .iter_mut()
+                .flat_map(|(c, r)| {
+                    r.desks
+                        .iter_mut()
+                        .filter(|(_, d)| d.out.is_some_and(|u| u <= now() / 1000))
+                        .map(|(h, d)| {
+                            d.out = None;
+                            (c.clone(), h.clone())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect()
         };
         due.iter().for_each(|(c, h)| self.pump(c, h));
     }

@@ -3,6 +3,7 @@
 //!
 //! An editor asks for the list of sessions every minute, so listing reads memory and starts nothing.
 
+use super::door_options::{Draft, of_chat};
 use super::hub::Hub;
 use super::store::{Chat, LEAD, Line};
 use super::wire::Out;
@@ -25,15 +26,6 @@ struct Shown {
     asked: HashSet<String>,
 }
 
-#[derive(Clone)]
-struct Draft {
-    cwd: String,
-    lead: Option<String>,
-    mode: String,
-    copy: bool,
-    team: Option<String>,
-}
-
 struct Door {
     hub: Arc<Hub>,
     out: Out,
@@ -52,7 +44,15 @@ struct Door {
 
 pub fn run(lines: impl Iterator<Item = String>, out: Out, hub: &Arc<Hub>) {
     let door = Arc::new(Mutex::new(Door {
-        hub: hub.clone(), out, children: false, open: HashMap::new(), drafts: HashMap::new(), mine: HashSet::new(), turns: HashMap::new(), questions: HashMap::new(), next: 0,
+        hub: hub.clone(),
+        out,
+        children: false,
+        open: HashMap::new(),
+        drafts: HashMap::new(),
+        mine: HashSet::new(),
+        turns: HashMap::new(),
+        questions: HashMap::new(),
+        next: 0,
     }));
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     hub.listen(tx);
@@ -91,7 +91,14 @@ impl Door {
 
     /// What can be typed instead of clicked in Trio's own window.
     fn commands(&self, chat: &str) {
-        let all: Vec<Value> = [("changes", "Files changed"), ("undo", "Take the last turn's changes back"), ("apply", "Put this chat's copy into your project (asks first)")].iter().map(|(n, d)| json!({ "name": n, "description": d })).collect();
+        let all: Vec<Value> = [
+            ("changes", "Files changed"),
+            ("undo", "Take the last turn's changes back"),
+            ("apply", "Put this chat's copy into your project (asks first)"),
+        ]
+        .iter()
+        .map(|(n, d)| json!({ "name": n, "description": d }))
+        .collect();
         self.update(chat, json!({ "sessionUpdate": "available_commands_update", "availableCommands": all }));
     }
 
@@ -145,7 +152,12 @@ impl Door {
             }
             "authenticate" => json!({}),
             "session/list" => {
-                let all: Vec<Value> = self.hub.list(p["cwd"].as_str()).iter().map(|c| json!({ "sessionId": c.id, "cwd": c.cwd, "title": c.title, "updatedAt": iso(c.updated) })).collect();
+                let all: Vec<Value> = self
+                    .hub
+                    .list(p["cwd"].as_str())
+                    .iter()
+                    .map(|c| json!({ "sessionId": c.id, "cwd": c.cwd, "title": c.title, "updatedAt": iso(c.updated) }))
+                    .collect();
                 json!({ "sessions": all })
             }
             "session/new" => {
@@ -196,9 +208,16 @@ impl Door {
                 if let Some(d) = self.drafts.get(&chat).cloned() {
                     match &d.team {
                         // Another mode than the team was kept with: you chose it.
-                        Some(t) => self.hub.new_with(&d.cwd, t, Some(chat.clone()), Some(d.mode.as_str()).filter(|m| d.kept().is_none_or(|t| t.seats[0].mode != *m)), d.copy),
+                        Some(t) => self.hub.new_with(
+                            &d.cwd,
+                            t,
+                            Some(chat.clone()),
+                            Some(d.mode.as_str()).filter(|m| d.kept().is_none_or(|t| t.seats[0].mode != *m)),
+                            d.copy,
+                        ),
                         None => self.hub.new_chat(&d.cwd, d.lead.as_deref(), Some(chat.clone()), Some(&d.mode), d.copy),
-                    }.map_err(bad)?;
+                    }
+                    .map_err(bad)?;
                     self.drafts.remove(&chat);
                     self.open.insert(chat.clone(), Shown::default());
                 }
@@ -244,7 +263,8 @@ impl Door {
         let id = format!("{}-{}", c.id, s.id);
         match (s.from.as_deref(), s.to.as_deref()) {
             (None, to) => {
-                let to = to.filter(|t| *t != LEAD).map(|t| format!("@{t} ")).filter(|t| !s.text.starts_with(t.trim_end())).unwrap_or_default();
+                let to =
+                    to.filter(|t| *t != LEAD).map(|t| format!("@{t} ")).filter(|t| !s.text.starts_with(t.trim_end())).unwrap_or_default();
                 self.update(&c.id, text("user_message_chunk", id, &format!("{to}{}", s.text)));
             }
             (Some(LEAD), None) if !all => {}
@@ -285,7 +305,10 @@ impl Door {
                     if works {
                         self.update(chat, head);
                     } else {
-                        l.lines.iter().filter(|x| x.seat == s.handle).for_each(|x| self.step(&format!("{chat}/{}", s.handle), x, &mut shown));
+                        l.lines
+                            .iter()
+                            .filter(|x| x.seat == s.handle)
+                            .for_each(|x| self.step(&format!("{chat}/{}", s.handle), x, &mut shown));
                         self.update(chat, head);
                     }
                     shown.kids.insert(s.handle.clone(), works);
@@ -351,7 +374,11 @@ impl Door {
             }
             "start" if had.is_none() && l.seat != LEAD => self.update(session, text("user_message_chunk", id, &l.text)),
             "tool" => {
-                let kind = l.tool.as_deref().filter(|k| ["read", "edit", "delete", "move", "search", "execute", "think", "fetch"].contains(k)).unwrap_or("other");
+                let kind = l
+                    .tool
+                    .as_deref()
+                    .filter(|k| ["read", "edit", "delete", "move", "search", "execute", "think", "fetch"].contains(k))
+                    .unwrap_or("other");
                 let places: Vec<Value> = l.path.iter().map(|p| json!({ "path": p })).collect();
                 let mut u = json!({ "sessionUpdate": if had.is_some() { "tool_call_update" } else { "tool_call" }, "toolCallId": call, "title": l.text, "kind": kind, "locations": places });
                 if had.is_none() {
@@ -370,44 +397,4 @@ impl Door {
         }
         shown.sent.insert((l.seat.clone(), l.n), size);
     }
-}
-
-impl Draft {
-    fn kept(&self) -> Option<super::teams::Team> {
-        super::teams::all().ok()?.into_iter().find(|t| Some(&t.name) == self.team.as_ref() && !t.seats.is_empty())
-    }
-
-    fn options(&self) -> Value {
-        let mut all = options(self.lead.as_deref(), &self.mode);
-        if let Some(a) = all.as_array_mut() {
-            a.push(json!({ "id": "place", "name": "Works in", "description": "A copy changes nothing in your project until you say so", "type": "select", "currentValue": if self.copy { "copy" } else { "project" },
-                "options": [{ "value": "project", "name": "My project" }, { "value": "copy", "name": "Its own copy" }] }));
-            let teams = super::teams::all().unwrap_or_default();
-            if !teams.is_empty() {
-                let mut of = vec![json!({ "value": "", "name": "Only the lead" })];
-                of.extend(teams.iter().map(|t| json!({ "value": t.name, "name": t.name, "description": t.seats.iter().map(|s| format!("{} ({})", s.role, s.provider)).collect::<Vec<_>>().join(", ") })));
-                a.push(json!({ "id": "team", "name": "Team", "description": "Start with a team you kept", "type": "select", "currentValue": self.team.as_deref().unwrap_or(""), "options": of }));
-            }
-        }
-        all
-    }
-}
-
-fn of_chat(c: &Chat) -> Value {
-    let lead = c.seat(LEAD);
-    options(lead.map(|s| s.agent.as_str()), lead.map_or(modes::ASK, |s| &s.mode))
-}
-
-/// Which agent leads and what the team may do, as choices in the editor (and on the phone).
-fn options(lead: Option<&str>, mode: &str) -> Value {
-    let Some(lead) = lead else { return json!([]) };
-    let mut all: Vec<Value> = choose::agents().into_iter().filter(|a| a.ready && a.here).map(|a| json!({ "value": a.key, "name": a.name })).collect();
-    if !all.iter().any(|a| a["value"] == lead) {
-        all.push(json!({ "value": lead, "name": choose::name(lead) }));
-    }
-    let modes: Vec<Value> = modes::ALL.iter().map(|(k, n, w)| json!({ "value": k, "name": n, "description": w })).collect();
-    json!([
-        { "id": "lead", "name": "Lead", "description": "The agent that leads this chat", "category": "model", "type": "select", "currentValue": lead, "options": all },
-        { "id": "mode", "name": "Mode", "description": "What the whole team may do without asking", "category": "mode", "type": "select", "currentValue": mode, "options": modes },
-    ])
 }

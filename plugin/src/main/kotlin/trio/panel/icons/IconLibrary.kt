@@ -6,19 +6,34 @@ import java.util.zip.GZIPInputStream
 /** Tabler Icons, MIT licence, shipped inside the plugin. The licence text sits next to the data file. */
 object IconLibrary {
     class Entry(val name: String, val words: String, private val outline: String, private val filled: String) {
-        val hasOutline get() = outline.isNotEmpty()
-        val hasFilled get() = filled.isNotEmpty()
+        val hasOutline
+            get() = outline.isNotEmpty()
+
+        val hasFilled
+            get() = filled.isNotEmpty()
+
         private val line by lazy { draw(outline, false) }
         private val solid by lazy { draw(filled, true) }
+
         fun glyph(fill: Boolean): Glyph = if ((fill && hasFilled) || !hasOutline) solid else line
-        private fun draw(d: String, fill: Boolean) = Vector(d.split('|').map {
-            val mark = it.first(); Part(SvgPath.parse(it.trimStart('*', '+')), fill || mark == '*' || mark == '+', !fill && mark != '*')
-        }, Rectangle2D.Double(0.0, 0.0, 24.0, 24.0))
+
+        private fun draw(d: String, fill: Boolean) =
+            Vector(
+                d.split('|').map {
+                    val mark = it.first()
+                    Part(SvgPath.parse(it.trimStart('*', '+')), fill || mark == '*' || mark == '+', !fill && mark != '*')
+                },
+                Rectangle2D.Double(0.0, 0.0, 24.0, 24.0),
+            )
     }
 
     val all: List<Entry> by lazy {
         GZIPInputStream(javaClass.getResourceAsStream("/trio/icons/tabler.tsv.gz")!!).bufferedReader().useLines { ls ->
-            ls.map { val (n, w, o, f) = it.split('\t'); Entry(n, w, o, f) }.toList()
+            ls.map {
+                    val (n, w, o, f) = it.split('\t')
+                    Entry(n, w, o, f)
+                }
+                .toList()
         }
     }
     private val byName by lazy { all.associateBy { it.name } }
@@ -32,14 +47,15 @@ object IconLibrary {
         if (words.isEmpty()) return all
         fun rank(e: Entry): Int? {
             var sum = 0
-            for (w in words) sum += when {
-                e.name == w -> 0
-                e.name.split('-').any { it == w } -> 1
-                e.words.split(' ').any { it == w } -> 2
-                e.name.contains(w) -> 3
-                e.words.split(' ', '-').any { it.startsWith(w) } -> 4
-                else -> return null
-            }
+            for (w in words) sum +=
+                when {
+                    e.name == w -> 0
+                    e.name.split('-').any { it == w } -> 1
+                    e.words.split(' ').any { it == w } -> 2
+                    e.name.contains(w) -> 3
+                    e.words.split(' ', '-').any { it.startsWith(w) } -> 4
+                    else -> return null
+                }
             return sum * 100 + e.name.length
         }
         return all.mapNotNull { e -> rank(e)?.let { it to e } }.sortedBy { it.first }.map { it.second }

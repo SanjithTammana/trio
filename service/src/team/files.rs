@@ -20,7 +20,11 @@ impl Hub {
         let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let m = std::fs::metadata(&from).map_err(|e| e.to_string())?;
         if let Ok(inside) = from.strip_prefix(&root) {
-            return Ok(format!("Attached {}: {}", if m.is_dir() { "folder" } else { kind_of(&name) }, inside.display().to_string().replace('\\', "/")));
+            return Ok(format!(
+                "Attached {}: {}",
+                if m.is_dir() { "folder" } else { kind_of(&name) },
+                inside.display().to_string().replace('\\', "/")
+            ));
         }
         if !m.is_file() {
             return Err(format!("{name} is not a file"));
@@ -60,7 +64,11 @@ impl Hub {
                 "application/pdf" => "pdf",
                 _ => "bin",
             };
-            let name = v["uri"].as_str().and_then(|u| u.rsplit('/').next()).filter(|n| n.contains('.') && n.len() < 100).map_or_else(|| format!("attached.{end}"), str::to_string);
+            let name = v["uri"]
+                .as_str()
+                .and_then(|u| u.rsplit('/').next())
+                .filter(|n| n.contains('.') && n.len() < 100)
+                .map_or_else(|| format!("attached.{end}"), str::to_string);
             decode(data).ok_or_else(|| format!("{name} could not be read")).and_then(|b| self.keep(chat, &name, &b))
         };
         let mut out = Vec::new();

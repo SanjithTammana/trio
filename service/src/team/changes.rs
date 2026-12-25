@@ -3,10 +3,11 @@
 //!   turn ──▶ change (before, after) ──▶ undo / redo, whole or by file
 //!   copy ──▶ review ──▶ the person says yes ──▶ project      (never commits, merges or pushes)
 
-use super::hub::{Hub, Room};
+use super::hub::Hub;
+use super::modes;
+use super::room::Room;
 use super::snap::{File, Snap};
 use super::store::{Change, Chat, Copy, LEAD, now};
-use super::modes;
 use crate::git::gitwatch::git_result;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -28,7 +29,10 @@ fn all(files: &[File]) -> Vec<String> {
 
 fn same_lines(stuck: &[String], what: &str) -> String {
     let more = if stuck.len() > 5 { format!(" and {} more", stuck.len() - 5) } else { String::new() };
-    format!("Nothing was changed: the same lines were edited {what} in {}{more}.", stuck.iter().take(5).cloned().collect::<Vec<_>>().join(", "))
+    format!(
+        "Nothing was changed: the same lines were edited {what} in {}{more}.",
+        stuck.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+    )
 }
 
 fn off(hub: &Hub, chat: &str, why: &str) {
@@ -76,7 +80,18 @@ impl Room {
         files.truncate(LISTED);
         let agent = self.chat.seat(seat).map(|s| s.agent.clone()).unwrap_or_default();
         let id = self.chat.id_for("c");
-        self.chat.changes.push(Change { id, seat: seat.into(), at: now(), project, before, after, files, undone: Vec::new(), total, agent });
+        self.chat.changes.push(Change {
+            id,
+            seat: seat.into(),
+            at: now(),
+            project,
+            before,
+            after,
+            files,
+            undone: Vec::new(),
+            total,
+            agent,
+        });
         self.rev += 1;
         self.touch();
     }
@@ -93,14 +108,18 @@ impl Room {
         if self.chat.asks.iter().any(|a| a.seat == seat && a.at >= since) {
             return;
         }
-        let note = format!("{} changes files without asking first, though it is set to Ask. You can undo each turn, or let a chat work in its own copy.", s.provider);
+        let note = format!(
+            "{} changes files without asking first, though it is set to Ask. You can undo each turn, or let a chat work in its own copy.",
+            s.provider
+        );
         if !self.chat.says.iter().any(|s| s.text == note) {
             self.say(Some("trio"), None, &note);
         }
     }
 
     pub(super) fn still(&self) -> Result<(), String> {
-        let busy = self.chat.seats.iter().find(|s| self.desks.get(&s.handle).is_some_and(|d| d.working && (d.writes || s.mode != modes::READ)));
+        let busy =
+            self.chat.seats.iter().find(|s| self.desks.get(&s.handle).is_some_and(|d| d.working && (d.writes || s.mode != modes::READ)));
         busy.map_or(Ok(()), |s| Err(format!("{} is still working. Wait for it or stop it first.", s.name)))
     }
 }
@@ -108,7 +127,8 @@ impl Room {
 /// Cut a copy of the project for a chat: a Git worktree on a branch of its own, from the last commit.
 pub(super) fn cut(cwd: &str, chat: &str) -> Result<(Copy, String), String> {
     let at = Path::new(cwd);
-    let repo = git_result(at, &["rev-parse", "--show-toplevel"]).map_err(|_| "A copy needs a Git project. Work in the project itself, or run `git init` first.")?;
+    let repo = git_result(at, &["rev-parse", "--show-toplevel"])
+        .map_err(|_| "A copy needs a Git project. Work in the project itself, or run `git init` first.")?;
     git_result(at, &["rev-parse", "--verify", "HEAD"]).map_err(|_| "A copy starts from your last commit, and there is none yet.")?;
     let inside = git_result(at, &["rev-parse", "--show-prefix"])?;
     let short: String = chat.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
@@ -179,7 +199,9 @@ impl Hub {
     /// Keep a folder for an undo or for putting work into it. Not while somebody changes files there.
     fn hold(self: &Arc<Self>, place: &str) -> Result<Held, String> {
         let mut i = self.lock();
-        if let Some(r) = i.rooms.values().find(|r| r.desks.values().any(|d| d.working && d.writes) && super::hub::overlap(r.chat.place(), place)) {
+        if let Some(r) =
+            i.rooms.values().find(|r| r.desks.values().any(|d| d.working && d.writes) && super::hub::overlap(r.chat.place(), place))
+        {
             return Err(format!("The chat \"{}\" is changing files in the same folder. Wait for it or stop it first.", r.chat.title));
         }
         i.held.push(place.into());
@@ -220,7 +242,15 @@ impl Hub {
             // Said, so that the agents know too.
             let what = if again { "put back" } else { "took back" };
             let of = if ch.seat == "you" { "that went into the project".into() } else { format!("{name} changed") };
-            r.say(Some("trio"), None, &format!("You {what} {} {of}: {}.", count(paths.len()), paths.iter().take(4).cloned().collect::<Vec<_>>().join(", ") + if paths.len() > 4 { ", …" } else { "" }));
+            r.say(
+                Some("trio"),
+                None,
+                &format!(
+                    "You {what} {} {of}: {}.",
+                    count(paths.len()),
+                    paths.iter().take(4).cloned().collect::<Vec<_>>().join(", ") + if paths.len() > 4 { ", …" } else { "" }
+                ),
+            );
         });
         Ok(count(paths.len()))
     }
@@ -288,7 +318,13 @@ impl Hub {
                 (s, copy.base.clone(), now)
             }
             _ => {
-                let (a, b) = c.changes.iter().find(|x| x.id == id).map(|x| (&x.before, &x.after)).or_else(|| c.finishes.iter().find(|x| x.id == id).map(|x| (&x.before, &x.after))).ok_or("That change is gone")?;
+                let (a, b) = c
+                    .changes
+                    .iter()
+                    .find(|x| x.id == id)
+                    .map(|x| (&x.before, &x.after))
+                    .or_else(|| c.finishes.iter().find(|x| x.id == id).map(|x| (&x.before, &x.after)))
+                    .ok_or("That change is gone")?;
                 (Snap::of(&c.cwd, &c.cwd)?, a.clone(), b.clone())
             }
         };
@@ -308,7 +344,24 @@ impl Hub {
             _ => return None,
         };
         let said = self.with(chat, |r| r.say(None, None, what))?;
-        let list = |files: &[File]| files.iter().take(20).map(|f| format!("- {} {}", match f.how.as_str() { "A" => "new", "D" => "gone", _ => "changed" }, f.path)).collect::<Vec<_>>().join("\n");
+        let list = |files: &[File]| {
+            files
+                .iter()
+                .take(20)
+                .map(|f| {
+                    format!(
+                        "- {} {}",
+                        match f.how.as_str() {
+                            "A" => "new",
+                            "D" => "gone",
+                            _ => "changed",
+                        },
+                        f.path
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         let answer = match what {
             "/undo" => {
                 let last = self.chat(chat)?.changes.iter().rev().find(|c| c.stands()).map(|c| c.id.clone());
@@ -328,7 +381,8 @@ impl Hub {
                 Err(e) => e,
                 Ok((_, f)) if f.is_empty() => "There is nothing new to put into your project.".into(),
                 Ok((state, f)) => {
-                    let (hub, chat, ask) = (self.clone(), chat.to_string(), format!("Put {} into your project?\n{}", count(f.len()), list(&f)));
+                    let (hub, chat, ask) =
+                        (self.clone(), chat.to_string(), format!("Put {} into your project?\n{}", count(f.len()), list(&f)));
                     // Asked before this returns, so that nobody takes the chat for finished.
                     let id = match self.put_question(&chat, LEAD, &ask) {
                         Ok(id) => id,

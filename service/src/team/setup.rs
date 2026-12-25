@@ -29,7 +29,14 @@ pub(super) fn variables() -> impl Iterator<Item = String> {
 
 /// Whether Claude Code says that somebody is signed in. What it prints is not kept.
 pub fn signed_in() -> bool {
-    let run = |p: std::path::PathBuf| crate::base::sys::command(p).args(["auth", "status"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    let run = |p: std::path::PathBuf| {
+        crate::base::sys::command(p)
+            .args(["auth", "status"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+    };
     super::claude::program().and_then(|p| run(p).ok()).is_some_and(|s| s.success())
 }
 
@@ -40,7 +47,14 @@ mod tests {
     #[test]
     fn no_way_to_sign_in_is_taken_away() {
         let of = |s: &str| left_out(s.split(' ').map(String::from));
-        assert!(of("PATH CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_MAX_OUTPUT_TOKENS").is_empty(), "all of it is the person's own");
-        assert_eq!(of("PATH CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY"), ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_OAUTH_TOKEN"], "another session's");
+        assert!(
+            of("PATH CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_MAX_OUTPUT_TOKENS").is_empty(),
+            "all of it is the person's own"
+        );
+        assert_eq!(
+            of("PATH CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY"),
+            ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_OAUTH_TOKEN"],
+            "another session's"
+        );
     }
 }

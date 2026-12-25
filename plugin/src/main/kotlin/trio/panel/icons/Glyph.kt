@@ -12,7 +12,14 @@ sealed interface Glyph {
 }
 
 /** [color] is null for "use the theme's text colour". [width] is null for "use the chosen thickness". */
-class Part(val shape: Shape, val fill: Boolean, val stroke: Boolean, val width: Float? = null, val color: Color? = null, val alpha: Float = 1f)
+class Part(
+    val shape: Shape,
+    val fill: Boolean,
+    val stroke: Boolean,
+    val width: Float? = null,
+    val color: Color? = null,
+    val alpha: Float = 1f,
+)
 
 class Vector(private val parts: List<Part>, private val box: Rectangle2D) : Glyph {
     override fun paint(g: Graphics2D, x: Double, y: Double, size: Double, ink: Color, weight: Float) {
@@ -21,15 +28,22 @@ class Vector(private val parts: List<Part>, private val box: Rectangle2D) : Glyp
             q.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             q.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
             val k = size / maxOf(box.width, box.height)
-            q.transform(AffineTransform(k, 0.0, 0.0, k, x + (size - box.width * k) / 2 - box.x * k, y + (size - box.height * k) / 2 - box.y * k))
+            q.transform(
+                AffineTransform(k, 0.0, 0.0, k, x + (size - box.width * k) / 2 - box.x * k, y + (size - box.height * k) / 2 - box.y * k),
+            )
             q.clip(box)
             for (p in parts) {
                 q.color = p.color ?: ink
                 if (p.alpha < 1f) q.composite = AlphaComposite.SrcOver.derive(p.alpha) else q.composite = AlphaComposite.SrcOver
                 if (p.fill) q.fill(p.shape)
-                if (p.stroke) { q.stroke = BasicStroke(p.width ?: weight, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND); q.draw(p.shape) }
+                if (p.stroke) {
+                    q.stroke = BasicStroke(p.width ?: weight, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                    q.draw(p.shape)
+                }
             }
-        } finally { q.dispose() }
+        } finally {
+            q.dispose()
+        }
     }
 }
 
@@ -50,8 +64,16 @@ class Letters(private val text: String) : Glyph {
         q.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
         q.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         q.color = ink
-        val v = JBFont.label().deriveFont(Font.BOLD, (size * if (text.length > 1) .72 else .9).toFloat()).createGlyphVector(q.fontRenderContext, text)
-        val b = v.visualBounds; val k = minOf(1.0, size / b.width)
-        q.translate(x + size / 2, y + size / 2); q.scale(k, k); q.translate(-b.centerX, -b.centerY); q.fill(v.outline); q.dispose()
+        val v =
+            JBFont.label()
+                .deriveFont(Font.BOLD, (size * if (text.length > 1) .72 else .9).toFloat())
+                .createGlyphVector(q.fontRenderContext, text)
+        val b = v.visualBounds
+        val k = minOf(1.0, size / b.width)
+        q.translate(x + size / 2, y + size / 2)
+        q.scale(k, k)
+        q.translate(-b.centerX, -b.centerY)
+        q.fill(v.outline)
+        q.dispose()
     }
 }

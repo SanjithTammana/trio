@@ -39,9 +39,14 @@ pub fn limit_stop(text: &str, now: DateTime<Local>) -> Option<Stop> {
     }
     let line = text.lines().find(|l| l.to_ascii_lowercase().contains("limit")).unwrap_or(text).trim();
     let reason: String = line.chars().take(100).collect();
-    let reset = ["resets at ", "resets ", "try again at "].iter().find_map(|k| lower.find(k).and_then(|i| reset_time(&lower[i + k.len()..], now)));
+    let reset =
+        ["resets at ", "resets ", "try again at "].iter().find_map(|k| lower.find(k).and_then(|i| reset_time(&lower[i + k.len()..], now)));
     let until = reset.map(|t| t.timestamp()).unwrap_or(now.timestamp() + COOLDOWN_MIN * 60);
-    Some(Stop { until, reason: if reset.is_some() { reason } else { format!("{reason} (no reset time given; retry in {COOLDOWN_MIN} min)") }, model_only: false })
+    Some(Stop {
+        until,
+        reason: if reset.is_some() { reason } else { format!("{reason} (no reset time given; retry in {COOLDOWN_MIN} min)") },
+        model_only: false,
+    })
 }
 
 /// What `local::preflight` says when the server answers without the agent's model.
@@ -57,13 +62,24 @@ fn unreachable(text: &str, lower: &str, now: DateTime<Local>) -> Option<Stop> {
     // The server answered but does not serve this model (`local::preflight`): only the model
     // is out, not every agent on the server.
     if lower.contains(MODEL_NOT_SERVED) {
-        let name = text.lines().find_map(|l| l.split_once(MODEL_NOT_SERVED).map(|(_, n)| n.split_whitespace().next().unwrap_or("").to_string())).unwrap_or_default();
+        let name = text
+            .lines()
+            .find_map(|l| l.split_once(MODEL_NOT_SERVED).map(|(_, n)| n.split_whitespace().next().unwrap_or("").to_string()))
+            .unwrap_or_default();
         let name: String = name.chars().take(80).collect();
-        return Some(Stop { until: now.timestamp() + UNREACHABLE_MIN * 60, reason: format!("its server does not serve {name} now (retry in {UNREACHABLE_MIN} min)"), model_only: true });
+        return Some(Stop {
+            until: now.timestamp() + UNREACHABLE_MIN * 60,
+            reason: format!("its server does not serve {name} now (retry in {UNREACHABLE_MIN} min)"),
+            model_only: true,
+        });
     }
     let line = text.lines().find(|l| ["refused", "connect"].iter().any(|k| l.to_ascii_lowercase().contains(k))).unwrap_or(text).trim();
     let line: String = line.chars().take(80).collect();
-    Some(Stop { until: now.timestamp() + UNREACHABLE_MIN * 60, reason: format!("its model server did not answer: {line} (retry in {UNREACHABLE_MIN} min)"), model_only: false })
+    Some(Stop {
+        until: now.timestamp() + UNREACHABLE_MIN * 60,
+        reason: format!("its model server did not answer: {line} (retry in {UNREACHABLE_MIN} min)"),
+        model_only: false,
+    })
 }
 
 /// "3:45pm", "3pm", "15:00", "3:45 pm", "mon 9am" -> the next such local time after `now`.
@@ -96,7 +112,8 @@ fn reset_time(s: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
     let mut t = w.to_string();
     let mut words = words.map(|n| n.trim_start_matches('(').trim_end_matches([',', '.', ')']));
     let mut next = words.next();
-    if !t.ends_with("am") && !t.ends_with("pm")
+    if !t.ends_with("am")
+        && !t.ends_with("pm")
         && let Some(n) = next.filter(|n| *n == "am" || *n == "pm")
     {
         t.push_str(n);
@@ -122,7 +139,13 @@ fn reset_time(s: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
         _ => h,
     };
     let time = NaiveTime::from_hms_opt(h, m, 0)?;
-    let make = |d: chrono::NaiveDate| if utc { Some(chrono::Utc.from_utc_datetime(&d.and_time(time)).with_timezone(&Local)) } else { Local.from_local_datetime(&d.and_time(time)).earliest() };
+    let make = |d: chrono::NaiveDate| {
+        if utc {
+            Some(chrono::Utc.from_utc_datetime(&d.and_time(time)).with_timezone(&Local))
+        } else {
+            Local.from_local_datetime(&d.and_time(time)).earliest()
+        }
+    };
     if let Some(date) = on {
         return make(date);
     }
@@ -186,7 +209,11 @@ mod tests {
         assert_eq!(s.until, now.timestamp() + 3600);
         assert!(limit_stop("Error 429: insufficient_quota", now).is_some());
         // A local server that is not running: out for a few minutes, not an hour.
-        let m = limit_stop("Cannot connect to API: the local server on 127.0.0.1:8000 (trio-x) does not serve model rate_limit_exceeded-7b now", now).unwrap();
+        let m = limit_stop(
+            "Cannot connect to API: the local server on 127.0.0.1:8000 (trio-x) does not serve model rate_limit_exceeded-7b now",
+            now,
+        )
+        .unwrap();
         assert!(m.model_only, "a model id with quota words is still only that model: {m:?}");
         let s = limit_stop("session/prompt: Internal error (Cannot connect to API: connect ECONNREFUSED 127.0.0.1:11434)", now).unwrap();
         assert_eq!(s.until, now.timestamp() + 300);

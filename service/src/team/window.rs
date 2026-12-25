@@ -25,12 +25,15 @@ impl Hub {
     pub fn window(self: &Arc<Self>, hello: &Value, lines: impl Iterator<Item = String>, out: &Out) {
         let (chat, seat) = (hello["chat"].as_str().unwrap_or(""), hello["seat"].as_str().unwrap_or(""));
         let free = self.screen(chat, seat).is_none()
-            && self.with(chat, |r| {
-                r.chat.seat(seat).filter(|s| s.agent == KEY)?;
-                let d = r.desks.get_mut(seat).filter(|d| !d.working)?;
-                d.working = true;
-                Some(())
-            }).flatten().is_some();
+            && self
+                .with(chat, |r| {
+                    r.chat.seat(seat).filter(|s| s.agent == KEY)?;
+                    let d = r.desks.get_mut(seat).filter(|d| !d.working)?;
+                    d.working = true;
+                    Some(())
+                })
+                .flatten()
+                .is_some();
         if free {
             let (hub, c, s) = (self.clone(), chat.to_string(), seat.to_string());
             std::thread::spawn(move || {

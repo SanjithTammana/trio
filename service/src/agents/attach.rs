@@ -46,7 +46,8 @@ pub fn kind_of(name: &str) -> &'static str {
 /// path, at most 80 characters (the extension kept).
 pub fn clean_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = base.chars().take(NAME_MAX).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
+    let cleaned: String =
+        base.chars().take(NAME_MAX).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
     let mut out = cleaned.trim_start_matches('.').to_string();
     if out.chars().count() > 80 {
         let e = ext(&out);

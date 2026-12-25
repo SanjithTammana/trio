@@ -2,8 +2,9 @@
 //! folder, same task, briefed from the record. Nobody who is not on that list ever gets the work.
 
 use super::choose;
-use super::hub::{Hub, Room};
-use super::store::{Switch, now};
+use super::hub::Hub;
+use super::room::Room;
+use super::store::{Switch, Trouble, now};
 use super::teams;
 use std::sync::Arc;
 
@@ -17,7 +18,13 @@ fn clock(until: i64) -> String {
 
 impl Room {
     /// Put another agent in a seat. The seat keeps its place and record. The one before is still to be stopped.
-    pub(super) fn reseat(&mut self, seat: &str, agent: &str, name: &str, model: Option<&str>) -> Result<Option<Arc<dyn super::seat::Agent>>, String> {
+    pub(super) fn reseat(
+        &mut self,
+        seat: &str,
+        agent: &str,
+        name: &str,
+        model: Option<&str>,
+    ) -> Result<Option<Arc<dyn super::seat::Agent>>, String> {
         let old = self.desks.get_mut(seat).and_then(|d| d.agent.take());
         let s = self.chat.seat_mut(seat).ok_or("It was removed")?;
         if s.agent != agent && s.session.is_some() {
@@ -56,7 +63,8 @@ impl Hub {
             r.chat.stand_ins = next.clone();
             r.rev += 1;
             r.touch();
-        }).ok_or("That chat is gone")?;
+        })
+        .ok_or("That chat is gone")?;
         teams::keep_usual(&next)
     }
 
@@ -93,8 +101,21 @@ impl Hub {
             }
         } else {
             // Everybody is out: the one who is back first goes on.
-            let home: Vec<String> = me.switches.iter().filter_map(|s| Some(s.agent.clone()).filter(|a| !a.is_empty()).or_else(|| listed.iter().find(|c| c.name == s.from).map(|c| c.key.clone()))).collect();
-            let first = may.iter().chain(&home).filter_map(|a| out.get(a).filter(|u| !u.1).map(|u| (u.0, a))).min().filter(|f| broken || f.0 < until);
+            let home: Vec<String> = me
+                .switches
+                .iter()
+                .filter_map(|s| {
+                    Some(s.agent.clone())
+                        .filter(|a| !a.is_empty())
+                        .or_else(|| listed.iter().find(|c| c.name == s.from).map(|c| c.key.clone()))
+                })
+                .collect();
+            let first = may
+                .iter()
+                .chain(&home)
+                .filter_map(|a| out.get(a).filter(|u| !u.1).map(|u| (u.0, a)))
+                .min()
+                .filter(|f| broken || f.0 < until);
             let (until, who) = match first {
                 Some((u, a)) => (u, named(a)),
                 None => (until, me.provider.clone()),
@@ -105,8 +126,20 @@ impl Hub {
             if let Some(d) = r.desks.get_mut(seat) {
                 d.out = Some(until);
             }
-            let tip = if r.chat.stand_ins.is_empty() { format!(" To go on now, give {name} another agent, or choose who steps in under \"When One Runs Out\".") } else { " Everybody you listed is out or cannot take this seat.".to_string() };
-            r.alarm(&format!("{name} is {} ({}: {why}). Your message is kept and runs at about {} with {who}.{tip}", if broken { "stuck" } else { "out of usage" }, me.provider, clock(until)));
+            let tip = if r.chat.stand_ins.is_empty() {
+                format!(" To go on now, give {name} another agent, or choose who steps in under \"When One Runs Out\".")
+            } else {
+                " Everybody you listed is out or cannot take this seat.".to_string()
+            };
+            r.alarm(
+                &format!(
+                    "{name} is {} ({}: {why}). Your message is kept and runs at about {} with {who}.{tip}",
+                    if broken { "stuck" } else { "out of usage" },
+                    me.provider,
+                    clock(until)
+                ),
+                Trouble::out(seat),
+            );
         }
         drop(i);
         // Ending one can take seconds, and nobody else has to wait for that.
@@ -124,5 +157,8 @@ impl Hub {
 
 /// `next` of a request, as a list of agents.
 pub(super) fn listed(m: &serde_json::Value) -> Result<Vec<String>, String> {
-    m["agents"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).ok_or_else(|| "agents is missing".into())
+    m["agents"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .ok_or_else(|| "agents is missing".into())
 }

@@ -1,18 +1,33 @@
 // Every state of the window, for `node tools/attack.mjs --ide <folder> --pictures main`. A name that ends in "-" only leads somewhere, without a picture.
-const says = (t) => `until 40 ${t} | states`, told = (t) => `until 40 ${t} | said`;
+const says = (t) => `until 40 ${t} | states`,
+  told = (t) => `until 40 ${t} | said`;
 const main = [
   ['00-connecting', 'size 1400 860', 'show Trio Chats'],
   ['01-first-setup', 'until 60 own:Alpha | agents', 'wait 1500'],
   ['02-setup-tried', 'press Try Alpha', 'press Try Broken', 'press Try Missing', 'wait 5000'],
   ['03-new-chat-menu', 'setup off', 'wait 300', 'newchat', 'wait 900'],
-  ['04-chat-empty', 'closemenus', 'new own:Alpha', 'wait 3000'],
-  ['04b-long-message', 'typed First line|second line|third line|a much longer line that has to be broken somewhere because it does not fit into the box at all, however wide the window is made by whoever sits in front of it, so on it goes', 'wait 700'],
+  ['04-chat-empty', 'closemenus', 'new own:Alpha', 'wait 3000', 'planted'],
+  [
+    '04b-long-message',
+    'typed First line|second line|third line|a much longer line that has to be broken somewhere because it does not fit into the box at all, however wide the window is made by whoever sits in front of it, so on it goes',
+    'wait 700',
+  ],
   ['05-working', 'typed ', 'say SLOW look through the project', 'wait 2500'],
   ['06-stopped', 'press Stop everybody', 'wait 2500'],
   ['07-asks', 'say ASK tidy up the output', 'until 30 rm | asks', 'wait 900'],
   ['08-asks-lines', 'allow no', 'wait 1500', 'say ASK LINES clean everything', 'until 30 git status | asks', 'wait 900'],
   ['09-asks-all', 'press Show All', 'wait 900'],
-  ['10-writes-no-test', 'closemenus', 'allow', 'wait 1500', 'say WRITE src/new.py print(1)|print(2)', 'until 30 new.py | asks', 'allow', told('Wrote'), 'wait 2500'],
+  [
+    '10-writes-no-test',
+    'closemenus',
+    'allow',
+    'wait 1500',
+    'say WRITE src/new.py print(1)|print(2)',
+    'until 30 new.py | asks',
+    'allow',
+    told('Wrote'),
+    'wait 2500',
+  ],
   ['11-team-two', 'chat SLOW', 'wait 400', 'sub Builder own:Beta', says('Builder'), 'wait 1500'],
   ['12-given', 'mode all auto', 'say GIVE builder: TEST ok pytest -q WRITE src/args.py quiet = True', told('All done'), 'wait 3000'],
   ['13-tests-failed', 'say TEST bad pytest -q WRITE src/args.py quiet = None', 'wait 6000'],
@@ -41,8 +56,23 @@ const main = [
   ['36-own-copy', 'new copy own:Beta', 'wait 2500', 'mode all auto', 'say WRITE src/copy.py y = 2', 'wait 7000'],
   ['37-put-in', 'press Put into Project', 'wait 2000'],
   ['38-put-in-done', 'press Put into Project', 'wait 6000'],
-  ['39a-long-title', 'new own:Alpha', 'wait 2500', 'say ECHO https://example.com/a/b?c=d look at this and tell me what you think of it, please, in many words', 'wait 4000'],
-  ['39-long-names', 'new own:A name that is much longer than any name an agent should ever have been given', 'wait 2500', 'wait 300', 'sub Researcher own:<html><b>Bold', 'wait 2000', 'say ECHO **Bold** and `code`, a [link](https://example.com), a list: one two three. A long line that goes on and on so that we see how it wraps when the chat is narrow and there is much to say about very little.', 'wait 4000'],
+  [
+    '39a-long-title',
+    'new own:Alpha',
+    'wait 2500',
+    'say ECHO https://example.com/a/b?c=d look at this and tell me what you think of it, please, in many words',
+    'wait 4000',
+  ],
+  [
+    '39-long-names',
+    'new own:A name that is much longer than any name an agent should ever have been given',
+    'wait 2500',
+    'wait 300',
+    'sub Researcher own:<html><b>Bold',
+    'wait 2000',
+    'say ECHO **Bold** and `code`, a [link](https://example.com), a list: one two three. A long line that goes on and on so that we see how it wraps when the chat is narrow and there is much to say about very little.',
+    'wait 4000',
+  ],
   ['40-paused', 'limit 1', 'say WRITE a.txt a', 'wait 5000'],
   ['41-side-120', 'limit 30', 'sidewidth 120', 'wait 1200'],
   ['42-side-180', 'sidewidth 180', 'wait 1200'],
@@ -70,10 +100,22 @@ const crowd = [
   ['62-contrast', 'theme High contrast', 'wait 2000'],
   ['63-back-', 'theme Dark'],
 ];
-const bare = [['70-no-agent', 'size 1400 860', 'wait 12000', 'show Trio Chats', 'setup on', 'wait 2500'], ['71-no-agent-menu', 'setup off', 'newchat', 'wait 1000']];
+const bare = [
+  ['70-no-agent', 'size 1400 860', 'wait 12000', 'show Trio Chats', 'setup on', 'wait 2500'],
+  ['71-no-agent-menu', 'setup off', 'newchat', 'wait 1000'],
+];
 // The dead ends and the own copy, step by step: a minute instead of four.
 const quick = [
-  ['80-broken', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Broken', 'wait 3000', 'say hello', told('not signed in'), 'wait 1500'],
+  [
+    '80-broken',
+    'size 1400 860',
+    'until 60 own:Alpha | agents',
+    'new own:Broken',
+    'wait 3000',
+    'say hello',
+    told('not signed in'),
+    'wait 1500',
+  ],
   ['81-change-agent', 'press Change Agent', 'wait 1200'],
   ['82-again', 'closemenus', 'press Try Again', 'wait 6000'],
   ['83-spent', 'new own:Spent', 'wait 3000', 'say hello', told('out of usage'), 'wait 1500'],
@@ -84,7 +126,36 @@ const quick = [
   ['86-put-1s', 'press Put into Project', 'wait 1000'],
   ['87-put-3s', 'wait 2000'],
   ['88-put-8s', 'wait 5000'],
-  ['89-paused', 'new own:Alpha', 'wait 3000', 'mode all auto', 'limit 1', 'sub Builder own:Beta', 'wait 2500', 'say GIVE builder: WRITE src/p.py p = 1', 'wait 7000'],
+  [
+    '89-paused',
+    'new own:Alpha',
+    'wait 3000',
+    'mode all auto',
+    'limit 1',
+    'sub Builder own:Beta',
+    'wait 2500',
+    'say GIVE builder: WRITE src/p.py p = 1',
+    'wait 7000',
+  ],
   ['90-went-on', 'press Go On', 'wait 4000'],
+  // A tab in the background while the theme changes: the IDE updates only what is in front.
+  [
+    '80-two-chats-',
+    'new own:Alpha',
+    'wait 2500',
+    'say hello',
+    'wait 2500',
+    'new own:Beta',
+    'wait 2500',
+    'say WRITE theme.txt a',
+    'wait 2500',
+  ],
+  ['81-theme-behind', 'theme Light', 'wait 1500', 'chat hello', 'wait 1500'],
+  ['82-theme-back', 'theme Dark', 'wait 1500', 'chat WRITE theme', 'wait 1500'],
+  // Half of a chat that is not shown while the theme changes is not in the window at all.
+  ['83-team-hidden-', 'allow', 'wait 1500', 'click lead', 'wait 800', 'layout chat', 'wait 800', 'theme Light', 'wait 1500'],
+  ['84-team-again', 'layout all', 'wait 1500'],
+  ['85-chat-hidden-', 'layout agents', 'wait 800', 'theme Dark', 'wait 1500'],
+  ['86-chat-again', 'layout all', 'wait 1500'],
 ];
 export default { main, crowd, bare, quick };

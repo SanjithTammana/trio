@@ -31,10 +31,13 @@ pub struct Start {
 const CLAUDE: &str = "claude-acp";
 const CLAUDE_KEY: &str = "ANTHROPIC_API_KEY";
 /// Anthropic allows its subscriptions in its own apps only, so Air and Trio need a key here.
-const CLAUDE_NOTE: &str = "needs an Anthropic API key (ANTHROPIC_API_KEY) here. With a Claude subscription, use Claude Code in its terminal";
+const CLAUDE_NOTE: &str =
+    "needs an Anthropic API key (ANTHROPIC_API_KEY) here. With a Claude subscription, use Claude Code in its terminal";
 
 fn own() -> Vec<(String, Value)> {
-    let read = || -> Option<Value> { serde_json::from_str(&std::fs::read_to_string(crate::base::paths::home()?.join(".jetbrains").join("acp.json")).ok()?).ok() };
+    let read = || -> Option<Value> {
+        serde_json::from_str(&std::fs::read_to_string(crate::base::paths::home()?.join(".jetbrains").join("acp.json")).ok()?).ok()
+    };
     let all = read().and_then(|v| v.get("agent_servers").and_then(Value::as_object).cloned()).unwrap_or_default();
     // Trio cannot sit in its own chat, and its test probe is no agent.
     all.into_iter().filter(|(k, _)| !k.to_ascii_lowercase().starts_with("trio")).collect()
@@ -124,13 +127,31 @@ fn install(e: &Value) -> Result<(), String> {
         }
         std::fs::write(dir.join("package.json"), r#"{"name":"acp-agent","version":"0.0.0","private":true}"#).map_err(|e| e.to_string())?;
         // Node runs npm's own script, as Trio does for npx: no .cmd in between.
-        let (node, cli) = crate::agents::registry::program("npx").and_then(|(n, a)| Some((n, PathBuf::from(a.first()?).with_file_name("npm-cli.js")))).filter(|(_, c)| c.is_file()).map_or_else(|| crate::agents::registry::which("npm").map(|n| (n, None)).ok_or("Install Node.js first"), |(n, c)| Ok((n, Some(c))))?;
-        run(crate::base::sys::hidden(node).args(cli).args(["install", "--no-audit", "--no-fund", "--loglevel=error", "--", spec]).current_dir(&dir), &format!("{name} could not be installed"))?;
+        let (node, cli) = crate::agents::registry::program("npx")
+            .and_then(|(n, a)| Some((n, PathBuf::from(a.first()?).with_file_name("npm-cli.js"))))
+            .filter(|(_, c)| c.is_file())
+            .map_or_else(
+                || crate::agents::registry::which("npm").map(|n| (n, None)).ok_or("Install Node.js first"),
+                |(n, c)| Ok((n, Some(c))),
+            )?;
+        run(
+            crate::base::sys::hidden(node)
+                .args(cli)
+                .args(["install", "--no-audit", "--no-fund", "--loglevel=error", "--", spec])
+                .current_dir(&dir),
+            &format!("{name} could not be installed"),
+        )?;
     } else {
         let t = &e["distribution"]["binary"][crate::agents::registry::platform()];
-        let url = t["archive"].as_str().filter(|u| u.starts_with("https://")).ok_or_else(|| format!("{name} has no version for this computer"))?;
+        let url = t["archive"]
+            .as_str()
+            .filter(|u| u.starts_with("https://"))
+            .ok_or_else(|| format!("{name} has no version for this computer"))?;
         let file = dir.join(url.rsplit('/').next().filter(|n| plain(n)).unwrap_or("download"));
-        run(crate::base::sys::hidden("curl").args(["-q", "-fsSL", "--proto", "=https", "-m", "280", "-o"]).arg(&file).arg(url), &format!("{name} could not be downloaded"))?;
+        run(
+            crate::base::sys::hidden("curl").args(["-q", "-fsSL", "--proto", "=https", "-m", "280", "-o"]).arg(&file).arg(url),
+            &format!("{name} could not be downloaded"),
+        )?;
         if let Some(sum) = t["sha256"].as_str() {
             let got = crate::base::sha::sha256_hex(&std::fs::read(&file).map_err(|e| e.to_string())?);
             if !got.eq_ignore_ascii_case(sum) {
@@ -140,11 +161,18 @@ fn install(e: &Value) -> Result<(), String> {
         }
         if [".zip", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2"].iter().any(|x| url.ends_with(x)) {
             // Windows' own tar opens zip files too.
-            let tar = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32").join("tar.exe")).filter(|p| p.is_file()).unwrap_or_else(|| "tar".into());
+            let tar = std::env::var_os("SystemRoot")
+                .map(|r| PathBuf::from(r).join("System32").join("tar.exe"))
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| "tar".into());
             // Linux' tar does not open them.
             let unzip = cfg!(target_os = "linux") && url.ends_with(".zip");
             let mut c = if unzip { crate::base::sys::hidden("unzip") } else { crate::base::sys::hidden(tar) };
-            if unzip { c.args(["-q", "-o"]).arg(&file).arg("-d").arg(&dir) } else { c.arg("-xf").arg(&file).arg("-C").arg(&dir) };
+            if unzip {
+                c.args(["-q", "-o"]).arg(&file).arg("-d").arg(&dir)
+            } else {
+                c.arg("-xf").arg(&file).arg("-C").arg(&dir)
+            };
             run(&mut c, &format!("{name} could not be unpacked"))?;
             let _ = std::fs::remove_file(&file);
         }
@@ -200,14 +228,23 @@ pub fn forget() {
 
 fn find() -> Vec<Choice> {
     let key = std::env::var_os(CLAUDE_KEY).is_some();
-    let mut out: Vec<Choice> = own().into_iter().map(|(name, _)| Choice { key: format!("own:{name}"), name, ready: true, here: true, note: "yours, from Air".into() }).collect();
+    let mut out: Vec<Choice> = own()
+        .into_iter()
+        .map(|(name, _)| Choice { key: format!("own:{name}"), name, ready: true, here: true, note: "yours, from Air".into() })
+        .collect();
     let installed = crate::agents::registry::installed().unwrap_or_default();
     let has = |tool: &str| crate::agents::registry::which(tool).is_some();
     let (npx, uvx) = (has("npx"), has("uvx"));
     let mut rest = Vec::new();
     let here = claude::program().is_some();
     // Claude Code takes the key before the sign-in, and that is billed by use.
-    let note = if here && key { "in a terminal; ANTHROPIC_API_KEY is set, so it bills that key" } else if here { "in a terminal, with your own sign-in" } else { "install Claude Code first" };
+    let note = if here && key {
+        "in a terminal; ANTHROPIC_API_KEY is set, so it bills that key"
+    } else if here {
+        "in a terminal, with your own sign-in"
+    } else {
+        "install Claude Code first"
+    };
     rest.push(Choice { key: claude::KEY.into(), name: claude::NAME.into(), ready: here, here, note: note.into() });
     for e in registry() {
         let (Some(id), dist) = (e["id"].as_str(), &e["distribution"]) else { continue };
@@ -238,14 +275,21 @@ fn find() -> Vec<Choice> {
 
 /// The agent a new chat's lead gets when nobody chose one: yours, else one on this machine.
 pub fn first() -> Result<String, String> {
-    agents().into_iter().find(|a| a.ready && a.here).map(|a| a.key).ok_or_else(|| "No agent is ready on this computer. Add one in Air first.".into())
+    agents()
+        .into_iter()
+        .find(|a| a.ready && a.here)
+        .map(|a| a.key)
+        .ok_or_else(|| "No agent is ready on this computer. Add one in Air first.".into())
 }
 
 pub fn name(key: &str) -> String {
     if key == claude::KEY {
         return claude::NAME.into();
     }
-    key.strip_prefix("own:").map(str::to_string).or_else(|| registry().iter().find(|e| e["id"] == key).and_then(|e| e["name"].as_str().map(str::to_string))).unwrap_or_else(|| key.to_string())
+    key.strip_prefix("own:")
+        .map(str::to_string)
+        .or_else(|| registry().iter().find(|e| e["id"] == key).and_then(|e| e["name"].as_str().map(str::to_string)))
+        .unwrap_or_else(|| key.to_string())
 }
 
 /// How to start `key`. Its variables can hold secrets: never print or save them.

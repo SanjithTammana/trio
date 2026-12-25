@@ -42,4 +42,6 @@ Early version: try it on work you can afford to redo. An agent that may run comm
 
 Every change to `main` is tested on Windows, macOS and Linux and becomes a release once all tests pass. See [releases](plugin/docs/RELEASE.md) and [privacy](plugin/docs/PRIVACY.md).
 
+Want to change something? [Working on Trio](plugin/docs/DEVELOP.md) says where things are and how to check them.
+
 Apache-2.0. Icons: Tabler, MIT, licence included with the plugin.

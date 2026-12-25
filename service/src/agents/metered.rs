@@ -16,7 +16,14 @@ mod tests {
 
     #[test]
     fn a_family_is_a_whole_word_of_the_name() {
-        for (m, f) in [("fable", "fable"), ("Fable[1m]", "fable"), ("claude-fable-5-2", "fable"), ("us.anthropic.claude-fable-5-v1:0", "fable"), ("gpt-6.3-astra", "astra"), ("openrouter/openai/gpt-6-astra", "astra")] {
+        for (m, f) in [
+            ("fable", "fable"),
+            ("Fable[1m]", "fable"),
+            ("claude-fable-5-2", "fable"),
+            ("us.anthropic.claude-fable-5-v1:0", "fable"),
+            ("gpt-6.3-astra", "astra"),
+            ("openrouter/openai/gpt-6-astra", "astra"),
+        ] {
             assert_eq!(family(m), Some(f), "{m}");
         }
         for m in ["opus", "gpt-6.2-sol", "fabled-7b", "astral", ""] {

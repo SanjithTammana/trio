@@ -20,6 +20,23 @@ env:
   VERSION: 0.5.${{ github.run_number }}
 
 jobs:
+  # One look for all source files, and none that does too much. Fails in a minute, before the long jobs.
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: node tools/sizes.mjs
+      - run: cargo fmt --check
+        working-directory: service
+      - run: npx --yes prettier@3.10.3 --check "plugin/tools/*.mjs" "service/tests/**/*.mjs" "tools/*.mjs"
+
   service:
     strategy:
       fail-fast: false
@@ -54,11 +71,7 @@ jobs:
       - name: Chats, undo, copies and limits, with pretend agents
         run: |
           exe="target/${{ matrix.target }}/release/trio"; [[ "$RUNNER_OS" == Windows ]] && exe="$exe.exe"
-          node tests/team/team.mjs "$exe"
-          node tests/team/work.mjs "$exe"
-          node tests/team/hand.mjs "$exe"
-          node tests/team/mcp.mjs "$exe"
-          node tests/team/break.mjs "$exe" 7
+          node tests/run.mjs "$exe"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.kind }}
@@ -86,7 +99,7 @@ jobs:
           # An artifact keeps no execute bit. The plugin sets it again when it copies the program.
           list=""; for d in ../programs/*/; do k=$(basename "$d"); f=$(ls "$d"trio*); list="$list;$k=$PWD/$f"; done
           chmod +x gradlew
-          ./gradlew test buildPlugin verifyPlugin "-PpluginVersion=$VERSION" "-PtrioPrograms=${list#;}" -PideHome= -PverifyWith=
+          ./gradlew ktfmtCheck test buildPlugin verifyPlugin "-PpluginVersion=$VERSION" "-PtrioPrograms=${list#;}" -PideHome= -PverifyWith=
           test "$(unzip -l "build/distributions/trio-panel-$VERSION.zip" | grep -cE '/bin/(windows|macos|linux)-(aarch64|x86_64)/trio(\.exe)?$')" = 6
       - name: The list an IDE reads to update
         run: node tools/update-list.mjs "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/trio-panel-$VERSION.zip" plugin/build/distributions/updatePlugins.xml

@@ -1,0 +1,41 @@
+# Working on Trio
+
+```mermaid
+flowchart LR
+  A[Agents] <--> S[service: what happened and why]
+  S --> W[window: shows it]
+  You --> W --> S
+```
+
+**One rule carries the rest: the service states what happened, the window only shows it.** The window never works out from a sentence whether a turn failed or an agent is stuck. If it needs to know something, the service gets a field for it (`service/src/team/chat.rs`).
+
+## Where things are
+
+| Folder | One job |
+|---|---|
+| `service/src/team/` | Chats, turns, copies, limits. The first line of each file says its job |
+| `service/src/agents/` | Finding and fetching agents |
+| `service/tests/team/` | One file per topic, against pretend agents (`pretend/`) with one shared start and stop (`lib/`) |
+| `plugin/src/main/kotlin/trio/panel/data/` | What the service said, read into plain values |
+| `plugin/src/main/kotlin/trio/panel/ui/` | `chat/`, `list/` and `team/`, and what they share |
+| `plugin/src/check/` | Moves, commands and rules for tests in a real IDE. Never shipped |
+
+## Checks
+
+| What | Command |
+|---|---|
+| Service, everything | `node service/tests/run.mjs <trio>` |
+| Service, one topic | `node service/tests/run.mjs <trio> takeover` |
+| Window, random use | `node plugin/tools/attack.mjs --ide <IDE> --seed 7 --seconds 60` |
+| Window, every state as a picture | `node plugin/tools/attack.mjs --ide <IDE> --pictures main` |
+| File sizes | `node tools/sizes.mjs` |
+| Look of the code | `cargo fmt`, `gradlew ktfmtFormat`, `npx prettier@3.10.3 --write` |
+
+The window checks need a plugin built with `-Pcheck`. They use their own settings and their own chats, never yours. After each step they ask what a person would: is a button cut off, can this be read, is there a way on? (`plugin/src/check/kotlin/trio/check/Rules.kt`)
+
+## Habits that keep it whole
+
+- A test waits for a state (`until`, `settled`), never for a time.
+- A test never starts a program itself. `lib/world.mjs` does, and always puts it away again.
+- A changed word in the service may be read by any test: run all of them, not the one you think of.
+- A file over 450 lines took on a second job. Split it there, not in the middle.

@@ -13,19 +13,27 @@
 //!
 //! Agents start on their first message, not when a chat is opened or listed, and stop when idle.
 
+mod carry;
 mod changes;
+mod chat;
 mod choose;
 mod claude;
+mod claude_hooks;
+mod claude_terminal;
 mod claude_words;
 mod clean;
 mod door;
+mod door_options;
 mod files;
 mod finish;
 mod hear;
 mod hub;
 mod limits;
 mod mcp;
+mod mcp_lists;
 mod modes;
+mod reach;
+mod room;
 mod roster;
 mod run;
 mod seat;
@@ -46,7 +54,7 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("serve") => wire::serve(),
         Some("ensure") => {
-            println!("{}", wire::ensure()?.to_json());
+            println!("{}", reach::ensure()?.to_json());
             Ok(())
         }
         Some("agents") => {
@@ -71,5 +79,5 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
 
 /// `trio acp`: an editor starts this and talks ACP to it on stdin and stdout.
 pub fn cmd_acp(_: &[String]) -> Result<(), String> {
-    wire::pipe_editor()
+    reach::pipe_editor()
 }

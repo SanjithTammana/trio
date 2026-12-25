@@ -56,7 +56,8 @@ fn edit(f: impl FnOnce(&mut Kept) -> Result<(), String>) -> Result<(), String> {
     f(&mut k)?;
     let dir = store::home()?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    crate::base::sys::write_atomic(&dir.join("teams.json"), serde_json::to_string_pretty(&k).map_err(|e| e.to_string())?.as_bytes()).map_err(|e| e.to_string())
+    crate::base::sys::write_atomic(&dir.join("teams.json"), serde_json::to_string_pretty(&k).map_err(|e| e.to_string())?.as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 pub fn all() -> Result<Vec<Team>, String> {
@@ -98,7 +99,19 @@ impl Hub {
             }
         }
         // A seat that belongs to the chat can be listed after one that is below it.
-        let seats = order.iter().filter_map(|h| c.seat(h)).map(|s| Place { handle: s.handle.clone(), role: s.role.clone(), agent: s.agent.clone(), provider: s.provider.clone(), under: s.under.clone(), mode: s.mode.clone(), model: s.model.clone() }).collect();
+        let seats = order
+            .iter()
+            .filter_map(|h| c.seat(h))
+            .map(|s| Place {
+                handle: s.handle.clone(),
+                role: s.role.clone(),
+                agent: s.agent.clone(),
+                provider: s.provider.clone(),
+                under: s.under.clone(),
+                mode: s.mode.clone(),
+                model: s.model.clone(),
+            })
+            .collect();
         let team = Team { name: name.clone(), seats, next: c.stand_ins.clone(), limit: c.limit.clone() };
         edit(|k| {
             match k.teams.iter().position(|t| t.name == name) {
@@ -114,7 +127,13 @@ impl Hub {
     pub fn new_with(self: &Arc<Self>, cwd: &str, team: &str, id: Option<String>, mode: Option<&str>, copy: bool) -> Result<String, String> {
         let t = all()?.into_iter().find(|t| t.name == team).ok_or_else(|| format!("There is no team \"{team}\" any more"))?;
         // Who only reads goes on only reading.
-        let as_kept = |p: &'_ Place| -> &str { if p.mode == super::modes::READ { super::modes::READ } else { mode.and_then(|m| super::modes::known(m).ok()).or(super::modes::known(&p.mode).ok()).unwrap_or(super::modes::ASK) } };
+        let as_kept = |p: &'_ Place| -> &str {
+            if p.mode == super::modes::READ {
+                super::modes::READ
+            } else {
+                mode.and_then(|m| super::modes::known(m).ok()).or(super::modes::known(&p.mode).ok()).unwrap_or(super::modes::ASK)
+            }
+        };
         let (lead, rest) = t.seats.split_first().ok_or("That team is empty")?;
         let id = self.new_chat(cwd, Some(&lead.agent), id, Some(as_kept(lead)), copy)?;
         let mut now: HashMap<&str, String> = HashMap::from([(lead.handle.as_str(), LEAD.to_string())]);

@@ -1,0 +1,306 @@
+//! One chat while it is open: who works, what waits, and what is written down about it.
+
+use super::seat::Agent;
+use super::store::{self, Chat, End, LEAD, Line, Say, Task, Trouble, clip, now, short};
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Something waiting for a seat: from the person (None) or a teammate, and the task it is listed as.
+pub(super) struct Note {
+    pub(super) from: Option<String>,
+    pub(super) text: String,
+    /// True when the sender gave work and expects the result back.
+    pub(super) work: bool,
+    pub(super) task: String,
+}
+
+#[derive(Default)]
+pub(super) struct Desk {
+    pub(super) agent: Option<Arc<dyn Agent>>,
+    /// Its session has not been told yet who it is.
+    pub(super) unbriefed: bool,
+    /// Its mode was changed while it worked: start it anew for the next turn.
+    pub(super) renew: bool,
+    pub(super) queue: VecDeque<Note>,
+    pub(super) working: bool,
+    /// This turn began with leave to change files.
+    pub(super) writes: bool,
+    pub(super) stopping: bool,
+    pub(super) lines: Vec<Line>,
+    pub(super) used: Option<Instant>,
+    /// Out of usage until then (epoch seconds); what waits for it is kept.
+    pub(super) out: Option<i64>,
+    /// How this turn goes: failures that repeat, and whether the person was told.
+    pub(super) trouble: crate::agents::trouble::Trouble,
+    /// What steps of this turn really are, by id, where their line does not say it all: nobody says yes to
+    /// half a command, or to a nicer name for one. True when it is the command itself.
+    pub(super) full: HashMap<String, (bool, String)>,
+    pub(super) told: bool,
+    /// Results in a row it gave without having done anything.
+    pub(super) talk: u32,
+    /// Its agent just took over by itself and has not finished a turn yet.
+    pub(super) stands: bool,
+}
+
+type Open = (Option<Arc<dyn Agent>>, Value, Value, Value);
+
+pub(super) struct Room {
+    pub(super) chat: Chat,
+    pub(super) desks: HashMap<String, Desk>,
+    pub(super) rev: u64,
+    pub(super) alone: u32,
+    /// Open questions: the agent and its request, and what allows and refuses it.
+    pub(super) open: HashMap<String, Open>,
+    /// Turns that ended and are still being summed up.
+    pub(super) wrapping: u32,
+    pub(super) dirty: bool,
+    pub(super) unsaved: BTreeSet<(String, u64)>,
+}
+
+impl Room {
+    pub(super) fn new(chat: Chat, lines: Vec<Line>) -> Self {
+        let mut desks: HashMap<String, Desk> = chat.seats.iter().map(|s| (s.handle.clone(), Desk::default())).collect();
+        let mut rev = 0;
+        for mut l in lines {
+            rev += 1;
+            l.rev = rev;
+            desks.entry(l.seat.clone()).or_default().lines.push(l);
+        }
+        Self { chat, desks, rev, alone: 0, open: HashMap::new(), wrapping: 0, dirty: false, unsaved: BTreeSet::new() }
+    }
+
+    /// Who else is changing files now, when `seat` may change some too: one writes at a time.
+    pub(super) fn writer(&self, seat: &str) -> Option<&str> {
+        let writes = |s: &&store::Seat| s.mode != super::modes::READ;
+        self.chat.seat(seat).filter(writes)?;
+        self.chat
+            .seats
+            .iter()
+            .filter(writes)
+            .map(|s| s.handle.as_str())
+            .find(|h| *h != seat && self.desks.get(*h).is_some_and(|d| d.working))
+            // It began before it was set to only read or taken off the team, and may still be at it.
+            .or_else(|| self.desks.iter().find(|(h, d)| *h != seat && d.working && d.writes).map(|(h, _)| h.as_str()))
+    }
+
+    /// Whether `from` can give `to` work, and who that is.
+    pub(super) fn may_give(&self, from: &str, to: &str) -> Result<String, String> {
+        if from == to {
+            return Err("That is you. Do it yourself, or pick a teammate.".into());
+        }
+        if self.chat.seat(from).is_none() {
+            return Err("You are not on this team any more.".into());
+        }
+        let s = self.chat.seat(to).ok_or_else(|| format!("There is no {to}. The team is:\n{}", self.team()))?;
+        if self.chat.below(to).iter().any(|h| h == from) || to == LEAD {
+            return Err(format!("{} gives you work, not the other way round. End your turn with your result: it is sent back.", s.name));
+        }
+        Ok(s.name.clone())
+    }
+
+    /// Seats with something to do, the one that waits longest first.
+    pub(super) fn waiting(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for t in self.chat.tasks.iter().filter(|t| t.started.is_none() && t.ended.is_none()) {
+            if !out.contains(&t.seat) {
+                out.push(t.seat.clone());
+            }
+        }
+        out
+    }
+
+    pub(super) fn settled(&self) -> bool {
+        // Work kept for an agent that is out of usage is nothing to wait for now.
+        self.desks.values().all(|d| !d.working && (d.queue.is_empty() || d.out.is_some())) && self.open.is_empty() && self.wrapping == 0
+    }
+
+    pub(super) fn touch(&mut self) {
+        self.chat.updated = now();
+        self.dirty = true;
+    }
+
+    pub(super) fn line(&mut self, seat: &str, kind: &str, set: impl FnOnce(&mut Line)) {
+        self.rev += 1;
+        let rev = self.rev;
+        if let Some(s) = self.chat.seat_mut(seat) {
+            s.look = false;
+        }
+        let Some(d) = self.desks.get_mut(seat) else { return };
+        let n = d.lines.last().map_or(0, |l| l.n) + 1;
+        let mut l = Line {
+            seat: seat.into(),
+            n,
+            rev,
+            at: now(),
+            kind: kind.into(),
+            id: None,
+            tool: None,
+            text: String::new(),
+            path: None,
+            ok: None,
+        };
+        set(&mut l);
+        l.text = clip(&l.text);
+        d.lines.push(l);
+        self.unsaved.insert((seat.into(), n));
+        self.touch();
+    }
+
+    pub(super) fn change(&mut self, seat: &str, at: usize, set: impl FnOnce(&mut Line)) {
+        self.rev += 1;
+        let rev = self.rev;
+        if let Some(l) = self.desks.get_mut(seat).and_then(|d| d.lines.get_mut(at)) {
+            set(l);
+            l.rev = rev;
+            let n = l.n;
+            self.unsaved.insert((seat.into(), n));
+        }
+        self.touch();
+    }
+
+    pub(super) fn say(&mut self, from: Option<&str>, to: Option<&str>, text: &str) -> String {
+        let id = self.chat.id_for("m");
+        self.rev += 1;
+        self.chat.says.push(Say {
+            id: id.clone(),
+            at: now(),
+            from: from.map(str::to_string),
+            to: to.map(str::to_string),
+            text: clip(text),
+            alarm: false,
+            trouble: None,
+        });
+        self.touch();
+        id
+    }
+
+    /// A note from Trio that the person should hear about even when they look elsewhere.
+    pub(super) fn alarm(&mut self, text: &str, about: Trouble) {
+        self.clear_trouble(|t| about.open && t.seat == about.seat);
+        self.say(Some("trio"), None, text);
+        if let Some(s) = self.chat.says.last_mut() {
+            (s.alarm, s.trouble) = (true, Some(about));
+        }
+    }
+
+    /// These troubles need nothing from the person any more.
+    pub(super) fn clear_trouble(&mut self, which: impl Fn(&Trouble) -> bool) {
+        for t in self.chat.says.iter_mut().filter_map(|s| s.trouble.as_mut()).filter(|t| t.open && which(t)) {
+            t.open = false;
+        }
+        self.rev += 1;
+        self.touch();
+    }
+
+    pub(super) fn queue(&mut self, seat: &str, from: Option<&str>, text: &str, work: bool) {
+        let task = self.chat.id_for("t");
+        let goal = match (from, work) {
+            (Some(f), false) => format!("reads {}'s result", self.chat.name(f)),
+            _ => short(text, 90),
+        };
+        self.chat.tasks.push(Task {
+            id: task.clone(),
+            seat: seat.into(),
+            goal,
+            queued: now(),
+            started: None,
+            ended: None,
+            ok: None,
+            how: None,
+        });
+        if let Some(d) = self.desks.get_mut(seat) {
+            d.queue.push_back(Note { from: from.map(str::to_string), text: text.into(), work, task });
+        }
+        self.touch();
+    }
+
+    /// The seat's next turn starts, with these messages.
+    pub(super) fn begin(&mut self, seat: &str, notes: &[Note]) {
+        let writes = self.chat.seat(seat).is_some_and(|s| s.mode != super::modes::READ);
+        self.clear_trouble(|t| t.seat.as_deref().is_none_or(|s| s == seat));
+        let Some(d) = self.desks.get_mut(seat) else { return };
+        d.writes = writes;
+        (d.working, d.stopping, d.out, d.told) = (true, false, None, false);
+        (d.trouble, d.full) = Default::default();
+        for t in self.chat.tasks.iter_mut().filter(|t| notes.iter().any(|n| n.task == t.id)) {
+            t.started = Some(now());
+        }
+        let text = notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join("\n\n");
+        self.line(seat, "start", |l| l.text = text);
+    }
+
+    /// The person's latest request to the lead.
+    pub(super) fn request(&mut self, text: &str) {
+        if self.chat.request.is_empty() && self.chat.title == "New chat" {
+            self.chat.title = short(text, 48);
+        }
+        self.chat.request = short(text, 300);
+        self.chat.started = now();
+    }
+
+    /// The text of the last message the seat wrote since line `from`.
+    pub(super) fn last_words(&self, seat: &str, from: usize) -> String {
+        self.desks
+            .get(seat)
+            .and_then(|d| d.lines.get(from..)?.iter().rev().find(|l| l.kind == "text" && l.id.as_deref() != Some("trio")))
+            .map(|l| l.text.trim().to_string())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn end_tasks(&mut self, ids: &[String], how: End) {
+        for t in self.chat.tasks.iter_mut().filter(|t| ids.contains(&t.id) && t.ended.is_none()) {
+            t.ended = Some(now());
+            (t.ok, t.how) = (Some(how == End::Done), Some(how));
+        }
+        self.rev += 1;
+        self.touch();
+    }
+
+    pub(super) fn answer(&mut self, ask: &str, allow: Option<bool>) -> bool {
+        let Some((agent, request, yes, no)) = self.open.remove(ask) else { return false };
+        let option = match allow {
+            Some(true) => yes,
+            Some(false) => no,
+            None => Value::Null,
+        };
+        // Trio's own questions (`ask_person`) have no agent to reply to.
+        if let Some(agent) = agent {
+            agent.reply(
+                &request,
+                if option.is_null() { json!({ "outcome": "cancelled" }) } else { json!({ "outcome": "selected", "optionId": option }) },
+            );
+        }
+        let ok = allow == Some(true);
+        let mut seat = String::new();
+        if let Some(a) = self.chat.asks.iter_mut().find(|a| a.id == ask) {
+            a.answered = Some(now());
+            a.allowed = Some(ok);
+            seat = a.seat.clone();
+        }
+        self.line(&seat, "answer", |l| {
+            l.id = Some(ask.into());
+            l.ok = Some(ok);
+        });
+        true
+    }
+
+    /// Stop one seat: its turn, what waits for it, and its questions.
+    pub(super) fn halt(&mut self, seat: &str) {
+        for a in self.chat.asks.iter().filter(|a| a.seat == seat && a.answered.is_none()).map(|a| a.id.clone()).collect::<Vec<_>>() {
+            self.answer(&a, None);
+        }
+        let session = self.chat.seat(seat).and_then(|s| s.session.clone());
+        let Some(d) = self.desks.get_mut(seat) else { return };
+        let waiting: Vec<String> = d.queue.drain(..).map(|n| n.task).collect();
+        if d.working {
+            d.stopping = true;
+            if let (Some(a), Some(s)) = (&d.agent, session) {
+                a.cancel(&s);
+            }
+        }
+        self.end_tasks(&waiting, End::Stopped);
+        self.clear_trouble(|t| t.seat.as_deref() == Some(seat));
+    }
+}
