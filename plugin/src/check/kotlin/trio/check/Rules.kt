@@ -25,7 +25,9 @@ import trio.panel.data.troubles
 import trio.panel.ui.TrioPanel
 import trio.panel.ui.agent.AgentPane
 import trio.panel.ui.chat.ChatView
+import trio.panel.ui.chat.FLOATS
 import trio.panel.ui.list.Sidebar
+import trio.panel.ui.team.CARD
 import trio.panel.ui.team.TeamView
 import trio.panel.ui.team.TreeView
 
@@ -83,7 +85,7 @@ class Rules(private val frame: JFrame) {
 
     private fun label(l: JLabel): List<String> {
         if (l.text.isNullOrBlank() || l.width <= 0) return emptyList()
-        val cut = l.width < l.preferredSize.width - 2 && l.toolTipText.isNullOrEmpty()
+        val cut = l.width < l.preferredSize.width - 2 && l.toolTipText.isNullOrEmpty() && l.getClientProperty(CARD) == null
         val faint = contrast(l.foreground, behind(l)) < LEAST_CONTRAST
         return listOfNotNull(
             "\"${l.text.take(40)}\" says null in ${path(l)}".takeIf { Regex("\\bnull\\b") in l.text },
@@ -93,11 +95,13 @@ class Rules(private val frame: JFrame) {
     }
 
     /**
-     * Buttons and words that lie on top of each other, wherever they belong. The tree draws lines and cards over one another on purpose.
+     * Buttons and words that lie on top of each other, wherever they belong. The tree draws lines and cards over one another on purpose,
+     * and the way back to the latest message floats.
      */
     private fun overlaps(all: List<Component>): List<String> {
         val parts =
             all.filter { (it is AbstractButton && !it.text.isNullOrEmpty() || it is JLabel && !it.text.isNullOrBlank()) && !inTree(it) }
+                .filter { (it as JComponent).getClientProperty(FLOATS) == null }
                 .map { Triple(it, layer(it), SwingUtilities.convertRectangle(it, (it as JComponent).visibleRect, frame.rootPane)) }
                 .filter { !it.third.isEmpty }
         return parts.flatMapIndexed { i, (a, on, at) ->

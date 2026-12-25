@@ -1,7 +1,7 @@
 name: build
 
-# Tests everything on Windows, macOS and Linux and builds the plugin with the service for six kinds
-# of computer. A change that reaches main and passes becomes a release, and installed plugins update
+# Tests everything on Windows, macOS and Linux and builds the plugin with its programs for six
+# kinds of computer. A change that reaches main and passes becomes a release, and installed plugins update
 # from it: the IDE reads updatePlugins.xml from the latest release. Other branches release nothing.
 on:
   push:
@@ -33,9 +33,9 @@ jobs:
         with:
           components: rustfmt
       - run: node tools/sizes.mjs
-      - run: cargo fmt --check
+      - run: cargo fmt --check && cd ../hear && cargo fmt --check
         working-directory: service
-      - run: npx --yes prettier@3.10.3 --check "plugin/tools/**/*.mjs" "service/tests/**/*.mjs" "tools/*.mjs"
+      - run: npx --yes prettier@3.10.3 --check "plugin/tools/**/*.mjs" "service/tests/**/*.mjs" "hear/tests/*.mjs" "tools/*.mjs"
 
   service:
     strategy:
@@ -72,12 +72,29 @@ jobs:
         run: |
           exe="target/${{ matrix.target }}/release/trio"; [[ "$RUNNER_OS" == Windows ]] && exe="$exe.exe"
           node tests/run.mjs "$exe"
+      # Speech to text, a small program around whisper.cpp. Its C++ part is built here too.
+      - name: What the speech program needs to be built
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy libclang-dev
+      - name: Speech program
+        working-directory: hear
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          build=(cargo); [[ "${{ matrix.kind }}" == windows-aarch64 ]] && build=(cmd //c '.\build-arm.bat')
+          "${build[@]}" build --release --locked --target ${{ matrix.target }}
+          "${build[@]}" clippy --release --locked --all-targets --target ${{ matrix.target }} -- -D warnings
+          "${build[@]}" test --release --locked --target ${{ matrix.target }}
+      - name: Both programs in one folder
+        run: |
+          end=""; [[ "$RUNNER_OS" == Windows ]] && end=".exe"
+          mkdir ../programs
+          cp "target/${{ matrix.target }}/release/trio$end" "../hear/target/${{ matrix.target }}/release/trio-hear$end" ../programs/
+          node ../hear/tests/hear.mjs "../programs/trio-hear$end"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.kind }}
-          path: |
-            service/target/${{ matrix.target }}/release/trio
-            service/target/${{ matrix.target }}/release/trio.exe
+          path: programs/*
           if-no-files-found: error
 
   plugin:
@@ -97,10 +114,10 @@ jobs:
         working-directory: plugin
         run: |
           # An artifact keeps no execute bit. The plugin sets it again when it copies the program.
-          list=""; for d in ../programs/*/; do k=$(basename "$d"); f=$(ls "$d"trio*); list="$list;$k=$PWD/$f"; done
+          list=""; for d in ../programs/*/; do k=$(basename "$d"); for f in "$d"trio*; do list="$list;$k=$PWD/$f"; done; done
           chmod +x gradlew
           ./gradlew ktfmtCheck test buildPlugin verifyPlugin "-PpluginVersion=$VERSION" "-PtrioPrograms=${list#;}" -PideHome= -PverifyWith=
-          test "$(unzip -l "build/distributions/trio-panel-$VERSION.zip" | grep -cE '/bin/(windows|macos|linux)-(aarch64|x86_64)/trio(\.exe)?$')" = 6
+          test "$(unzip -l "build/distributions/trio-panel-$VERSION.zip" | grep -cE '/bin/(windows|macos|linux)-(aarch64|x86_64)/trio(-hear)?(\.exe)?$')" = 12
       - name: The list an IDE reads to update
         run: node tools/update-list.mjs "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/trio-panel-$VERSION.zip" plugin/build/distributions/updatePlugins.xml
       - uses: actions/upload-artifact@v7
@@ -136,7 +153,7 @@ jobs:
       - name: Build the plugin with its test driver
         working-directory: plugin
         run: |
-          list=""; for d in ../programs/*/; do k=$(basename "$d"); f=$(ls "$d"trio*); list="$list;$k=$(pwd -W 2>/dev/null || pwd)/$f"; done
+          list=""; for d in ../programs/*/; do k=$(basename "$d"); for f in "$d"trio*; do list="$list;$k=$(pwd -W 2>/dev/null || pwd)/$f"; done; done
           chmod +x gradlew
           ./gradlew buildPlugin whereIde -q -Pcheck "-PtrioPrograms=${list#;}" -PideHome= --no-configuration-cache | tee where.txt
       - name: Attack the window

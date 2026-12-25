@@ -51,8 +51,19 @@ class TeamView(private val host: Host, start: Boolean, private val changed: (Boo
     }
 
     fun show(s: RoomState) {
-        hint.isVisible = host.opened.isEmpty() && height > px(220)
+        room()
         if (tree) branches.show(s) else rows.show(s)
+    }
+
+    /** The hint is only for a place where nothing else needs the room. */
+    private fun room() {
+        val on = host.opened.isEmpty() && height > px(180) && (tree || height > rowsHeight() + px(50))
+        if (hint.isVisible != on) hint.isVisible = on
+    }
+
+    override fun doLayout() {
+        room()
+        super.doLayout()
     }
 
     fun forget() {
@@ -67,6 +78,6 @@ class TeamView(private val host: Host, start: Boolean, private val changed: (Boo
     }
 
     companion object {
-        const val ROW = 30
+        const val ROW = 32
     }
 }

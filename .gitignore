@@ -1,3 +1,4 @@
 service/target/
 plugin/build/
 plugin/.*/
+hear/target/

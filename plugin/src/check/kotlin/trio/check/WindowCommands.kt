@@ -11,7 +11,6 @@ import trio.panel.ui.words
 
 /** Tabs, menus, keys, the mouse, and pictures of it all. */
 internal object WindowCommands : Commands {
-    private var hit: Component? = null
 
     override fun At.answer(word: String): String? =
         when (word) {

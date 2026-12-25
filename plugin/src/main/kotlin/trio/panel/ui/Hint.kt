@@ -10,6 +10,7 @@ class Hint(words: String = "") : JPanel(null) {
     init {
         isOpaque = false
         add(text)
+        placeAgainWhenResized()
     }
 
     fun says(t: String) {
@@ -28,7 +29,8 @@ class Hint(words: String = "") : JPanel(null) {
     }
 
     override fun getPreferredSize(): Dimension {
-        val w = if (width > 0) width else parent?.width?.takeIf { it > 0 } ?: px(300)
+        // What is around it knows first how wide it will be.
+        val w = parent?.width?.takeIf { it > 0 } ?: if (width > 0) width else px(300)
         return Dimension(w, fit(w).height + 2 * px(SIDE))
     }
 

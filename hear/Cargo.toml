@@ -1,0 +1,16 @@
+[package]
+name = "trio-hear"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Turns recorded speech into text on this computer"
+publish = false
+
+[dependencies]
+whisper-rs = "0.16"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -34,7 +34,6 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         Plain().apply {
             font = Look.bold
             iconTextGap = px(7)
-            tellsAll()
         }
     private val mood =
         Plain().apply {
@@ -50,6 +49,7 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
     private val term = tool("Open its terminal", "terminal-2") { host.ownTab(handle + TERMINAL) }
     val box =
         MessageBox("Message ${called()}", "Message to ${called()}", host.source::attach) { it, back ->
+            log.latest()
             host.source.say(it, handle, back)
         }
 

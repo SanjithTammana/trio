@@ -155,11 +155,11 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         try {
             if (!chatByHand && main.height > 0)
                 main.proportion =
-                    if (!narrow) (if (!none) .36f else if (one) .68f else .5f)
+                    if (!narrow) (if (!none) maxOf(.42f, px(380).toFloat() / main.width).coerceAtMost(.5f) else if (one) .68f else .5f)
                     else if (!none) .36f else if (team.tree) .5f else (1 - team.rowsHeight().toFloat() / main.height).coerceIn(.4f, .8f)
             if (byHand && !team.tree || lower.height <= 0) return
             lower.proportion =
-                if (team.tree) (if (narrow) .6f else .64f) else (team.rowsHeight().toFloat() / lower.height).coerceIn(.2f, .54f)
+                if (team.tree) (if (narrow) .6f else .64f) else (team.rowsHeight().toFloat() / lower.height).coerceIn(.12f, .54f)
         } finally {
             fitting = false
         }

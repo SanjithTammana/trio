@@ -34,6 +34,14 @@ fun JButton.quiet(space: javax.swing.border.Border) {
     margin = JBUI.emptyInsets()
 }
 
+/** The one button of several that you most likely want, in the colours of the text instead of the theme's accent. */
+fun JButton.main() = apply {
+    putClientProperty("JButton.backgroundColor", Look.ink)
+    putClientProperty("JButton.borderColor", Look.ink)
+    putClientProperty("JButton.focusedBorderColor", Look.ink)
+    putClientProperty("JButton.textColor", Look.back)
+}
+
 /** The IDE's own segmented switch. */
 fun choice(items: List<String>, now: String, pick: (String) -> Unit): JComponent {
     lateinit var b: SegmentedButton<String>

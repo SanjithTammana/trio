@@ -9,6 +9,7 @@
       <li><b>You decide.</b> Read only, Ask or Auto for each agent. What needs you stands at the top.</li>
       <li><b>Walk away.</b> Trio tells you when an agent needs you, is stuck or is done. If one runs out of usage, the next one you listed goes on in its place.</li>
       <li><b>Finished work on one card.</b> What changed, which tests ran, who reviewed it. Accept it or take it all back.</li>
+      <li><b>Speak instead of typing.</b> Dictation runs on your own computer; nothing you say leaves it.</li>
       <li><b>Your teams.</b> Keep a team and start a chat with it in one click.</li>
       <li><b>Undo.</b> Take back a whole turn or one file, without losing later edits.</li>
       <li><b>Its own copy.</b> Let a chat work beside your project and put in only what you approve.</li>
@@ -17,7 +18,7 @@
     <p>Trio collects nothing: chats stay on your computer. The agents you pick talk to their own providers under your accounts. Undo and copies need Git.</p>
   ]]></description>
   <change-notes><![CDATA[
-    <ul><li>Alerts when a chat needs you, is stuck or is done</li><li>When an agent runs out of usage, the next one you listed takes over</li><li>Keep a team and start chats with it</li><li>Finished work on one card: changes, tests, review, Accept or Undo All</li><li>Shared MCP tool servers for the whole team</li></ul>
+    <ul><li>Dictation: click the microphone and speak</li><li>A new look, with names and orders offered while you type @ or /</li><li>Alerts when a chat needs you, is stuck or is done</li><li>When an agent runs out of usage, the next one you listed takes over</li><li>Keep a team and start chats with it</li><li>Finished work on one card: changes, tests, review, Accept or Undo All</li><li>Shared MCP tool servers for the whole team</li></ul>
   ]]></change-notes>
   <depends>com.intellij.modules.platform</depends>
   <extensions defaultExtensionNs="com.intellij">

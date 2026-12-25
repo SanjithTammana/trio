@@ -5,7 +5,6 @@ import javax.swing.*
 import trio.panel.data.*
 import trio.panel.ui.Host
 import trio.panel.ui.Look
-import trio.panel.ui.clip
 import trio.panel.ui.px
 
 /** One row per agent on one shared timeline. Order never changes. */
@@ -30,12 +29,10 @@ class RowsView(private val host: Host) : JPanel(null), Scrollable {
                 q.color = Look.dim
                 val y = height - px(7)
                 q.drawString("Agent", px(12), y)
-                q.drawString(
-                    if (q.fontMetrics.stringWidth("Work, over time") > lane().width) clip("Work", q.fontMetrics, lane().width)
-                    else "Work, over time",
-                    lane().x,
-                    y,
-                )
+                val room = lane().width - px(8)
+                listOf("Work, over time", "Work")
+                    .firstOrNull { q.fontMetrics.stringWidth(it) <= room }
+                    ?.let { q.drawString(it, lane().x, y) }
                 q.drawString(if (!told) "Now" else if (narrow) "Usage" else "Usage left", width - useWidth, y)
                 q.dispose()
             }

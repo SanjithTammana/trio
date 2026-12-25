@@ -150,7 +150,8 @@ class Row(host: Host, private val list: RowsView, seat: String) : Handle(host, s
         }
         q.color = ink
         val t = clip(text, q.fontMetrics, (w - px(12)).toInt()).let { if (asking && it != text) "!" else it }
-        if (t.length > 1 || asking) q.drawString(t, (l + px(6)).toFloat(), sb.toFloat())
+        // Three letters and dots say nothing. Pointing at the row does.
+        if (t == text || w >= px(56) || asking) q.drawString(t, (l + px(6)).toFloat(), sb.toFloat())
         q.font = Look.small
     }
 

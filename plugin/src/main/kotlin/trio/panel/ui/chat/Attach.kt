@@ -19,18 +19,24 @@ import trio.panel.ui.noHtml
  * The files that go with the next message: chosen, dropped on the box or pasted into it. [send] gets a path and answers with the line that
  * names it.
  */
-class Attached(private val field: javax.swing.text.JTextComponent, private val send: (String, (String) -> Unit) -> Unit) :
-    JPanel(java.awt.BorderLayout()) {
+class Attached(
+    private val field: javax.swing.text.JTextComponent,
+    private val changed: () -> Unit,
+    private val send: (String, (String) -> Unit) -> Unit,
+) : JPanel(java.awt.BorderLayout()) {
     /** Files on their way to the service, and what waits for them. */
     private var coming = 0
     private var then: (() -> Unit)? = null
     private val lines = ArrayList<String>()
     private val row = Flow(false, 6, 28)
+    /** Whether a file goes with the message, or is about to. */
+    val any
+        get() = coming > 0 || lines.isNotEmpty()
 
     init {
         isOpaque = false
         isVisible = false
-        border = JBUI.Borders.emptyBottom(4)
+        border = JBUI.Borders.empty(2, 6)
         add(row)
         val own = field.transferHandler
         field.transferHandler =
@@ -87,6 +93,7 @@ class Attached(private val field: javax.swing.text.JTextComponent, private val s
 
     fun add(path: String) {
         coming++
+        changed()
         send(path) { took(it) }
     }
 
@@ -122,6 +129,7 @@ class Attached(private val field: javax.swing.text.JTextComponent, private val s
                 }
             },
         )
+        changed()
         parent?.let {
             it.revalidate()
             it.repaint()

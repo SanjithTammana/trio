@@ -19,6 +19,7 @@ import trio.panel.TrioRooms
 class Driver : ProjectActivity {
     override suspend fun execute(project: Project) {
         val dir = File(System.getProperty("trio.check") ?: return)
+        Speech.pretend()
         File(dir, "ready").writeText("ready")
         while (true) {
             val next = dir.listFiles { f -> f.name.endsWith(".in") }?.minByOrNull { it.name }

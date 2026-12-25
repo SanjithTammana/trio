@@ -163,4 +163,47 @@ const quick = [
   ['85-chat-hidden-', 'layout agents', 'wait 800', 'theme Dark', 'wait 1500'],
   ['86-chat-again', 'layout all', 'wait 1500'],
 ];
-export default { main, crowd, bare, quick };
+// Dictation, what `@` and `/` offer, several questions at once, the way back to the end and what is new in the list.
+const speech = [
+  ['90-box', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 3000', 'speech pretend'],
+  ['91-listening', 'press Dictate', 'wait 2600'],
+  ['92-writing-', 'press Write it down', 'until 10 false | speaks'],
+  ['93-written', 'wait 300', 'reads Run the tests again'],
+  ['94-discarded', 'typed Before', 'press Dictate', 'wait 700', 'press Discard', 'wait 500', 'reads Before'],
+  ['95-silent', 'speech silent', 'press Dictate', 'wait 600', 'press Write it down', 'wait 1500', 'reads Before'],
+  ['96-no-microphone', 'speech broken', 'press Dictate', 'wait 1500', 'reads Before'],
+  ['97-first-time', 'speech setup', 'press Dictate', 'wait 1500'],
+  ['98-not-now', 'press Not Now', 'wait 800', 'speech pretend', 'sub Builder own:Beta', 'wait 2500', 'types @', 'wait 1200'],
+  ['99-orders', 'types /', 'wait 1200'],
+  ['99-hidden-', 'typed ', 'press Dictate', 'wait 900', 'layout agents', 'wait 1500', 'layout all', 'wait 500', 'reads Run the tests'],
+  ['99a-three-ask', 'typed ', 'questions', 'wait 700'],
+  ['99b-next', 'press Next question', 'wait 700', 'press Next question', 'wait 700'],
+  ['99c-all', 'press Show All', 'wait 900'],
+  ['99d-long', 'closemenus', 'mode all auto', 'say MANY 14', 'wait 5000', 'say ECHO one', 'wait 2500', 'say ECHO two', 'wait 3000'],
+  ['99e-further-up', 'size 1400 420', 'wait 900', 'scrollup', 'wait 700'],
+  ['99f-new-below', 'say ECHO three', 'wait 3500', 'attop'],
+  [
+    '99g-latest',
+    'press To the latest',
+    'wait 900',
+    'size 1400 860',
+    'wait 900',
+    'say SLOW look',
+    'wait 500',
+    'new own:Beta',
+    'wait 9000',
+    'show Trio Chats',
+    'wait 500',
+  ],
+  ['99h-narrow', 'size 760 700', 'press Dictate', 'wait 1500'],
+  ['99i-light', 'size 1400 860', 'theme Light', 'wait 2500'],
+];
+/** The real model, downloaded as anybody does it, and the real speech program, with a recording instead of a microphone (TRIO_SOUND). */
+const hears = [
+  ['a1-asked', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 3000', 'speech setup', 'press Dictate', 'wait 1500'],
+  ['a2-coming', 'press Download', 'wait 1200'],
+  ['a3-ready', 'until 80 here=true | speech setup', 'wait 1500', 'microphone'],
+  ['a4-listening', `speech ${process.env.TRIO_SOUND}`, 'press Dictate', 'wait 1500'],
+  ['a5-written', 'press Write it down', 'until 60 false | speaks', 'wait 300', `reads ${process.env.TRIO_SAYS}`],
+];
+export default { main, crowd, bare, quick, speech, hears };

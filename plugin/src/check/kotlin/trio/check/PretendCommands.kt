@@ -9,16 +9,8 @@ import trio.panel.ui.agent.OpenAgents
 import trio.panel.ui.team.TreeTag
 import trio.panel.ui.team.TreeView
 
-/** A pretend team that plays by itself, and how fast it is drawn. */
+/** A pretend team that plays by itself. */
 internal object PretendCommands : Commands {
-    private val gaps = ArrayList<Double>()
-    private var beat: Timer? = null
-    private var cpu = 0L
-    private var began = 0L
-
-    private fun cpuNow() =
-        (java.lang.management.ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean).processCpuTime
-
     override fun At.answer(word: String): String? =
         when (word) {
             "cast" -> {

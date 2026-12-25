@@ -32,8 +32,11 @@ export function newest() {
   return path.join(zips, all.sort((a, b) => time(b) - time(a))[0]);
 }
 
+/** Where the speech model comes from. */
+const MODEL = ['huggingface.co', '*.huggingface.co', '*.hf.co'];
+
 /** Fills the folder [at] leads to. Answers the variables the IDE starts with. */
-export function fill(at, { info, about, launch }, { zip, agents, pretend }) {
+export function fill(at, { info, about, launch }, { zip, agents, pretend, online = false }) {
   for (const d of ['config/options', 'system', 'log', 'plugins', 'check', 'home', 'trio']) fs.mkdirSync(at(d), { recursive: true });
   if (win || mac) execFileSync(win ? path.join(process.env.SystemRoot, 'System32/tar.exe') : 'tar', ['-xf', zip, '-C', at('plugins')]);
   else execFileSync('unzip', ['-q', zip, '-d', at('plugins')]);
@@ -78,10 +81,12 @@ export function fill(at, { info, about, launch }, { zip, agents, pretend }) {
     at('config/options/updates.xml'),
     `<application><component name="UpdatesConfigurable">${['CHECK_NEEDED', 'PLUGINS_CHECK_NEEDED', 'THIRD_PARTY_PLUGINS_ALLOWED'].map((n) => `<option name="${n}" value="false" />`).join('')}</component></application>`,
   );
-  // No way out: what goes wrong here is nobody's report.
+  // No way out: what goes wrong here is nobody's report. [online] opens it for the speech model alone.
   write(
     at('config/options/proxy.settings.xml'),
-    '<application><component name="HttpConfigurable"><option name="USE_HTTP_PROXY" value="true" /><option name="PROXY_HOST" value="127.0.0.1" /><option name="PROXY_PORT" value="9" /></component></application>',
+    '<application><component name="HttpConfigurable"><option name="USE_HTTP_PROXY" value="true" /><option name="PROXY_HOST" value="127.0.0.1" /><option name="PROXY_PORT" value="9" />' +
+      (online ? `<option name="PROXY_EXCEPTIONS" value="${MODEL.join(',')}" />` : '') +
+      '</component></application>',
   );
   write(at('config/disabled_plugins.txt'), fs.readFileSync(path.join(root, 'sandbox-off.txt'), 'utf8'));
   write(at('idea.properties'), ['config', 'system', 'log', 'plugins'].map((k) => `idea.${k}.path=${slash(at(k))}`).join('\n'));
@@ -114,6 +119,7 @@ export function fill(at, { info, about, launch }, { zip, agents, pretend }) {
       '-Dhttps.proxyPort=9',
       '-Dhttp.proxyHost=127.0.0.1',
       '-Dhttp.proxyPort=9',
+      ...(online ? [`-Dhttp.nonProxyHosts=${MODEL.join('|')}`] : []),
       ...(pretend ? ['-Dtrio.pretend=true'] : []),
     ].join('\n'),
   );

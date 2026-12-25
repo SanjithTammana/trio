@@ -71,7 +71,7 @@ class HoverCard(private val host: Host) {
         if (!c.isShowing) return
         val b =
             Column(3).apply {
-                border = JBUI.Borders.compound(JBUI.Borders.customLine(Look.line), JBUI.Borders.empty(10, 12))
+                border = JBUI.Borders.compound(JBUI.Borders.customLine(Look.edge), JBUI.Borders.empty(11, 13))
                 background = Look.back
                 isOpaque = true
             }

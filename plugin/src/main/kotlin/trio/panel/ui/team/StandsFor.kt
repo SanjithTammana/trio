@@ -35,6 +35,7 @@ fun JComponent.standsFor(host: Host, seat: String, keys: Boolean = true) {
             fun menu(x: Int, y: Int) = agentMenu(host, seat, this@standsFor, x, y)
         }
     addMouseListener(mouse)
+    putClientProperty(CARD, true)
     if (!keys) return
     isFocusable = true
     addFocusListener(
@@ -86,3 +87,6 @@ private fun agentMenu(host: Host, handle: String, at: JComponent, x: Int, y: Int
         )
     ActionManager.getInstance().createActionPopupMenu("Trio", group).component.show(at, x, y)
 }
+
+/** On what shows the whole agent, name and all, when you point at it. */
+const val CARD = "trio.card"

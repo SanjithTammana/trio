@@ -57,9 +57,10 @@ class Words(text: String, font: Font = Look.text, color: Color = Look.ink) : JTe
         super.updateUI()
         isOpaque = false
         border = JBUI.Borders.empty()
-        // Without this, Java scrolls to the end of every text it is given.
-        (caret as? javax.swing.text.DefaultCaret)?.updatePolicy = javax.swing.text.DefaultCaret.NEVER_UPDATE
     }
+
+    /** Java scrolls to the cursor of every text it is given, also where nobody can see or use one. */
+    override fun scrollRectToVisible(r: Rectangle) {}
 }
 
 fun JComponent.noHtml() = putClientProperty("html.disable", true)

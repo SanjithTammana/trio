@@ -10,6 +10,7 @@ import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.Plain
+import trio.panel.ui.main
 import trio.panel.ui.px
 import trio.panel.ui.tip
 import trio.panel.ui.words
@@ -35,7 +36,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
             object : JPanel(BorderLayout(0, px(6))) {
                 init {
                     isOpaque = false
-                    border = JBUI.Borders.empty(8, 12, 8, 10)
+                    border = if (over) JBUI.Borders.emptyLeft(2) else JBUI.Borders.empty(10, 14, 10, 12)
                 }
 
                 override fun paintComponent(g: Graphics) {
@@ -44,8 +45,10 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                         q.color = Look.raised
                         q.fillRoundRect(0, 0, width - 1, height - 1, px(12), px(12))
                     }
-                    q.color = Look.line
-                    q.drawRoundRect(0, 0, width - 1, height - 1, px(12), px(12))
+                    if (!over) {
+                        q.color = Look.edge
+                        q.drawRoundRect(0, 0, width - 1, height - 1, px(12), px(12))
+                    }
                     q.dispose()
                 }
             }
@@ -103,6 +106,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                             JButton("Put into Project…").apply {
                                 isOpaque = false
                                 addActionListener { host.bring() }
+                                main()
                             },
                         )
                     else
@@ -110,6 +114,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                             JButton("Accept").apply {
                                 isOpaque = false
                                 addActionListener { host.source.accept(f.id) }
+                                main()
                             },
                         )
                     add(

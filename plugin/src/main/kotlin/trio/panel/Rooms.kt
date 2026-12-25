@@ -4,6 +4,8 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorManagerEvent
+import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
@@ -20,6 +22,24 @@ class Room(val source: RoomSource) {
 
     val title
         get() = source.title
+
+    private var seen = -1
+    private val said
+        get() = source.state().let { s -> s.chat.count { it.from != null } + s.finishes.size }
+
+    /** You see it right now. */
+    fun look() {
+        if (source.state().seats.isNotEmpty()) seen = said
+    }
+
+    /** Whether something was said that you have not looked at. What was there when the IDE started counts as seen. */
+    val fresh: Boolean
+        get() {
+            // Not loaded yet: nobody knows.
+            if (source.state().seats.isEmpty()) return false
+            if (seen < 0) look()
+            return said > seen
+        }
 }
 
 /** The project's group chats, newest first, and the tabs that show them. */
@@ -56,6 +76,21 @@ class TrioRooms(private val project: Project) : Disposable {
         get() = if (PRETEND) PRETEND_AGENTS else engine.agents
 
     init {
+        project.messageBus
+            .connect(this)
+            .subscribe(
+                FileEditorManagerListener.FILE_EDITOR_MANAGER,
+                object : FileEditorManagerListener {
+                    override fun selectionChanged(event: FileEditorManagerEvent) {
+                        front()
+                            ?.takeIf { it.fresh }
+                            ?.let {
+                                it.look()
+                                changed()
+                            }
+                    }
+                },
+            )
         if (PRETEND)
             all =
                 listOf(
@@ -122,6 +157,7 @@ class TrioRooms(private val project: Project) : Disposable {
             t.onChange(this) {
                 names(r)
                 alerts.look(r)
+                if (front() == r) r.look() else r.fresh
             }
             t.fetch()
         }

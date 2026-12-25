@@ -11,6 +11,7 @@ import trio.panel.ui.Mark
 import trio.panel.ui.Title
 import trio.panel.ui.Words
 import trio.panel.ui.px
+import trio.panel.ui.team.SeatIcon
 import trio.panel.ui.tip
 
 class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
@@ -41,7 +42,21 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     private val names = host.icons.onChange(host) { log.clear() }
     private val start = Start(host)
     private val box =
-        MessageBox("Message the lead", "Message to the group", host.source::attach) { it, back -> host.source.say(it, null, back) }
+        MessageBox("Message the lead", "Message to the group", host.source::attach, ::words) { it, back ->
+            log.latest()
+            host.source.say(it, null, back)
+        }
+
+    /** Who can be written to, and what can be asked of the chat itself. */
+    private fun words() =
+        host.state.seats.map { Word("@" + it.handle, listOf(it.name, it.provider).distinct().joinToString(", "), SeatIcon(host, it)) } +
+            if (host.source.pretend) emptyList()
+            else
+                listOfNotNull(
+                    Word("/changes", "What the last change did"),
+                    Word("/undo", "Takes back the last change"),
+                    Word("/apply", "Puts the copy into your project").takeIf { host.state.copy != null },
+                )
 
     init {
         isOpaque = false

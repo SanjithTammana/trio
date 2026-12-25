@@ -194,7 +194,9 @@ class TreeView(private val host: Host) : javax.swing.JPanel(null) {
             )
             q.color = Look.dim
             val t = "$m min"
-            q.drawString(t, (p.cx + p.rx * k - q.fontMetrics.stringWidth(t) / 2).toFloat(), (p.cy + px(14)).toFloat())
+            val x = p.cx + p.rx * k - q.fontMetrics.stringWidth(t) / 2
+            // Where there is no room beside "You", the line has to do without its name.
+            if (x > p.cx + px(50)) q.drawString(t, x.toFloat(), (p.cy + px(14)).toFloat())
         }
         draw(Line2D.Double(p.cx, p.cy, p.cx, p.cy + px(18)), round(2f), Look.ink, .6f)
         q.composite = AlphaComposite.SrcOver

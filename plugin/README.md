@@ -6,7 +6,7 @@ Opens a separate PyCharm with the panel in it. Your own PyCharm is not touched.
 powershell -ExecutionPolicy Bypass -File plugin\run.ps1
 ```
 
-That shows pretend data. For real agents, build Trio first (`cargo build --release` in `service/`), then add `-Real`. `-Keep` keeps the sandbox's old state. The path to Trio is `trioPrograms` in `gradle.properties`, one for each kind of computer; the plugin carries its own copies.
+That shows pretend data. For real agents, build Trio first (`cargo build --release` in `service/` and in `hear/`; on Windows with ARM `hear\build-arm.bat build --release`, which needs LLVM), then add `-Real`. `-Keep` keeps the sandbox's old state. The path to Trio is `trioPrograms` in `gradle.properties`, one for each kind of computer; the plugin carries its own copies.
 
 | Do | How |
 |---|---|

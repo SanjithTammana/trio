@@ -9,6 +9,7 @@ import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.util.ui.JBUI
 import java.awt.Cursor
 import java.awt.Dimension
+import java.awt.Rectangle
 import java.awt.datatransfer.StringSelection
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
@@ -58,6 +59,9 @@ class Rich(private val project: Project, private val text: String) : JTextPane()
         addMouseListener(mouse)
         addMouseMotionListener(mouse)
     }
+
+    /** See Words: a new message must not take you to it while you read another. */
+    override fun scrollRectToVisible(r: Rectangle) {}
 
     private fun look(s: Span) =
         SimpleAttributeSet().apply {

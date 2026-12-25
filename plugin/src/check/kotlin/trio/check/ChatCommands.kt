@@ -3,6 +3,7 @@ package trio.check
 import com.intellij.util.ui.UIUtil
 import trio.panel.data.*
 import trio.panel.ui.chat.MessageBox
+import trio.panel.ui.chat.NeedsBar
 import trio.panel.ui.key
 
 /** What a chat and its agents do. */
@@ -49,6 +50,28 @@ internal object ChatCommands : Commands {
             // Air draws its own controls, so these act on a point of the window instead of a component.
             "typed" -> {
                 UIUtil.findComponentsOfType(panel(p), MessageBox::class.java).first { it.isShowing }.field.text = rest.replace("|", "\n")
+                "ok"
+            }
+            // Three questions at once. Real ones come so only when agents work side by side.
+            "questions" -> {
+                val s = live.state()
+                val more =
+                    listOf(
+                        "git push origin main",
+                        "npm install left-pad",
+                        "cargo test --all -- --nocapture --test-threads 1 && cargo clippy",
+                    )
+                UIUtil.findComponentsOfType(panel(p), NeedsBar::class.java)
+                    .first()
+                    .show(s.copy(asks = more.mapIndexed { i, c -> Ask("pretend$i", s.seats[i % s.seats.size].handle, c, s.now) }))
+                "ok"
+            }
+            // As by hand: the keyboard is in the box, so what `@` and `/` offer comes up.
+            "types" -> {
+                val field = UIUtil.findComponentsOfType(panel(p), MessageBox::class.java).first { it.isShowing }.field
+                field.requestFocus()
+                field.text = rest
+                field.caretPosition = rest.length
                 "ok"
             }
             else -> null

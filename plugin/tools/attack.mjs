@@ -1,7 +1,7 @@
 // Attacks the window in an IDE of its own: own settings, own home folder, pretend agents only. The same on Windows, macOS and Linux.
 // Usage: node tools/attack.mjs --ide <folder> [--zip <plugin built with -Pcheck>] and one of
 //   [--seed 1] [--seconds 40]         random use of everything
-//   --pictures main|crowd|bare|quick  a picture of every state   [--only <part of a name>]   (attack/scenes.mjs)
+//   --pictures main|crowd|bare|quick|speech|hears  a picture of every state   [--only <part of a name>]   (attack/scenes.mjs)
 //   --story                           hovering, opening, crowding and icons with up to 16 agents, before and after a restart
 //   --plain [--cards]                 the IDE alone, to tell its faults from Trio's
 import fs from 'node:fs';
@@ -27,6 +27,7 @@ fs.rmSync(box, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }
 const env = fill(at, which, {
   zip: path.resolve(arg('zip', newest())),
   agents: scenes !== 'bare',
+  online: scenes === 'hears',
   pretend: scenes === 'crowd' || has('story'),
 });
 

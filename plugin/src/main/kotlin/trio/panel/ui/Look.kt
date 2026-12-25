@@ -16,6 +16,9 @@ object Look {
     val dim: Color = JBColor.lazy { mix(.68) }
     val line: Color = JBColor.lazy { mix(.17) }
     val raised: Color = JBColor.lazy { mix(.08) }
+    /** What you write into, and its edge. */
+    val field: Color = JBColor.lazy { mix(.035) }
+    val edge: Color = JBColor.lazy { mix(.25) }
     val done: Color = JBColor.lazy { mix(.17) }
     val work: Color = JBColor.lazy { mix(.33) }
     val ask: Color = JBColor(0xA83260, 0xF08BB0)
@@ -46,6 +49,6 @@ object Look {
 fun px(n: Int) = JBUI.scale(n)
 
 /** Lines longer than this are hard to read, so in a wide window the text stays in the middle. */
-const val READ = 860
+const val READ = 760
 
 fun beside(width: Int, least: Int) = maxOf(px(least), (width - px(READ)) / 2)

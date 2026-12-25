@@ -19,6 +19,7 @@ flowchart LR
 | `service/src/team/claude/`, `mcp/` | Claude Code in its terminal; other people's tool servers |
 | `service/src/team/door/`, `link/` | Editors; windows and the agents' tools |
 | `service/src/agents/` | Finding and fetching agents |
+| `hear/` | A small program of its own that turns speech into text, around whisper.cpp. The window records (`plugin/.../voice/`) |
 | `service/tests/team/` | One file per topic, against pretend agents (`pretend/`) with one shared start and stop (`lib/`) |
 | `plugin/src/main/kotlin/trio/panel/data/` | What the service said, read into plain values |
 | `plugin/src/main/kotlin/trio/panel/ui/` | One folder for each part of the window: `chat`, `team`, `agent`, `list`, `setup`. Beside them what they share: text, buttons, colours |
@@ -30,8 +31,9 @@ flowchart LR
 |---|---|
 | Service, everything | `node service/tests/run.mjs <trio>` |
 | Service, one topic | `node service/tests/run.mjs <trio> takeover` |
+| Speech to text, with a real recording | `node hear/tests/hear.mjs <trio-hear>` |
 | Window, random use | `node plugin/tools/attack.mjs --ide <IDE> --seed 7 --seconds 60` |
-| Window, every state as a picture | `node plugin/tools/attack.mjs --ide <IDE> --pictures main` (also `quick`, `crowd`, `bare`) |
+| Window, every state as a picture | `node plugin/tools/attack.mjs --ide <IDE> --pictures main` (also `speech`, `quick`, `crowd`, `bare`) |
 | Window, 16 agents and a restart | `node plugin/tools/attack.mjs --ide <IDE> --story` |
 | File sizes | `node tools/sizes.mjs` |
 | Look of the code | `cargo fmt`, `gradlew ktfmtFormat`, `npx prettier@3.10.3 --write` |

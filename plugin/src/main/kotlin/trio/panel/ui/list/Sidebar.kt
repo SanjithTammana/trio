@@ -126,6 +126,7 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
 
     private fun redraw() {
         soon.done()
+        rooms.front()?.look()
         tree.emptyText.text = if (rooms.ready) "No chats yet. Start one with New Chat." else rooms.problem ?: "Connecting to Trio…"
         // The first time there is nothing to list: show what Trio found here instead.
         if (rooms.ready && rooms.all.isEmpty() && !asked) setup(true) else if (settingUp && had == 0 && rooms.all.isNotEmpty()) setup(false)

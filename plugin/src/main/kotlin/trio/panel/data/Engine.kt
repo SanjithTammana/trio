@@ -6,7 +6,6 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.util.Disposer
@@ -15,10 +14,6 @@ import com.intellij.util.EnvironmentUtil
 import com.intellij.util.concurrency.AppExecutorUtil
 import java.io.OutputStream
 import java.net.Socket
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -90,20 +85,10 @@ class Engine : Disposable {
     }
 
     private fun link() {
-        val mine = program()
+        val mine = Programs.trio()
         // Air gets this version's place first; then older versions nobody runs can go.
         if (AirDoor.on) runCatching { AirDoor.add() }
-        runCatching {
-            Files.list(mine.parent.parent).use { all ->
-                all.filter { it != mine.parent }
-                    .forEach { old ->
-                        runCatching {
-                            Files.deleteIfExists(old.resolve(mine.fileName))
-                            Files.deleteIfExists(old)
-                        }
-                    }
-            }
-        }
+        Programs.sweep()
         val p =
             ProcessBuilder(mine.toString(), "team", "ensure")
                 .redirectErrorStream(true)
@@ -269,44 +254,6 @@ class Engine : Disposable {
         private val LOG = logger<Engine>()
         /** Claude Code in its terminal, as the service names it. */
         const val CLAUDE = "claude-terminal"
-        private val home: Path
-            get() = System.getenv("TRIO_HOME")?.let(Path::of) ?: Path.of(System.getProperty("user.home"), ".trio")
-
-        /** The folder and name of the program for this kind of computer. */
-        fun kind(os: String, arch: String): Pair<String, String> {
-            val o = if (os.startsWith("Windows")) "windows" else if (os.startsWith("Mac")) "macos" else "linux"
-            return "$o-${if (arch == "aarch64" || arch == "arm64") "aarch64" else "x86_64"}" to if (o == "windows") "trio.exe" else "trio"
-        }
-
-        /**
-         * Trio's program. The plugin brings it, and starts a copy outside its own folder: the service outlives the IDE, and Windows would
-         * not let a plugin update replace a program that runs.
-         */
-        val program: () -> Path = { known?.takeIf { Files.isRegularFile(it) } ?: copy().also { known = it } }
-        @Volatile private var known: Path? = null
-
-        private fun copy(): Path {
-            val (kind, name) = kind(System.getProperty("os.name"), System.getProperty("os.arch"))
-            val brought = PathManager.getJarForClass(Engine::class.java)?.parent?.parent?.resolve("bin")?.resolve(kind)?.resolve(name)
-            if (brought == null || !Files.isRegularFile(brought))
-                error("This build of the plugin has no Trio service for your computer ($kind)")
-            val sum =
-                MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(brought)).take(6).joinToString("") { "%02x".format(it) }
-            val to = home.resolve("team").resolve("bin").resolve(sum).resolve(name)
-            if (!Files.isRegularFile(to)) {
-                Files.createDirectories(to.parent)
-                val part = Files.createTempFile(to.parent, "trio", ".part")
-                Files.copy(brought, part, StandardCopyOption.REPLACE_EXISTING)
-                part.toFile().setExecutable(true)
-                try {
-                    Files.move(part, to, StandardCopyOption.ATOMIC_MOVE)
-                } catch (e: java.io.IOException) {
-                    Files.deleteIfExists(part)
-                    if (!Files.isRegularFile(to)) throw e
-                }
-            }
-            return to
-        }
     }
 }
 
