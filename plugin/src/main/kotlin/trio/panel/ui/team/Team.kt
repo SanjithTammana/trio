@@ -8,9 +8,9 @@ import java.awt.event.KeyEvent
 import javax.accessibility.*
 import javax.swing.*
 import trio.panel.data.*
+import trio.panel.ui.Hint
 import trio.panel.ui.Host
 import trio.panel.ui.Look
-import trio.panel.ui.Plain
 import trio.panel.ui.Title
 import trio.panel.ui.TrioPanel
 import trio.panel.ui.clip
@@ -32,12 +32,7 @@ class TeamView(private val host: Host, start: Boolean, private val changed: (Boo
             viewport.isOpaque = false
             horizontalScrollBarPolicy = JBScrollPane.HORIZONTAL_SCROLLBAR_NEVER
         }
-    private val hint =
-        Plain("Click an agent to see its chat here.", SwingConstants.CENTER).apply {
-            foreground = Look.dim
-            border = JBUI.Borders.empty(8, 8, 12, 8)
-            minimumSize = Dimension(0, 0)
-        }
+    private val hint = Hint("Click an agent to see its chat here.")
     private val switch = TrioPanel.choice(listOf("Rows", "Tree"), if (tree) "Tree" else "Rows") { pick(it == "Tree") }
 
     init {

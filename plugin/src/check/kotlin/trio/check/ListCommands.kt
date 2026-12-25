@@ -28,6 +28,7 @@ internal object ListCommands : Commands {
                 live.rename(rest)
                 "ok"
             }
+            "sidewide" -> com.intellij.openapi.wm.ToolWindowManager.getInstance(p).getToolWindow("Trio Chats")!!.component.width.toString()
             "sidewidth" -> {
                 (com.intellij.openapi.wm.ToolWindowManager.getInstance(p).getToolWindow("Trio Chats")
                         as com.intellij.openapi.wm.ex.ToolWindowEx)

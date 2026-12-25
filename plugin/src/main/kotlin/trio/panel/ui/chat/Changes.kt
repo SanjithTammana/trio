@@ -104,6 +104,7 @@ class ChangeCard(private val host: Host, private val c: Change) : JPanel(BorderL
                     Plain(if (c.seat == "you") "$who: ${files(c.files.size)}" else "$who changed ${files(c.files.size)}").apply {
                         font = Look.bold
                         if (all) foreground = Look.dim
+                        tellsAll()
                     },
                 )
                 add(
