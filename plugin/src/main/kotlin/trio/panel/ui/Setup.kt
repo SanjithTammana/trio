@@ -38,7 +38,7 @@ class SetupView(private val project: Project, private val back: () -> Unit) : JP
 
     private fun row(icon: String?, name: String, note: String, color: Color? = null, button: JComponent? = null) = list.add(JPanel(BorderLayout(px(8), 0)).apply {
         isOpaque = false
-        add(JLabel(icon?.let { Mark(it, 16, color) }).apply { verticalAlignment = SwingConstants.TOP; preferredSize = java.awt.Dimension(px(16), px(20)) }, BorderLayout.WEST)
+        add(Plain(icon?.let { Mark(it, 16, color) }).apply { verticalAlignment = SwingConstants.TOP; preferredSize = java.awt.Dimension(px(16), px(20)) }, BorderLayout.WEST)
         add(Column(1).apply { add(Words(name, Look.bold)); if (note.isNotEmpty()) add(Words(note, Look.small, color ?: Look.dim)) })
         button?.let { add(JPanel(BorderLayout()).apply { isOpaque = false; add(it, BorderLayout.NORTH) }, BorderLayout.EAST) }
     })
@@ -67,12 +67,12 @@ class SetupView(private val project: Project, private val back: () -> Unit) : JP
 
     /** Tool servers for the whole team. Each says what it runs before you say yes to it. */
     private fun tools(t: JsonObject) {
-        list.add(JLabel("Tools for the Team").apply { font = Look.bold; border = JBUI.Borders.emptyTop(10) })
-        list.add(Words("MCP servers every agent may use, except one that only reads. What an agent has in its own settings, and Claude's connectors, keep working by themselves.", Look.small, Look.dim))
+        list.add(Plain("Tools for the Team").apply { font = Look.bold; border = JBUI.Borders.emptyTop(10) })
+        list.add(Words("MCP servers every agent may use, except one that only reads. What an agent has in its own settings, and the connectors of its own account, stay with it.", Look.small, Look.dim))
         for (w in t["wrong"].asJsonArray) row("alert-circle", "A list cannot be read", w.asString, Look.ask)
         for (x in t.list("tools")) {
             val id = x("id")!!; val name = x("name")!!; val on = x["on"].asBoolean; val problem = x("problem")
-            val from = when (x("from")) { "project" -> "from this project"; "claude" -> "from Claude Code"; else -> "yours" }
+            val from = when (x("from")) { "project" -> "from this project"; "claude" -> "from Claude Code"; "codex" -> "from Codex"; "antigravity" -> "from Antigravity"; "cursor" -> "from Cursor"; else -> "yours" }
             val buttons = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, px(4), 0)).apply {
                 isOpaque = false
                 if (on && problem == null) add(JButton("Try").apply { isOpaque = false; toolTipText = "Starts it and counts its tools"; addActionListener { said[id] = "Trying…"; draw(); service<Engine>().ask("try_tool", "tool" to id, "cwd" to project.basePath).whenComplete { r, e -> ApplicationManager.getApplication().invokeLater { said[id] = r?.asString ?: (e?.cause ?: e)?.message.orEmpty(); draw() } } } })

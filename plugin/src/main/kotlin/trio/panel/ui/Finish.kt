@@ -26,9 +26,9 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
             }
         }
         val files = if (f.files.size == 1) "1 file" else "${f.files.size} files"
-        if (over) box.add(link(JLabel(if (d.undone) "Taken back: $files" else "Accepted: $files", Mark(if (d.undone) "arrow-back-up" else "check", 16), SwingConstants.LEFT).apply { foreground = Look.dim }))
+        if (over) box.add(link(Plain(if (d.undone) "Taken back: $files" else "Accepted: $files", Mark(if (d.undone) "arrow-back-up" else "check", 16), SwingConstants.LEFT).apply { foreground = Look.dim }))
         else {
-            box.add(JLabel("Ready for you").apply { font = Look.bold }, BorderLayout.NORTH)
+            box.add(Plain("Ready for you").apply { font = Look.bold }, BorderLayout.NORTH)
             box.add(Column(3).apply {
                 val add = f.files.sumOf { it.add ?: 0 }; val del = f.files.sumOf { it.del ?: 0 }
                 add(fact("check", "$files changed", "+$add  −$del", mono = true))
@@ -52,7 +52,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
     private fun link(l: JLabel) = l.apply { toolTipText = "Show what changed"; hand { see() } }
     private fun fact(icon: String, what: String, detail: String, mono: Boolean = false, bad: Boolean = false) = JPanel(BorderLayout(px(10), 0)).apply {
         isOpaque = false
-        add(JLabel(what, Mark(icon, 16, if (bad) Look.ask else null), SwingConstants.LEFT).apply { if (bad) foreground = Look.ask }, BorderLayout.WEST)
-        add(JLabel(Marks.first(detail, 160)).apply { if (mono) font = Look.mono; foreground = Look.dim; minimumSize = Dimension(0, 0); toolTipText = detail.ifEmpty { null } })
+        add(Plain(what, Mark(icon, 16, if (bad) Look.ask else null), SwingConstants.LEFT).apply { if (bad) foreground = Look.ask }, BorderLayout.WEST)
+        add(Plain(Marks.first(detail, 160)).apply { if (mono) font = Look.mono; foreground = Look.dim; minimumSize = Dimension(0, 0); toolTipText = tip(detail) })
     }
 }

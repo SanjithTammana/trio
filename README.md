@@ -10,7 +10,7 @@ flowchart LR
   Files --> Card[One card: changes, tests, review] --> You
 ```
 
-- **Your own agents:** Codex, OpenCode, Antigravity and others over the [Agent Client Protocol](https://agentclientprotocol.com), and Claude Code unchanged in a terminal tab. You use your own sign-ins.
+- **Your own agents:** Codex, OpenCode, Antigravity and others over the [Agent Client Protocol](https://agentclientprotocol.com), and Claude Code unchanged in a terminal tab. Everybody signs in to each agent with their own account, in that agent's own way; Trio never sees a sign-in.
 - **You decide:** Read only, Ask or Auto for each agent.
 - **Walk away:** Trio tells you when an agent needs you, is stuck or is done.
 - **No dead stops:** when an agent runs out of usage, the next one you listed goes on in its place.

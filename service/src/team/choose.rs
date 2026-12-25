@@ -206,7 +206,8 @@ fn find() -> Vec<Choice> {
     let (npx, uvx) = (has("npx"), has("uvx"));
     let mut rest = Vec::new();
     let here = claude::program().is_some();
-    let note = if here { "in a terminal, with your own sign-in" } else { "install Claude Code first" };
+    // Claude Code takes the key before the sign-in, and that is billed by use.
+    let note = if here && key { "in a terminal; ANTHROPIC_API_KEY is set, so it bills that key" } else if here { "in a terminal, with your own sign-in" } else { "install Claude Code first" };
     rest.push(Choice { key: claude::KEY.into(), name: claude::NAME.into(), ready: here, here, note: note.into() });
     for e in registry() {
         let (Some(id), dist) = (e["id"].as_str(), &e["distribution"]) else { continue };

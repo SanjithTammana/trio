@@ -55,7 +55,7 @@ class ChangeCard(private val host: Host, private val c: Change) : JPanel(BorderL
         val all = c.undone.size >= c.files.size; val who = if (c.seat == "you") "Put into your project" else host.state.seat(c.seat)?.name ?: c.seat
         val head = JPanel(BorderLayout(px(8), 0)).apply {
             isOpaque = false
-            add(JLabel(if (c.seat == "you") "$who: ${files(c.files.size)}" else "$who changed ${files(c.files.size)}").apply { font = Look.bold; if (all) foreground = Look.dim })
+            add(Plain(if (c.seat == "you") "$who: ${files(c.files.size)}" else "$who changed ${files(c.files.size)}").apply { font = Look.bold; if (all) foreground = Look.dim })
             add(centred(TrioPanel.tool(if (all) "Do it again" else "Undo all of it", if (all) "arrow-forward-up" else "arrow-back-up") { act(null, all) }), BorderLayout.EAST)
         }
         box.add(head, BorderLayout.NORTH); box.add(rows(SHOWN)); add(box)
@@ -63,17 +63,17 @@ class ChangeCard(private val host: Host, private val c: Change) : JPanel(BorderL
 
     private fun rows(most: Int): JComponent = Column(2).apply {
         for ((i, f) in c.files.take(most).withIndex()) add(row(f, i))
-        if (c.files.size > most) add(JLabel("${c.files.size - most} more").apply { foreground = Look.dim; hand { val box = this@apply.parent; val p = box.parent; p.remove(box); p.add(rows(Int.MAX_VALUE)); p.revalidate(); p.repaint() } })
+        if (c.files.size > most) add(Plain("${c.files.size - most} more").apply { foreground = Look.dim; hand { val box = this@apply.parent; val p = box.parent; p.remove(box); p.add(rows(Int.MAX_VALUE)); p.revalidate(); p.repaint() } })
     }
     private fun row(f: Changed, i: Int) = JPanel(BorderLayout(px(8), 0)).apply {
         isOpaque = false; val off = f.path in c.undone
-        val name = JLabel(f.path.substringAfterLast('/')).apply {
-            foreground = if (off) Look.dim else Look.ink; toolTipText = "${f.path}: show what changed"
+        val name = Plain(f.path.substringAfterLast('/')).apply {
+            foreground = if (off) Look.dim else Look.ink; toolTipText = tip("${f.path}: show what changed")
             if (off) text = "$text, undone" else if (f.how == "A") text = "$text, new" else if (f.how == "D") text = "$text, deleted"
             hand { Diffs.show(host.project, host.source, c.id, c.files, i, "After") }
         }
         add(name, BorderLayout.WEST)
-        add(JLabel(if (f.add == null) "" else "+${f.add}  −${f.del}").apply { font = Look.mono; foreground = Look.dim; horizontalAlignment = SwingConstants.RIGHT })
+        add(Plain(if (f.add == null) "" else "+${f.add}  −${f.del}").apply { font = Look.mono; foreground = Look.dim; horizontalAlignment = SwingConstants.RIGHT })
         add(centred(TrioPanel.tool(if (off) "Do ${f.path} again" else "Undo ${f.path}", if (off) "arrow-forward-up" else "arrow-back-up") { act(listOf(f.path), off) }), BorderLayout.EAST)
     }
     private fun act(paths: List<String>?, again: Boolean) { saved { host.source.undo(c.id, paths, again) } }
@@ -83,30 +83,30 @@ class ChangeCard(private val host: Host, private val c: Change) : JPanel(BorderL
 
 /** The line over a chat that works in its own copy: what is new there, and the one button that brings it into the project. */
 class CopyBar(private val host: Host) : JPanel(BorderLayout()) {
-    private val words = JLabel().apply { foreground = Look.dim }
+    private val words = Plain().apply { foreground = Look.dim }
     private var seen: Any? = null; private var state = ""; private var found = emptyList<Changed>()
     private val show: JButton = JButton("Review").apply { isOpaque = false; addActionListener { if (found.isNotEmpty()) Diffs.show(host.project, host.source, "copy", found, 0, "In the copy") } }
     private val put: JButton = JButton("Put into Project…").apply { isOpaque = false; addActionListener { bring() } }
     init {
         isOpaque = false; isVisible = false; border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(Look.line), JBUI.Borders.empty(1, 12))
-        add(Flow().apply { add(JLabel("Own copy", Mark("git-branch", 16), SwingConstants.LEFT).apply { font = Look.bold }); add(words); add(show); add(put) })
+        add(Flow().apply { add(Plain("Own copy", Mark("git-branch", 16), SwingConstants.LEFT).apply { font = Look.bold }); add(words); add(show); add(put) })
     }
     fun show(s: RoomState) {
         isVisible = s.copy != null; val copy = s.copy ?: return
-        toolTipText = copy.work
+        toolTipText = tip(copy.work)
         val now = listOf(s.changes.size, s.changes.sumOf { it.undone.size }, s.tasks.count { it.endedAt != null }); if (now == seen) return
         seen = now; look {}
     }
-    private fun look(then: () -> Unit): Unit = host.source.review { st, f ->
+    private fun look(failed: (String) -> Unit = {}, then: () -> Unit): Unit = host.source.review({ seen = null; failed(it) }) { st, f ->
         state = st; found = f; show.isEnabled = f.isNotEmpty(); put.isEnabled = f.isNotEmpty()
         words.text = if (f.isEmpty()) "Nothing here that your project does not have." else "${files(f.size)} not in your project yet."
         revalidate(); repaint(); then()
     }
     /** Looks again first, so that what is confirmed is what goes in. The service refuses anything newer. */
-    fun bring(): Unit = look {
+    fun bring(): Unit = look({ com.intellij.openapi.ui.Messages.showErrorDialog(host.project, words(it), "Trio") }) {
         if (found.isEmpty()) return@look
         val list = found.take(12).joinToString("\n") { "  ${it.path}" } + if (found.size > 12) "\n  and ${found.size - 12} more" else ""
-        if (MessageDialogBuilder.yesNo("Put ${files(found.size)} into Your Project?", "$list\n\nYour own changes stay. Nothing is committed, and you can undo it here.").yesText("Put into Project").noText("Cancel").ask(host.project)) {
+        if (MessageDialogBuilder.yesNo("Put ${files(found.size)} into Your Project?", "${words(list)}\n\nYour own changes stay. Nothing is committed, and you can undo it here.").yesText("Put into Project").noText("Cancel").ask(host.project)) {
             val seen = state; saved { host.source.apply(seen) }
         }
     }

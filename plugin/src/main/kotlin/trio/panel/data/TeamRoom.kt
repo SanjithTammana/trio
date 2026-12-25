@@ -82,10 +82,10 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
 
     private fun files(x: JsonObject) = x.list("files").map { f -> Changed(f("path")!!, f("how")!!, f("add")?.toInt(), f("del")?.toInt()) }
 
-    private fun send(op: String, vararg with: Pair<String, Any?>, then: (String) -> Unit = {}) {
-        engine.ask(op, "chat" to id, *with).whenComplete { r, e -> ApplicationManager.getApplication().invokeLater { if (e != null) trouble((e.cause ?: e).message ?: "Something went wrong") else fetch { then(runCatching { r.asString }.getOrDefault("")) } } }
+    private fun send(op: String, vararg with: Pair<String, Any?>, failed: () -> Unit = {}, then: (String) -> Unit = {}) {
+        engine.ask(op, "chat" to id, *with).whenComplete { r, e -> ApplicationManager.getApplication().invokeLater { if (e != null) { failed(); trouble((e.cause ?: e).message ?: "Something went wrong") } else fetch { then(runCatching { r.asString }.getOrDefault("")) } } }
     }
-    override fun say(text: String, to: String?) = send("say", "text" to text, "to" to to)
+    override fun say(text: String, to: String?, failed: () -> Unit) = send("say", "text" to text, "to" to to, failed = failed)
     override fun attach(path: String, then: (String) -> Unit) = send("attach", "path" to path, then = then)
     override fun limit(turns: Int, dollars: Double?) = send("limit", "turns" to turns, "dollars" to dollars)
     override fun lineUp(agents: List<String>) = send("next", "agents" to agents)
@@ -100,7 +100,7 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
     override fun mode(seat: String?, mode: String) = send("mode", "seat" to seat, "mode" to mode)
     override fun undo(change: String, paths: List<String>?, again: Boolean) = send("undo", "change" to change, "paths" to paths, "again" to again) { onDisk() }
     override fun apply(state: String) = send("apply", "state" to state) { onDisk() }
-    override fun review(then: (String, List<Changed>) -> Unit) { engine.ask("review", "chat" to id).thenAccept { r -> val x = r.asJsonObject; ApplicationManager.getApplication().invokeLater { then(x("state")!!, files(x)) } } }
+    override fun review(failed: (String) -> Unit, then: (String, List<Changed>) -> Unit) { engine.ask("review", "chat" to id).whenComplete { r, e -> ApplicationManager.getApplication().invokeLater { if (e != null) failed((e.cause ?: e).message ?: "It cannot be looked at now") else r.asJsonObject.let { x -> then(x("state")!!, files(x)) } } } }
     override fun sides(change: String, path: String) = engine.ask("sides", "chat" to id, "change" to change, "path" to path).get(20, java.util.concurrent.TimeUnit.SECONDS).asJsonObject.let { it("before") to it("after") }
     /** Files changed outside the IDE: let its editors see it at once. */
     private fun onDisk() { com.intellij.openapi.vfs.VirtualFileManager.getInstance().asyncRefresh(null) }

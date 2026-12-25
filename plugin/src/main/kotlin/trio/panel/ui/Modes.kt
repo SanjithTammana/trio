@@ -48,12 +48,12 @@ object StandIns {
         val all = host.source.agents; val now = host.state.standIns.toMutableList()
         val may = all.filter { it.here && it.ready || it.key in now }
         return listOf(DefaultActionGroup(name(host.state, all), true).apply {
-            templatePresentation.setText(name(host.state, all), false)
+            templatePresentation.setText(words(name(host.state, all)), false)
             addSeparator("In the Order You Tick Them. It Sees What the One Before Did")
             addAll(may.map { a -> object : ToggleAction() {
-                init { templatePresentation.setText(a.name, false); templatePresentation.keepPopupOnPerform = KeepPopupOnPerform.Always }
+                init { templatePresentation.setText(words(a.name), false); templatePresentation.keepPopupOnPerform = KeepPopupOnPerform.Always }
                 override fun getActionUpdateThread() = ActionUpdateThread.EDT
-                override fun update(e: AnActionEvent) { super.update(e); val i = now.indexOf(a.key); e.presentation.setText(if (i < 0) a.name else "${a.name}  (${i + 1})", false) }
+                override fun update(e: AnActionEvent) { super.update(e); val i = now.indexOf(a.key); e.presentation.setText(words(if (i < 0) a.name else "${a.name}  (${i + 1})"), false) }
                 override fun isSelected(e: AnActionEvent) = a.key in now
                 override fun setSelected(e: AnActionEvent, state: Boolean) { if (state) { if (a.key !in now) now += a.key } else now -= a.key; host.source.lineUp(now.toList()) }
             } })

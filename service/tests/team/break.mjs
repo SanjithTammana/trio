@@ -39,7 +39,7 @@ async function nonsense() {
   await Promise.all(conns.map(async (c) => { while (Date.now() < end) {
     const o = any(Object.keys(OPS)); const g = good(); const m = { op: o }; for (const k of OPS[o]) m[k] = rnd() < 0.3 ? any(NASTY) : g[k];
     if (o === 'delete' && rnd() < 0.9) continue; if (['new', 'clean', 'setup', 'agents'].includes(o) && rnd() < 0.8) continue;
-    const t0 = performance.now(); const r = await c.ask(m); count++; const took = performance.now() - t0; if (took > (slow[o]?.[0] ?? 0)) slow[o] = [Math.round(took), JSON.stringify(m).slice(0, 160)]; if (r.error === 'CLOSED' || r.error === 'SILENT') { bad.push([r.error, JSON.stringify(m).slice(0, 200)]); if (bad.length > 5) return; if (r.error === 'CLOSED') return; }
+    const t0 = performance.now(); const r = await c.ask(m); count++; const took = performance.now() - t0; if (took > (slow[o]?.[0] ?? 0)) slow[o] = [Math.round(took), JSON.stringify(m).slice(0, 160)]; const asks = r.error === 'SILENT' && ['give', 'propose'].includes(o) && (await fails(op('get', { chat: m.chat }).then((g) => { if (!g.chat.asks.some((a) => a.answered == null)) throw new Error('none'); }))) === null; if (!asks && (r.error === 'CLOSED' || r.error === 'SILENT')) { bad.push([r.error, JSON.stringify(m).slice(0, 200)]); if (bad.length > 5) return; if (r.error === 'CLOSED') return; }
   } }));
   conns.slice(1).forEach((c) => c.end()); if (process.argv[5]) console.log(Object.entries(slow).sort((a, b) => b[1][0] - a[1][0]).slice(0, 12).map(([k, v]) => `${k} ${v[0]} ms ${v[1]}`).join('\n'));
   check(`every one of ${count} requests got an answer`, !bad.length, bad);

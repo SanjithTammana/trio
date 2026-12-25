@@ -31,6 +31,9 @@ fn removed(dir: &Path, keep: Duration) {
 
 impl Hub {
     pub(super) fn clean(&self, now: bool) -> Result<(), String> {
+        // One at a time: a second one would only do the same again, and make new states wait longer.
+        static NOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Ok(_now) = NOW.try_lock() else { return Ok(()) };
         let home = store::home()?;
         let mark = home.join("cleaned");
         if !now && (self.busy() || mark.exists() && !older(&mark, DAY)) {

@@ -98,7 +98,7 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
                 val list = this@Sidebar.tree; val depth = value.level + 1
                 val taken = if (seat == null) list.getFontMetrics(Look.small).stringWidth(item.side) + px(12) else 0
                 append(clip(item.name, list.getFontMetrics(list.font), (list.space(depth) - taken).coerceAtLeast(px(40))), SimpleTextAttributes.REGULAR_ATTRIBUTES)
-                toolTipText = "${item.name}: ${item.side}"
+                toolTipText = tip("${item.name}: ${item.side}")
             }
         }
         tree.addComponentListener(object : ComponentAdapter() { override fun componentResized(e: ComponentEvent) = TreeUtil.invalidateCacheAndRepaint(tree.ui) })
@@ -127,7 +127,7 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
         // The same agent as the one above it comes first.
         else DefaultActionGroup(role, true).apply { addAll(agentActions(at.room.source.agents.sortedByDescending { it.name == like?.provider }) { add(at, role, it) }) }
     }
-    private fun act(name: String, run: () -> Unit) = object : DumbAwareAction() { init { templatePresentation.setText(name, false) }; override fun actionPerformed(e: AnActionEvent) = run() }
+    private fun act(name: String, run: () -> Unit) = object : DumbAwareAction() { init { templatePresentation.setText(words(name), false) }; override fun actionPerformed(e: AnActionEvent) = run() }
     /** Agents on this computer first; the others are downloaded when they are first used. */
     private fun agentActions(all: List<AgentChoice>, then: (String) -> Unit): List<AnAction> {
         fun one(a: AgentChoice) = act(a.name + if (a.note.isEmpty()) "" else "  (${a.note})") { then(a.key) }
@@ -153,7 +153,7 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
         node(root) { it.room == at.room && it.seat?.handle == handle }?.let { mark(it) }
         rooms.reveal(at.room, handle)
     }
-    private fun sure(title: String, text: String, yes: String) = MessageDialogBuilder.yesNo(title, text).yesText(yes).noText("Cancel").ask(project)
+    private fun sure(title: String, text: String, yes: String) = MessageDialogBuilder.yesNo(words(title), words(text)).yesText(yes).noText("Cancel").ask(project)
     /** What an agent did stays in the chat, so only one that is working is worth a question. */
     fun remove(i: Item, ask: Boolean = true) {
         val s = i.room.source.state(); val busy = { h: String -> s.seat(h)?.let { s.status(it).mood in setOf(Mood.WORKING, Mood.TALKING, Mood.ASKING) } == true }

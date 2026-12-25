@@ -45,7 +45,7 @@ class Rehearsal(private val flag: String = "quiet", count: Int = 4, from: Double
         listeners += listener; Disposer.register(parent) { listeners -= listener }; wake()
     }
 
-    override fun say(text: String, to: String?) {
+    override fun say(text: String, to: String?, failed: () -> Unit) {
         val target = to ?: Regex("@(\\w+)").find(text)?.groupValues?.get(1)?.lowercase()?.takeIf { h -> team.any { it.handle == h } }
         said += ChatLine("u${ids++}", at(minute), null, text, target)
         said += ChatLine("u${ids++}", at(minute), "trio", "These are pretend agents, so nobody answers.", target)

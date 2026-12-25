@@ -37,6 +37,7 @@ class Driver : ProjectActivity {
         val word = line.substringBefore(' ')
         val rest = line.substringAfter(' ', "")
         if (word == "wait") { delay(rest.toLong()); return "ok" }
+        if (word == "attack") return Attack(project, rest.substringBefore(' ').toInt()).run(rest.substringAfter(' ').toInt())
         return withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
             when (word) {
                 "size" -> { val (w, h) = rest.split(" ").map { it.toInt() }; WindowManager.getInstance().getFrame(project)!!.apply { extendedState = 0; setSize(w, h) }; "ok" }

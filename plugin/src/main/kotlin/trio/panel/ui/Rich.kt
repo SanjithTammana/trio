@@ -28,7 +28,7 @@ class Rich(private val project: Project, private val text: String) : JTextPane()
         isOpaque = false; isEditable = false; isFocusable = false; border = JBUI.Borders.empty(); margin = JBUI.emptyInsets(); highlighter = null
         for (s in Marks.read(text)) { val at = document.length; document.insertString(at, s.text, look(s)); s.link?.let { links += at until document.length to it } }
         val mouse = object : MouseAdapter() {
-            override fun mouseMoved(e: MouseEvent) { cursor = Cursor.getPredefinedCursor(if (link(e) != null) Cursor.HAND_CURSOR else Cursor.DEFAULT_CURSOR); toolTipText = link(e) }
+            override fun mouseMoved(e: MouseEvent) { cursor = Cursor.getPredefinedCursor(if (link(e) != null) Cursor.HAND_CURSOR else Cursor.DEFAULT_CURSOR); toolTipText = tip(link(e)) }
             override fun mouseClicked(e: MouseEvent) { if (e.button == MouseEvent.BUTTON1) link(e)?.let(::go) }
             override fun mousePressed(e: MouseEvent) = menu(e)
             override fun mouseReleased(e: MouseEvent) = menu(e)
@@ -41,12 +41,18 @@ class Rich(private val project: Project, private val text: String) : JTextPane()
         if (s.bold) StyleConstants.setBold(this, true); if (s.link != null) StyleConstants.setUnderline(this, true)
     }
     private fun link(e: MouseEvent): String? { val p = viewToModel2D(e.point); val r = modelToView2D(p) ?: return null; return if (e.x > r.x + px(12) || e.y > r.maxY) null else links.firstOrNull { p in it.first }?.second }
+    /** The path in a link. An agent may write anything there, also a % that means nothing. */
+    private fun plain(to: String) = to.removePrefix("file://").let { if (Regex("/[A-Za-z]:.*").matches(it)) it.drop(1) else it }.let { t -> try { URLDecoder.decode(t.replace("+", "%2B"), Charsets.UTF_8) } catch (_: IllegalArgumentException) { t } }
     private fun go(to: String) {
         if (to.startsWith("https://") || to.startsWith("http://")) { BrowserUtil.browse(to); return }
-        val (path, line) = URLDecoder.decode(to.removePrefix("file:///").replace("+", "%2B"), Charsets.UTF_8).let { t -> Regex("^(.*?)(?:#L|:)(\\d+)$").find(t)?.let { it.groupValues[1] to it.groupValues[2].toInt() - 1 } ?: (t to -1) }
-        val base = LocalFileSystem.getInstance().findFileByPath(project.basePath ?: return) ?: return
-        val f = LocalFileSystem.getInstance().refreshAndFindFileByPath(path) ?: base.findFileByRelativePath(path) ?: return
-        // Only files of this project: what an agent links to is its own choice, not yours.
+        val (path, line) = plain(to).let { t -> Regex("^(.*?)(?:#L|:)(\\d+)$").find(t)?.let { it.groupValues[1] to it.groupValues[2].toInt() - 1 } ?: (t to -1) }
+        // Only files of this project: what an agent links to is its own choice, not yours. Settled before the disk is
+        // touched, since only looking at \\\\computer\\share already signs in there.
+        val root = java.nio.file.Path.of(project.basePath ?: return).normalize()
+        val file = try { root.resolve(path).normalize() } catch (_: java.nio.file.InvalidPathException) { return }
+        if (!file.startsWith(root)) return
+        val base = LocalFileSystem.getInstance().findFileByNioFile(root) ?: return
+        val f = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file) ?: return
         if (!f.isDirectory && VfsUtil.isAncestor(base, f, true)) OpenFileDescriptor(project, f, line, 0).navigate(true)
     }
     private fun menu(e: MouseEvent) { if (e.isPopupTrigger) JPopupMenu().apply { add(JMenuItem("Copy").apply { addActionListener { CopyPasteManager.getInstance().setContents(StringSelection(text)) } }) }.show(this, e.x, e.y) }

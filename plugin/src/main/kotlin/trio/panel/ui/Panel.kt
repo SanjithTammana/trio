@@ -48,7 +48,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
     private val needs = NeedsBar(this)
     private val copy = CopyBar(this)
     private val mode = ModeButton(this, null)
-    private val spent = JLabel().apply { foreground = Look.dim; isVisible = false; toolTipText = "What the agents say this chat cost so far. Some report nothing." }
+    private val spent = Plain().apply { foreground = Look.dim; isVisible = false; toolTipText = "What the agents say this chat cost so far. Some report nothing." }
     private val chat = ChatView(this)
     val team = TeamView(this, saved.tree) { saved.tree = it; fit(); refresh() }
     private val agents = OpenAgents(this)
@@ -78,13 +78,13 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         val right = Flow(true, 8, 36)
         val pretend = source as? Rehearsal
         if (pretend != null) {
-            right.add(JLabel("Pretend agents").apply { foreground = Look.dim })
+            right.add(Plain("Pretend agents").apply { foreground = Look.dim })
             right.add(choice(listOf("4", "8", "16"), pretend.count.toString()) { pretend.cast(it.toInt()) }.also { size = it })
             right.add(tool("Replay", "player-play") { pretend.playing = true; pretend.restart() })
         }
         else { right.add(tool("Stop everybody", "player-stop") { source.stop() }.also { stop = it }); right.add(spent); right.add(mode) }
         right.add(choice(LAYOUTS.values.toList(), LAYOUTS[saved.layout] ?: "Everything") { name -> layout(LAYOUTS.entries.first { it.value == name }.key) })
-        bar.add(JLabel("Trio").apply { font = Look.bold; verticalAlignment = SwingConstants.TOP; border = JBUI.Borders.emptyTop(9) }, BorderLayout.WEST)
+        bar.add(Plain("Trio").apply { font = Look.bold; verticalAlignment = SwingConstants.TOP; border = JBUI.Borders.emptyTop(9) }, BorderLayout.WEST)
         bar.add(right, BorderLayout.CENTER)
         return bar
     }

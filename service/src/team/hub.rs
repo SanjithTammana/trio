@@ -382,6 +382,8 @@ impl Hub {
     }
 
     pub fn save(&self) {
+        // First, so that an older state never lands on top of a newer one.
+        let _writing = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let work: Vec<(Chat, Vec<Line>)> = {
             let mut i = self.lock();
             let idle: Vec<Arc<dyn Agent>> = i.rooms.values_mut().flat_map(|r| r.desks.values_mut()).filter(|d| !d.working && d.queue.is_empty() && d.used.is_some_and(|u| u.elapsed() > IDLE) && d.agent.as_ref().is_some_and(|a| !a.watched())).filter_map(|d| d.agent.take()).collect();
@@ -391,7 +393,6 @@ impl Hub {
                 (r.chat.clone(), lines)
             }).collect()
         };
-        let _writing = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         for (chat, lines) in work {
             if !self.lock().rooms.contains_key(&chat.id) {
                 continue;

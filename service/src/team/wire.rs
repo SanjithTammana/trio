@@ -348,6 +348,10 @@ fn answer(line: &str, out: &Out, hub: &Arc<Hub>) {
     let quit = m["op"] == "quit";
     let r = act(&m, hub);
     let ok = r.is_ok();
+    // What you started or wrote is on the disk before Trio says it has it.
+    if ok && matches!(m["op"].as_str(), Some("new" | "say" | "answer" | "add" | "limit" | "next")) {
+        hub.save();
+    }
     out.send(&match r {
         Ok(v) => json!({ "id": m["id"], "ok": v }),
         Err(e) => json!({ "id": m["id"], "error": e }),

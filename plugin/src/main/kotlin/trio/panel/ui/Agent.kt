@@ -126,21 +126,21 @@ class HoverCard(private val host: Host) {
         val now = s.status(a); val log = s.thread(a, host.source.journal(a.handle))
         b.add(JPanel(BorderLayout(px(8), 0)).apply {
             isOpaque = false
-            add(JLabel(a.name, SeatIcon(host, a, 18), SwingConstants.LEFT).apply { font = Look.bold; iconTextGap = px(7) }, BorderLayout.WEST)
-            add(JLabel(a.provider).apply { foreground = Look.dim }, BorderLayout.CENTER)
-            add(JLabel(usageText(a)).apply { foreground = Look.dim; if ((a.usageLeft ?: 100) < 15) { font = Look.bold; foreground = Look.ink } }, BorderLayout.EAST)
+            add(Plain(a.name, SeatIcon(host, a, 18), SwingConstants.LEFT).apply { font = Look.bold; iconTextGap = px(7) }, BorderLayout.WEST)
+            add(Plain(a.provider).apply { foreground = Look.dim }, BorderLayout.CENTER)
+            add(Plain(usageText(a)).apply { foreground = Look.dim; if ((a.usageLeft ?: 100) < 15) { font = Look.bold; foreground = Look.ink } }, BorderLayout.EAST)
         })
         val asking = s.asks.firstOrNull { it.seat == a.handle && it.answeredAt == null }
         fun part(name: String, text: String, color: Color = Look.ink) {
-            b.add(JLabel(name).apply { font = Look.small; foreground = Look.dim; border = JBUI.Borders.emptyTop(5) }); b.add(Words(text, color = color))
+            b.add(Plain(name).apply { font = Look.small; foreground = Look.dim; border = JBUI.Borders.emptyTop(5) }); b.add(Words(text, color = color))
         }
         val task = s.tasks.lastOrNull { it.seat == a.handle && it.startedAt != null } ?: s.tasks.lastOrNull { it.seat == a.handle }
         part("Task", task?.goal?.replaceFirstChar { it.uppercase() } ?: "None yet")
         if (asking != null) part("Needs you", "! Wants to run: ${asking.command}", Look.ask) else part("Now", now.text.replaceFirstChar { it.uppercase() })
         val steps = log.mapNotNull { when (it) { is Entry.Step -> it.text to it.ok; is Entry.Loop -> "${it.text}, ${it.count} times" to it.ok; else -> null } }.takeLast(3)
         if (steps.isNotEmpty()) {
-            b.add(JLabel("Last steps").apply { font = Look.small; foreground = Look.dim; border = JBUI.Borders.emptyTop(5) })
-            for ((t, ok) in steps) b.add(JLabel(t, Mark(if (ok == null) "point" else if (ok) "check" else "x", 14), SwingConstants.LEFT).apply { iconTextGap = px(5); minimumSize = Dimension(0, 0) })
+            b.add(Plain("Last steps").apply { font = Look.small; foreground = Look.dim; border = JBUI.Borders.emptyTop(5) })
+            for ((t, ok) in steps) b.add(Plain(t, Mark(if (ok == null) "point" else if (ok) "check" else "x", 14), SwingConstants.LEFT).apply { iconTextGap = px(5); minimumSize = Dimension(0, 0) })
         }
         log.filterIsInstance<Entry.Message>().lastOrNull { it.from == a.handle }?.let { part("Last message", it.text) }
     }

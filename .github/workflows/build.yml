@@ -97,9 +97,53 @@ jobs:
           path: plugin/build/distributions/*
           if-no-files-found: error
 
+  # Everything in the window that can be clicked or typed into, in any order, in a real IDE with pretend agents.
+  window:
+    needs: service
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: programs
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Build the plugin with its test driver
+        working-directory: plugin
+        run: |
+          list=""; for d in ../programs/*/; do k=$(basename "$d"); f=$(ls "$d"trio*); list="$list;$k=$(pwd -W 2>/dev/null || pwd)/$f"; done
+          chmod +x gradlew
+          ./gradlew buildPlugin whereIde -q -Pcheck "-PtrioPrograms=${list#;}" -PideHome= --no-configuration-cache | tee where.txt
+      - name: Attack the window
+        working-directory: plugin
+        run: |
+          ide=$(tail -1 where.txt); screen=""; [[ "$RUNNER_OS" == Linux ]] && screen="xvfb-run -a -s '-screen 0 1920x1200x24'"
+          bad=0; for seed in 101 102; do eval $screen node tools/attack.mjs --ide '"$ide"' --seed $seed --seconds 60 || bad=1; done; exit $bad
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: window-${{ matrix.os }}
+          path: |
+            plugin/build/attack/*/*.png
+            plugin/build/attack/*/log/idea.log
+            plugin/build/attack/*/out.txt
+
   release:
     if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-    needs: plugin
+    needs: [plugin, window]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

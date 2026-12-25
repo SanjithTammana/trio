@@ -51,6 +51,9 @@ tasks.named<org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask>("pr
 
 tasks.test { useJUnitPlatform() }
 
+// Where the IDE is that this is built against, for tools/attack.mjs.
+tasks.register("whereIde") { val at = intellijPlatform.platformPath.toString(); doLast { println(at) } }
+
 // Test driver for the sandbox. Left out of normal builds.
 val check = providers.gradleProperty("check").isPresent
 if (check) sourceSets.main { kotlin.srcDir("src/check/kotlin") }

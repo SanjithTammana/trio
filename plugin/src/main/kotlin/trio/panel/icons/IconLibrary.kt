@@ -28,7 +28,7 @@ object IconLibrary {
 
     /** Every word must match the name or a search word. Whole-name matches come first, then names that start with it. */
     fun search(text: String): List<Entry> {
-        val words = text.lowercase().split(' ', '-').filter { it.isNotBlank() }
+        val words = text.take(80).lowercase().split(' ', '-').filter { it.isNotBlank() }.distinct().take(6)
         if (words.isEmpty()) return all
         fun rank(e: Entry): Int? {
             var sum = 0

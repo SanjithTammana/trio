@@ -73,7 +73,7 @@ class TrioRooms(private val project: Project) : Disposable {
     private fun named(r: Room, seat: String) = r.source.state().seat(seat.removeSuffix(TERMINAL))?.name?.let { if (seat.endsWith(TERMINAL)) "$it: terminal" else it }.orEmpty()
     /** Closes what shows a chat that no longer exists. */
     private fun drop(r: Room) { val m = FileEditorManager.getInstance(project); m.openFiles.filter { (it as? TrioFile)?.chat == r.id }.forEach { m.closeFile(it) }; (r.source as? Disposable)?.let { Disposer.dispose(it) } }
-    private fun say(problem: String) = Messages.showErrorDialog(project, problem, "Trio")
+    private fun say(problem: String) = Messages.showErrorDialog(project, trio.panel.ui.words(problem), "Trio")
 
     fun onChange(parent: Disposable, f: () -> Unit) { listeners += f; Disposer.register(parent) { listeners -= f } }
 
@@ -98,7 +98,7 @@ class TrioRooms(private val project: Project) : Disposable {
         engine.ask("delete", "chat" to room.id, "force" to evenSo).whenComplete { _, e -> ApplicationManager.getApplication().invokeLater({ if (e != null) {
             val why = (e.cause ?: e).message ?: "Trio could not remove the chat"
             // Work that exists nowhere else is only thrown away when you say so.
-            if (evenSo || !why.startsWith("Its copy")) say(why) else if (Messages.showDialog(project, "$why It is lost if you remove the chat.", "Throw Away the Copy?", arrayOf("Remove Anyway", "Keep the Chat"), 1, Messages.getWarningIcon()) == 0) delete(room, true)
+            if (evenSo || !why.startsWith("Its copy")) say(why) else if (Messages.showDialog(project, "${trio.panel.ui.words(why)} It is lost if you remove the chat.", "Throw Away the Copy?", arrayOf("Remove Anyway", "Keep the Chat"), 1, Messages.getWarningIcon()) == 0) delete(room, true)
         } else if (room in all) { all = all - room; drop(room); changed() } }, project.disposed) }
     }
 

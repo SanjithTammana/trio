@@ -4,7 +4,7 @@ import fs from 'node:fs'; import net from 'node:net'; import os from 'node:os'; 
 const EXE = path.resolve(process.argv[2]); const here = import.meta.dirname.replaceAll('\\', '/');
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'trio-mcp-')); const bin = path.join(home, 'bin'), cc = path.join(home, 'cc'), dir = path.join(home, 'work'); for (const d of [bin, cc, dir]) fs.mkdirSync(d);
 fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'claude.cmd' : 'claude'), process.platform === 'win32' ? `@node "${here}/fake-claude.mjs" %*\r\n` : `#!/bin/sh\nexec node "${here}/fake-claude.mjs" "$@"\n`, { mode: 0o755 });
-const P = Object.keys(process.env).find((k) => k.toLowerCase() === 'path'); process.env[P] = bin + path.delimiter + process.env[P]; process.env.TRIO_HOME = home; process.env.CLAUDE_CONFIG_DIR = cc; process.env.MY_KEY = 'secret-1'; delete process.env.NOT_SET;
+const P = Object.keys(process.env).find((k) => k.toLowerCase() === 'path'); process.env[P] = bin + path.delimiter + process.env[P]; process.env.TRIO_HOME = home; process.env.CLAUDE_CONFIG_DIR = cc; process.env.MY_KEY = 'secret-1'; process.env.USERPROFILE = process.env.HOME = home; process.env.CODEX_HOME = path.join(home, '.codex'); delete process.env.NOT_SET;
 const FAKE = `node ${here}/fake-agent.mjs`; const server = (...a) => ({ command: 'node', args: [`${here}/fake-server.mjs`, ...a] });
 let failed = 0; const check = (name, ok, seen) => { console.log(ok ? 'PASS' : 'FAIL', name, ok ? '' : (JSON.stringify(seen) ?? '').slice(0, 900)); if (!ok) failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -13,6 +13,9 @@ const put = (f, mcpServers) => fs.writeFileSync(f, JSON.stringify({ mcpServers }
 put(mine, { docs: { ...server(), env: { KEY: '${MY_KEY}', N: 5 } }, web: { url: 'https://example.com/mcp', headers: { Authorization: 'Bearer ${MY_KEY}' } }, 'trio__x': server(), 'bad name': server(), gone: { command: 'no-such-program' }, unset: { command: 'node', args: ['${NOT_SET}'] }, odd: 7 });
 put(theirs, { docs: server('exits'), repo: server() });
 fs.writeFileSync(path.join(cc, '.claude.json'), JSON.stringify({ mcpServers: { notes: server() }, projects: { [dir.replaceAll('\\', '/')]: { mcpServers: { here: server() } }, 'C:/other': { mcpServers: { other: server() } } } }));
+for (const d of ['.codex', '.cursor', '.gemini/config/plugins/mail']) fs.mkdirSync(path.join(home, d), { recursive: true });
+fs.writeFileSync(path.join(home, '.codex', 'config.toml'), `model = "x"\n[mcp_servers.books]\ncommand = "node"\nargs = ["${here}/fake-server.mjs"]\nstartup_timeout_sec = 60\n[mcp_servers.books.env]\nK = "secret-1"\n[mcp_servers.off]\ncommand = "node"\nenabled = false\n[mcp_servers.far]\nurl = "https://example.com/far"\nbearer_token_env_var = "MY_KEY"\n[mcp_servers.placed]\ncommand = "node"\ncwd = "x"\n`);
+put(path.join(home, '.gemini/config/plugins/mail/mcp_config.json'), { mail: { serverUrl: 'https://example.com/mail' } }); put(path.join(home, '.cursor/mcp.json'), { cur: server() });
 const s = JSON.parse(execFileSync(EXE, ['team', 'ensure'], { encoding: 'utf8' }));
 const c = net.connect(s.port, '127.0.0.1'); let id = 0; const w = new Map(); c.on('error', () => {}); c.write(JSON.stringify({ token: s.token, as: 'panel' }) + '\n');
 readline.createInterface({ input: c }).on('line', (l) => { const m = JSON.parse(l); w.get(m.id)?.(m); }).on('error', () => {});
@@ -25,6 +28,7 @@ const names = (a) => (Array.isArray(a) ? a.map((x) => x.name).sort().join() : a)
 
 const all = await list(); const by = (n) => all.find((t) => t.name === n);
 check('all four lists are found, and only this project', ['docs', 'web', 'repo', 'notes', 'here'].every(by) && !by('other'), all.map((t) => t.from + ':' + t.name));
+check('so are those of Codex, Antigravity and Cursor', by('books')?.from === 'codex' && !by('off') && by('far')?.problem === null && by('placed')?.problem.includes('folder') && by('mail')?.from === 'antigravity' && by('mail').problem === null && by('cur')?.from === 'cursor', all.map((t) => [t.from, t.name, t.problem]));
 check('nothing is on before you say so', all.every((t) => !t.on)); check('no key is shown', !JSON.stringify(all).includes('secret-1') && !JSON.stringify(all).includes('"def"'));
 check('what cannot work says why', by('gone').problem.includes('not found') && by('unset').problem.includes('NOT_SET') && by('odd').problem && by('bad name').problem && by('trio__x').problem, all.map((t) => t.problem));
 check('a server that poses as Trio is refused', (await fails(use('trio__x')))?.includes('Rename'));
@@ -52,7 +56,8 @@ await call('session/set_config_option', { sessionId: result.sessionId, configId:
 got = await ask(result.sessionId); check('what the editor hands over is used, but never as Trio', names(got) === 'docs,fromair,notes', got);
 const disk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? disk(path.join(d, e.name)) : [path.join(d, e.name)])); const leaks = disk(path.join(home, 'team')).filter((f) => f.endsWith('chat.json') || f.endsWith('tools.json')).filter((f) => /command.*secret-2|fromair.*secret-2/.test(fs.readFileSync(f, 'utf8')) && !fs.readFileSync(f, 'utf8').includes('Tools: ')); check('and its keys are not kept', !leaks.length, leaks); p.kill();
 // Damaged lists.
-fs.writeFileSync(theirs, '{"mcpServers": {'); fs.writeFileSync(path.join(cc, '.claude.json'), '[]'); const x = await op('tools', { cwd: dir }); check('a damaged list is named, the others still count', x.wrong.length === 1 && x.wrong[0].includes('.mcp.json') && x.tools.length === 2, x);
-fs.writeFileSync(mine, '\ufeff{"mcpServers":[1,2]}'); check('and an odd one is empty', (await op('tools', { cwd: dir })).tools.length === 0); check('a chat still works', names(await ask(await op('new', { cwd: dir, agent: FAKE, mode: 'auto' }))) === '');
+const old = (t) => ['yours', 'project', 'claude'].includes(t.from); fs.writeFileSync(path.join(home, '.codex', 'config.toml'), 'key = "secret-3'); const y = await op('tools', { cwd: dir }); check('a damaged list of Codex is named without showing a key', y.wrong.length === 1 && y.wrong[0].includes('config.toml') && !y.wrong[0].includes('secret-3'), y.wrong); fs.rmSync(path.join(home, '.codex', 'config.toml'));
+fs.writeFileSync(theirs, '{"mcpServers": {'); fs.writeFileSync(path.join(cc, '.claude.json'), '[]'); const x = await op('tools', { cwd: dir }); check('a damaged list is named, the others still count', x.wrong.length === 1 && x.wrong[0].includes('.mcp.json') && x.tools.filter(old).length === 2, x);
+fs.writeFileSync(mine, '\ufeff{"mcpServers":[1,2]}'); check('and an odd one is empty', (await op('tools', { cwd: dir })).tools.filter(old).length === 0); check('a chat still works', names(await ask(await op('new', { cwd: dir, agent: FAKE, mode: 'auto' }))) === '');
 await fails(op('stop', { chat: cl })); for (let i = 0; i < 25 && (await op('quit').then(() => false, (e) => e.message.includes('working'))); i++) await sleep(200); c.destroy(); await sleep(400); try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* still held */ }
 console.log(failed ? `${failed} failed` : 'all passed'); process.exit(failed ? 1 : 0);

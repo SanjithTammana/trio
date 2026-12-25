@@ -19,7 +19,7 @@ flowchart LR
 | Agent | What it needs |
 |---|---|
 | Codex, OpenCode, Antigravity, and others | Your own sign-in in that agent. Trio downloads the ones you do not have when you first pick them |
-| Claude Code | Installed and signed in by you. It runs unchanged in a terminal tab; the first time in a folder it asks there whether you trust it |
+| Claude Code | Installed and signed in by you. It runs unchanged in a terminal tab, under your own account; the first time in a folder it asks there whether you trust it. If `ANTHROPIC_API_KEY` is set, it bills that key and not your plan. With such a key you can also pick **Claude Agent**, which needs no terminal |
 
 ## Do
 | To | Do this |
@@ -42,7 +42,7 @@ flowchart LR
 |---|---|
 | Yours | **Edit Your List** (`~/.trio/team/mcp.json`) |
 | The project | `.mcp.json` in its folder |
-| Claude Code | Its own list; tick one to share it with the other agents |
+| Claude Code, Codex, Antigravity, Cursor | Their own lists. **Use** shares a server with the whole team; the agent it came from has it anyway |
 | Air | What Air hands to a chat is used in that chat |
 
 ```json
@@ -54,7 +54,7 @@ flowchart LR
 
 - **Nothing runs before you click Use.** If a server's command or address changes later, Trio asks again.
 - An agent that only reads gets none of them: Trio cannot tell which tools change something.
-- **Connectors you added in Claude** (Gmail, Notion and so on) work in Claude Code's seat only, under your Claude sign-in. For the other agents, add the service's own MCP server.
+- **Connectors of an account** (Gmail, Notion and so on, added in Claude, ChatGPT or another service) belong to that sign-in, so only that agent can have them, when its own program offers them. For the whole team, add the service's own MCP server.
 - A service that wants you to sign in: each agent does that itself. For one that cannot, `mcp-remote` can sign in for it: `"command": "npx", "args": ["-y", "mcp-remote", "https://…"]`.
 - Not every agent takes a server at a web address. Its chat says so, and it goes on without.
 
@@ -66,6 +66,7 @@ flowchart LR
 - **Alerts** are in Settings > Notifications > Trio.
 - A new mode holds from the agent's next turn on; Read only is kept by Trio at once.
 - One agent at a time changes files in a folder. The others wait or read.
+- **Claude Code on a Pro or Max plan:** Trio types messages into your own Claude Code, also those of other agents. Anthropic's published rules do not name that case; for tools like this they prefer an API key.
 - Dollars are what agents report. Codex and Claude Code in its terminal report none; the turn limit always works.
 - Files over 10 MB and files Git ignores are not in undo.
 - A removed chat is kept 30 days in `~/.trio/team/removed`.

@@ -34,7 +34,7 @@ impl Hub {
         // One that only reads gets none: Trio cannot tell which of their tools change something.
         if s.mode != super::modes::READ {
             let given = self.handed(chat);
-            let more = if s.agent == super::claude::KEY { vec![json!({ "claude": super::mcp::claude(&cwd, &given) })] } else { super::mcp::acp(&cwd, &given) };
+            let more = if s.agent == super::claude::KEY { vec![json!({ "claude": super::mcp::claude(&cwd, &given) })] } else { super::mcp::acp(&s.agent, &cwd, &given) };
             tools.as_array_mut().into_iter().for_each(|t| t.extend(more.clone()));
         }
         let got = a.clone().session(s.session.as_deref(), tools, s.model.as_deref()).inspect_err(|_| a.stop())?;

@@ -43,9 +43,10 @@ class Attached(private val field: JTextField, private val send: (String, (String
     private fun took(line: String) { lines += line; draw() }
     private fun draw() {
         row.removeAll(); isVisible = lines.isNotEmpty()
-        for (l in lines) row.add(JButton(l.substringAfterLast('/').substringAfterLast('\\').replace(Regex("^\\d{8}-\\d{6}-(\\d+-)?"), ""), Mark("x", 12)).apply { isOpaque = false; horizontalTextPosition = SwingConstants.LEFT; toolTipText = "Leave it out"; font = Look.small; addActionListener { lines -= l; draw() } })
+        for (l in lines) row.add(JButton(l.substringAfterLast('/').substringAfterLast('\\').replace(Regex("^\\d{8}-\\d{6}-(\\d+-)?"), ""), Mark("x", 12)).apply { val name = text; text = ""; noHtml(); text = name; isOpaque = false; horizontalTextPosition = SwingConstants.LEFT; toolTipText = "Leave it out"; font = Look.small; addActionListener { lines -= l; draw() } })
         parent?.let { it.revalidate(); it.repaint() }
     }
-    /** [text] with the files named below it. Empties the list. */
-    fun with(text: String): String = (listOf(text) + lines).filter { it.isNotEmpty() }.joinToString("\n\n").also { lines.clear(); draw() }
+    /** The lines that name the files. Empties the list. */
+    fun take(): List<String> = lines.toList().also { lines.clear(); draw() }
+    fun give(back: List<String>) { lines.addAll(0, back); draw() }
 }

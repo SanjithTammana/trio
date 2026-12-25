@@ -39,7 +39,8 @@ class Alerts(private val project: Project, private val rooms: TrioRooms) {
         k.clear { key -> key.startsWith("ask") && now.asks.none { it.answeredAt == null && "ask" + it.id == key } || key.startsWith("look") && now.seats.none { it.look && "look" + it.handle == key } }
         val active = WindowManager.getInstance().getFrame(project)?.isActive == true
         if (active && rooms.front() == room) return
-        for (a in news) tell(room, k, a, active)
+        // One at a time for each chat: the most urgent. The rest is in the chat, and a pile of them helps nobody.
+        val a = news.firstOrNull() ?: return; k.clear { true }; tell(room, k, a, active)
     }
 
     private fun tell(room: Room, k: Known, a: Alert, active: Boolean) {

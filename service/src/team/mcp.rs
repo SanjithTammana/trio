@@ -1,5 +1,5 @@
-//! Tool servers (MCP) for the whole team: yours, the project's, Claude Code's, and what your editor
-//! hands over. Trio passes them on and keeps no copy of any key.
+//! Tool servers (MCP) for the whole team: yours, the project's, those in the settings of Claude Code,
+//! Codex, Antigravity and Cursor, and what your editor hands over. Trio passes them on and keeps no copy of any key.
 //!
 //! A server is a program somebody wrote, so none is used before you say yes to exactly that one: a
 //! changed command, address or variable asks again. One that only reads gets none, for Trio cannot
@@ -47,6 +47,50 @@ fn claude_file() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(crate::base::paths::home).map(|d| d.join(".claude.json"))
 }
 
+/// Codex's own list, in the words the others use.
+fn codex() -> Result<Value, String> {
+    let Some(file) = std::env::var_os("CODEX_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| crate::base::paths::home().map(|h| h.join(".codex"))).map(|d| d.join("config.toml")) else { return Ok(Value::Null) };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Null),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    // The error of the reader would quote the line, and a key may stand in it.
+    let all: Value = toml::from_str(&text).map_err(|_| format!("{} cannot be read", file.display()))?;
+    let one = |d: &Value| {
+        let mut d = d.clone();
+        let mut heads = d["http_headers"].as_object().cloned().unwrap_or_default();
+        heads.extend(d["env_http_headers"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), json!(format!("${{{}}}", v.as_str()?))))));
+        if let Some(v) = d["bearer_token_env_var"].as_str() {
+            heads.insert("Authorization".into(), json!(format!("Bearer ${{{v}}}")));
+        }
+        if d["url"].is_string() {
+            d["headers"] = Value::Object(heads);
+        }
+        // Nothing but what every agent knows. Its own folder is one thing only Codex can give it.
+        let folder = d["cwd"].is_string();
+        if let Some(o) = d.as_object_mut() {
+            o.retain(|k, _| ["command", "args", "env", "url", "headers"].contains(&k.as_str()));
+            if folder { o.insert("folder".into(), json!(true)); }
+        }
+        d
+    };
+    Ok(Value::Object(all["mcp_servers"].as_object().into_iter().flatten().filter(|(_, d)| d["enabled"] != false).map(|(n, d)| (n.clone(), one(d))).collect()))
+}
+
+/// Where Antigravity keeps its list, and one for each plugin it has.
+fn antigravity() -> Vec<PathBuf> {
+    let Some(home) = crate::base::paths::home().map(|h| h.join(".gemini")) else { return Vec::new() };
+    let mut plugins: Vec<PathBuf> = std::fs::read_dir(home.join("config").join("plugins")).into_iter().flatten().flatten().map(|d| d.path().join("mcp_config.json")).filter(|f| f.is_file()).collect();
+    plugins.sort();
+    [home.join("config").join("mcp_config.json"), home.join("antigravity").join("mcp_config.json")].into_iter().chain(plugins).collect()
+}
+
+/// The list an agent reads by itself, so that it does not get those servers twice.
+fn itself(agent: &str) -> &'static str {
+    match agent { super::claude::KEY => "claude", "codex-acp" => "codex", "antigravity-acp" => "antigravity", "cursor" => "cursor", _ => "" }
+}
+
 fn same_folder(a: &str, b: &str) -> bool {
     let f = |s: &str| { let s = s.replace('\\', "/"); let s = s.trim_end_matches('/'); if cfg!(windows) { s.to_lowercase() } else { s.to_string() } };
     f(a) == f(b)
@@ -83,6 +127,9 @@ fn ready(name: &str, def: &Value) -> Result<Value, String> {
         }
         let kind = if def["type"] == "sse" { "sse" } else { "http" };
         return Ok(json!({ "type": kind, "name": name, "url": url, "headers": pairs(&def["headers"]).map_err(unset)? }));
+    }
+    if def["folder"] == true {
+        return Err("It has to start in a folder of its own, which only Codex can do".into());
     }
     let command = fill(def["command"].as_str().filter(|c| !c.trim().is_empty()).ok_or("It has no command and no address")?).map_err(unset)?;
     let program = if Path::new(&command).is_absolute() { Some(PathBuf::from(&command)).filter(|p| p.is_file()) } else { crate::agents::registry::which(&command) };
@@ -124,6 +171,12 @@ pub fn look(cwd: &str) -> Result<(Vec<Tool>, Vec<String>), String> {
     for (p, v) in claude["projects"].as_object().into_iter().flatten().filter(|(p, _)| same_folder(p, cwd)) {
         take("claude", p, &v["mcpServers"]);
     }
+    for f in antigravity() {
+        take("antigravity", &f.to_string_lossy(), &from(Some(f.clone()))["mcpServers"]);
+    }
+    take("cursor", "", &from(crate::base::paths::home().map(|h| h.join(".cursor").join("mcp.json")))["mcpServers"]);
+    let codex = codex().unwrap_or_else(|e| { wrong.push(e); Value::Null });
+    take("codex", "", &codex);
     Ok((out, wrong))
 }
 
@@ -145,15 +198,16 @@ fn chosen(cwd: &str, given: &[Value]) -> Vec<(Option<&'static str>, String, Valu
     out
 }
 
-/// For an agent over ACP. `given`: what the editor handed over, in that form already.
-pub fn acp(cwd: &str, given: &[Value]) -> Vec<Value> {
-    chosen(cwd, given).into_iter().filter_map(|(from, name, def)| if from.is_none() { Some(def) } else { ready(&name, &def).ok() }).collect()
+/// For `agent`, over ACP. `given`: what the editor handed over, in that form already.
+pub fn acp(agent: &str, cwd: &str, given: &[Value]) -> Vec<Value> {
+    let own = itself(agent);
+    chosen(cwd, given).into_iter().filter(|(from, ..)| *from != Some(own)).filter_map(|(from, name, def)| if from.is_none() { Some(def) } else { ready(&name, &def).ok() }).collect()
 }
 
 /// For Claude Code, which reads its own list and fills in variables itself: so no key is written down.
 pub fn claude(cwd: &str, given: &[Value]) -> Map<String, Value> {
     let list = |v: &Value| -> Map<String, Value> { v.as_array().into_iter().flatten().filter_map(|e| Some((e["name"].as_str()?.to_string(), e["value"].clone()))).collect() };
-    chosen(cwd, given).into_iter().filter(|(from, ..)| *from != Some("claude")).map(|(from, name, mut d)| {
+    chosen(cwd, given).into_iter().filter(|(from, ..)| *from != Some(itself(super::claude::KEY))).map(|(from, name, mut d)| {
         if from.is_none() {
             d = if d["url"].is_string() { json!({ "type": d["type"].as_str().unwrap_or("http"), "url": d["url"], "headers": list(&d["headers"]) }) } else { json!({ "command": d["command"], "args": d["args"], "env": list(&d["env"]) }) };
         } else if d["url"].is_string() && !d["type"].is_string() {

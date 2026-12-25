@@ -56,6 +56,20 @@ class Mark(private val glyph: Glyph, private val size: Int = 16, private val wei
     override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) = glyph.paint(g as Graphics2D, x.toDouble(), y.toDouble(), iconWidth.toDouble(), color ?: if (c?.isEnabled == false) Look.dim else c?.foreground ?: Look.ink, weight)
 }
 
+/** A label that shows its text as it is. Swing takes text that starts with `<html>` for a page, and much of what is shown here is written by agents. */
+open class Plain(text: String? = "", icon: Icon? = null, align: Int = SwingConstants.LEADING) : JLabel() {
+    constructor(text: String, align: Int) : this(text, null, align)
+    constructor(icon: Icon?) : this("", icon)
+    init { noHtml(); this.text = text; this.icon = icon; horizontalAlignment = align }
+}
+fun JComponent.noHtml() = putClientProperty("html.disable", true)
+/** A tooltip is always a page, so the text for one is escaped. */
+fun tip(text: String?, most: Int = 3000): String? = text?.takeIf { it.isNotEmpty() }?.let { "<html>" + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(shown(if (it.length > most) it.take(most) + "…" else it)).replace("\n", "<br>") }
+/** For menus and dialogs, which take a page too and have no switch for it. */
+fun words(text: String) = text.replace("<html", "‹html", true)
+/** Letters that turn text around or hide in it would let a command look like another one. They are shown as a box. */
+fun shown(text: String) = text.map { c -> if (c == '\n' || c == '\t' || !c.isISOControl() && c !in '\u200B'..'\u200F' && c !in '\u202A'..'\u202E' && c !in '\u2060'..'\u206F' && c != '\uFEFF') c else '\u25A1' }.joinToString("")
+
 /** Stacks children top to bottom at full width. Text children wrap to that width. */
 class Column(private val gap: Int = 0) : JPanel(null), Scrollable {
     init {
@@ -122,7 +136,7 @@ class Title(text: String, vararg right: JComponent) : JPanel(BorderLayout(px(8),
     val left = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false }
     init {
         isOpaque = false; border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(Look.line), JBUI.Borders.empty(0, 10, 0, 6))
-        add(JLabel(text).apply { font = Look.bold }, BorderLayout.WEST)
+        add(Plain(text).apply { font = Look.bold }, BorderLayout.WEST)
         add(centred(*right), BorderLayout.EAST)
     }
     override fun getPreferredSize() = Dimension(super.getPreferredSize().width, px(36))

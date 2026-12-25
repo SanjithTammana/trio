@@ -25,26 +25,38 @@ class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
         drawn = now; row.removeAll(); hot = first != null || look != null
         border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(Look.line), JBUI.Borders.empty(3, 12))
         fun add(c: JComponent) = row.add(c)
-        fun needs() = add(JLabel("Needs you", Mark("alert-circle", 16), SwingConstants.LEFT).apply { font = Look.bold; foreground = Look.ask })
-        if (first == null && look != null) { needs(); add(JLabel("${look.name} waits for you in its terminal")); add(JButton("Open Terminal").apply { isOpaque = false; addActionListener { host.ownTab(look.handle + TERMINAL) } }) }
-        else if (first == null) add(JLabel("Nothing is waiting for you.").apply { foreground = Look.dim })
+        fun needs() = add(Plain("Needs you", Mark("alert-circle", 16), SwingConstants.LEFT).apply { font = Look.bold; foreground = Look.ask })
+        if (first == null && look != null) { needs(); add(Plain("${look.name} waits for you in its terminal")); add(JButton("Open Terminal").apply { isOpaque = false; addActionListener { host.ownTab(look.handle + TERMINAL) } }) }
+        else if (first == null) add(Plain("Nothing is waiting for you.").apply { foreground = Look.dim })
         else {
             needs()
-            add(JLabel("${seat?.name ?: first.seat} " + asks(first.command)))
-            add(Code(Marks.first(first.command, 90)).apply { toolTipText = first.command })
+            add(Plain("${seat?.name ?: first.seat} " + asks(first.command)))
+            val cut = brief(first.command)
+            add(Code(cut).apply { toolTipText = tip(first.command) })
+            if (cut != shown(first.command)) add(JButton("Show All").apply { isOpaque = false; addActionListener { all(this, first.command) } })
             add(JButton("Allow Once").apply { isOpaque = false; addActionListener { host.source.answer(first.id, true) } })
             add(JButton("Reject").apply { isOpaque = false; addActionListener { host.source.answer(first.id, false) } })
-            if (open.size > 1) add(JLabel("${open.size - 1} more").apply { foreground = Look.dim })
+            if (open.size > 1) add(Plain("${open.size - 1} more").apply { foreground = Look.dim })
         }
         row.revalidate(); repaint()
         if (hadFocus) SwingUtilities.invokeLater { requestFocusInWindow() }
     }
 }
 
+/** The first line of a command as it is, and how much more there is. */
+internal fun brief(command: String, most: Int = 90): String {
+    val all = shown(command).lines(); val at = all.indexOfFirst { it.isNotBlank() }.coerceAtLeast(0); val first = all[at].trim(); val more = all.drop(at + 1).count { it.isNotBlank() }
+    return (if (first.length > most) first.take(most) + "…" else first) + if (more == 0) "" else "   and $more more ${if (more == 1) "line" else "lines"}"
+}
+private fun all(at: JComponent, command: String) {
+    val text = JTextArea(shown(command)).apply { isEditable = false; lineWrap = true; font = Look.mono; border = JBUI.Borders.empty(8); caretPosition = 0 }
+    com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createComponentPopupBuilder(JBScrollPane(text).apply { preferredSize = Dimension(px(560), px(260)) }, text).setTitle("All of It").setRequestFocus(true).setResizable(true).setMovable(true).createPopup().showUnderneathOf(at)
+}
+
 /** Trio's own questions are sentences, file work starts with a verb, anything else is a command. */
 internal fun asks(command: String) = if (command.startsWith("Put ") || command.startsWith("Give ") || command.startsWith("Add a ")) "asks" else if (Regex("(Write|Edit|MultiEdit|NotebookEdit|Create|Update|Delete|Move|Read|WebFetch|WebSearch|Fetch) .*").matches(command.lineSequence().first())) "wants to" else "asks to run"
 
-class Code(text: String) : JLabel(text) {
+class Code(text: String) : Plain(text) {
     init { font = Look.mono; border = JBUI.Borders.empty(2, 6) }
     override fun paintComponent(g: Graphics) { val q = Look.smooth(g); q.color = Look.back; q.fillRoundRect(0, 0, width, height, px(6), px(6)); q.dispose(); super.paintComponent(g) }
 }
@@ -75,12 +87,16 @@ class Log<T>(private val make: (T) -> JComponent) : JBScrollPane() {
     fun clear() { shown = emptyList(); column.removeAll() }
 }
 
-class MessageBox(hint: String, name: String, attach: (String, (String) -> Unit) -> Unit, send: (String) -> Unit) : JPanel(BorderLayout(px(6), 0)) {
+class MessageBox(hint: String, name: String, attach: (String, (String) -> Unit) -> Unit, send: (String, () -> Unit) -> Unit) : JPanel(BorderLayout(px(6), 0)) {
     val field = JBTextField().apply { emptyText.text = hint; accessibleContext.accessibleName = name; putClientProperty("StatusVisibleFunction", null) }
     init {
         isOpaque = false; border = JBUI.Borders.compound(JBUI.Borders.customLineTop(Look.line), JBUI.Borders.empty(6, 8))
         val files = Attached(field, attach)
-        val go = { files.with(field.text.trim()).let { if (it.isNotEmpty()) { field.text = ""; send(it) } } }
+        val go = {
+            val typed = field.text; val with = files.take(); val all = (listOf(typed.trim()) + with).filter { it.isNotEmpty() }.joinToString("\n\n")
+            // What did not arrive comes back, unless you wrote something else by then.
+            if (all.isNotEmpty()) { field.text = ""; send(all) { if (field.text.isEmpty()) field.text = typed; files.give(with) } }
+        }
         add(files, BorderLayout.NORTH); add(field, BorderLayout.CENTER); add(centred(TrioPanel.tool("Attach a file", "paperclip") { files.choose() }, TrioPanel.tool("Send", "send", go)), BorderLayout.EAST)
         field.addActionListener { go() }
     }
@@ -105,7 +121,7 @@ class Bubble(host: Host, from: String?, text: String, to: String? = null, active
                     isOpaque = false
                     val name = Name(host, seat); if (active) name.standsFor(host, seat.handle, false)
                     add(name, BorderLayout.WEST)
-                    host.state.seat(to)?.let { add(JLabel("to ${it.name}").apply { foreground = Look.dim; border = JBUI.Borders.emptyLeft(6) }) }
+                    host.state.seat(to)?.let { add(Plain("to ${it.name}").apply { foreground = Look.dim; border = JBUI.Borders.emptyLeft(6) }) }
                 }, BorderLayout.NORTH)
                 add(Rich(host.project, text).apply { border = JBUI.Borders.emptyLeft(23) })
             }
@@ -113,14 +129,14 @@ class Bubble(host: Host, from: String?, text: String, to: String? = null, active
     }
 }
 
-class Name(host: Host, seat: Seat) : JLabel(seat.name, SeatIcon(host, seat), LEFT) { init { font = Look.bold; iconTextGap = px(7) } }
+class Name(host: Host, seat: Seat) : Plain(seat.name, SeatIcon(host, seat), LEFT) { init { font = Look.bold; iconTextGap = px(7) } }
 
 class ChatView(host: Host) : JPanel(BorderLayout()) {
     // What agents tell each other shows its first line here; all of it is in the chat of the one it went to.
     private val log = Log<Any> { if (it is Change) ChangeCard(host, it) else if (it is Done) FinishCard(host, it) else line(host, it as ChatLine) }
     private fun line(host: Host, it: ChatLine): JComponent { val among = it.from != null && host.state.seat(it.to) != null && it.to != it.from; return Bubble(host, it.from, if (among && !host.source.pretend) Marks.first(it.text) else it.text, if (among) it.to else null) }
     private val names = host.icons.onChange(host) { log.clear() }
-    private val box = MessageBox("Message the lead", "Message to the group", host.source::attach) { host.source.say(it) }
+    private val box = MessageBox("Message the lead", "Message to the group", host.source::attach) { it, back -> host.source.say(it, null, back) }
     init {
         isOpaque = false; minimumSize = Dimension(px(120), px(80))
         add(Title("Group chat"), BorderLayout.NORTH); add(log)

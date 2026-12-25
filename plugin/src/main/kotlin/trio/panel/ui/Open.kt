@@ -19,7 +19,7 @@ import javax.swing.*
 /** The agents you opened, side by side, as many as fit. */
 class OpenAgents(private val host: TrioPanel) : JPanel(null) {
     private val panes = LinkedHashMap<String, AgentPane>()
-    private val empty = JLabel("Click an agent to see its chat here.", SwingConstants.CENTER).apply { foreground = Look.dim }
+    private val empty = Plain("Click an agent to see its chat here.", SwingConstants.CENTER).apply { foreground = Look.dim }
     init { isOpaque = false; add(empty); minimumSize = Dimension(px(120), px(80)) }
     fun room() = maxOf(1, (if (width > 0) width else px(700)) / px(260))
 
@@ -49,11 +49,11 @@ class OpenAgents(private val host: TrioPanel) : JPanel(null) {
 class AgentPane(private val host: Host, private val handle: String, closable: Boolean) : JPanel(BorderLayout()) {
     private val open = HashSet<String>()
     private val log = Log<Entry> { view(it) }
-    private val icon = JLabel().apply { font = Look.bold; iconTextGap = px(7) }
-    private val mood = JLabel().apply { foreground = Look.dim; minimumSize = Dimension(0, 0) }
+    private val icon = Plain().apply { font = Look.bold; iconTextGap = px(7) }
+    private val mood = Plain().apply { foreground = Look.dim; minimumSize = Dimension(0, 0) }
     private val mode = ModeButton(host, handle)
     private val term = TrioPanel.tool("Open its terminal", "terminal-2") { host.ownTab(handle + TERMINAL) }
-    val box = MessageBox("Message ${host.state.seat(handle)?.name}", "Message to ${host.state.seat(handle)?.name}", host.source::attach) { host.source.say(it, handle) }
+    val box = MessageBox("Message ${host.state.seat(handle)?.name}", "Message to ${host.state.seat(handle)?.name}", host.source::attach) { it, back -> host.source.say(it, handle, back) }
     init {
         isOpaque = false
         icon.standsFor(host, handle, false)
@@ -80,7 +80,7 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
     }
 
     private fun view(e: Entry): JComponent = when (e) {
-        is Entry.Given -> JPanel(BorderLayout(0, px(1))).apply { isOpaque = false; add(JLabel("Task").apply { font = Look.small; foreground = Look.dim }, BorderLayout.NORTH); add(Words(e.text, Look.bold)) }
+        is Entry.Given -> JPanel(BorderLayout(0, px(1))).apply { isOpaque = false; add(Plain("Task").apply { font = Look.small; foreground = Look.dim }, BorderLayout.NORTH); add(Words(e.text, Look.bold)) }
         is Entry.Message -> if (e.from == handle) Rich(host.project, e.text) else Bubble(host, e.from, e.text)
         is Entry.Step -> StepLine(e.key, if (e.ok == null) "point" else if (e.ok) "check" else "x", e.text, e.detail, e.tool == "edit" && e.detail.lines().size <= 3)
         is Entry.Loop -> StepLine(e.key, if (e.ok == false) "x" else "repeat", "${e.text}, ${e.count} times", e.detail, false)
@@ -89,7 +89,7 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         is Entry.Finished -> line(if (e.ok) "flag" else "x", e.text, Look.ink)
     }
     private fun line(icon: String, text: String, color: Color) = JPanel(BorderLayout(px(7), 0)).apply {
-        isOpaque = false; add(JLabel(Mark(icon, 16, color)).apply { verticalAlignment = SwingConstants.TOP }, BorderLayout.WEST); add(Words(text, color = color))
+        isOpaque = false; add(Plain(Mark(icon, 16, color)).apply { verticalAlignment = SwingConstants.TOP }, BorderLayout.WEST); add(Words(text, color = color))
     }
 
     /** A step. Click, Enter or Space shows its text, output or diff. */
@@ -101,7 +101,7 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
                 override fun paintComponent(g: Graphics) { val q = Look.smooth(g); q.color = Look.raised; q.fillRoundRect(0, 0, width, height, px(6), px(6)); q.dispose() }
             }) }
         }
-        private val arrow = JLabel()
+        private val arrow = Plain()
         private var shut = "-$id" in open || !(openFirst || id in open)
         init {
             isOpaque = false

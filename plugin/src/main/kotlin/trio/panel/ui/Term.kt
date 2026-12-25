@@ -18,7 +18,6 @@ import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import javax.swing.JButton
-import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.SwingConstants
 
@@ -31,7 +30,7 @@ class TerminalTab(private val project: Project, private val room: Room, private 
     var widget: JBTerminalWidget? = null; private set
     init { Disposer.register(parent, this); background = Look.back; connect() }
 
-    private fun say(text: String, again: Boolean) { removeAll(); add(centred(*listOfNotNull<javax.swing.JComponent>(JLabel(text, SwingConstants.CENTER).apply { foreground = Look.dim }, if (again) JButton("Open Again").apply { addActionListener { connect() } } else null).toTypedArray())); revalidate(); repaint() }
+    private fun say(text: String, again: Boolean) { removeAll(); add(centred(*listOfNotNull<javax.swing.JComponent>(Plain(text, SwingConstants.CENTER).apply { foreground = Look.dim }, if (again) JButton("Open Again").apply { addActionListener { connect() } } else null).toTypedArray())); revalidate(); repaint() }
     private fun ui(f: () -> Unit) = ApplicationManager.getApplication().invokeLater({ if (!gone) f() }, project.disposed)
 
     private fun connect() {

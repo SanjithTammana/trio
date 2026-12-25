@@ -19,7 +19,7 @@ interface RoomSource {
     /** The engine's change signal. Called on the UI thread, and may fire more often than the panel redraws. */
     fun onChange(parent: Disposable, listener: () -> Unit)
     /** `POST /api/say`. With [to] it is the same as an `@mention` of that agent. */
-    fun say(text: String, to: String? = null)
+    fun say(text: String, to: String? = null, failed: () -> Unit = {})
     /** Makes a file readable for the team. [then] gets the line that names it in a message. */
     fun attach(path: String, then: (String) -> Unit) = then("Attached file: ${path.replace('\\', '/').substringAfterLast('/')}")
     /** When the team pauses: after so many turns of its own, and after so many dollars (null: never). */
@@ -52,7 +52,7 @@ interface RoomSource {
     /** Takes a change back, or does it again. Without [paths], all of it. */
     fun undo(change: String, paths: List<String>?, again: Boolean) {}
     /** What the chat's own copy has that the project does not, and a name for exactly that state. */
-    fun review(then: (String, List<Changed>) -> Unit) {}
+    fun review(failed: (String) -> Unit = {}, then: (String, List<Changed>) -> Unit) {}
     /** Puts the copy's work, as it was in [state], into the project. */
     fun apply(state: String) {}
     /** A file before and after [change] ("copy": in the project's state and in the copy). Waits, so never on the UI thread. */
