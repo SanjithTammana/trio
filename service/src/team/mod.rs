@@ -8,53 +8,45 @@
 //!   trio acp ┼── service ── chat ───┼── tester ── ACP agent
 //!   tools ──┘        └ saved files  └── …
 //!
-//! Files: `snap` saves states of a folder, `changes` is undo and the chat's own copy, `modes` is what
-//! an agent may do without asking, `stand` who goes on when one runs out, `finish` the summing up. One agent of a chat writes at a time (`run`).
+//! | Folder | |
+//! |---|---|
+//! | here | the chats themselves (`hub`, `room`, `store`), who sits in them (`roster`, `teams`, `choose`) and what each may do (`modes`) |
+//! | `turn` | one turn of one agent, up to who goes on when it runs out. One agent of a chat writes at a time |
+//! | `saved` | states of the files, undo and a chat's own copy |
+//! | `claude` | Claude Code in its terminal |
+//! | `door`, `link` | editors, windows and the agents' tools |
+//! | `mcp` | tool servers of other people |
 //!
 //! Agents start on their first message, not when a chat is opened or listed, and stop when idle.
 
-mod carry;
-mod changes;
+mod acp;
+mod ask;
 mod chat;
 mod choose;
 mod claude;
-mod claude_hooks;
-mod claude_terminal;
-mod claude_words;
-mod clean;
 mod door;
-mod door_options;
 mod files;
-mod finish;
-mod hear;
 mod hub;
-mod limits;
+mod link;
 mod mcp;
-mod mcp_lists;
 mod modes;
-mod reach;
 mod room;
 mod roster;
-mod run;
+mod saved;
 mod seat;
 mod setup;
-mod snap;
-mod stand;
 mod store;
 mod teams;
-mod tools;
-mod window;
-mod wire;
-mod words;
+mod turn;
 
 const USAGE: &str = "usage: trio team ensure | serve | agents | tools --chat <id> --seat <handle> | hook --chat <id> --seat <handle>";
 
 /// `trio team …`
 pub fn cmd(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("serve") => wire::serve(),
+        Some("serve") => link::wire::serve(),
         Some("ensure") => {
-            println!("{}", reach::ensure()?.to_json());
+            println!("{}", link::reach::ensure()?.to_json());
             Ok(())
         }
         Some("agents") => {
@@ -65,12 +57,12 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         }
         Some("tools") => {
             let get = |f: &str| crate::base::text::flag(args, f).ok_or(USAGE.to_string());
-            tools::run(&get("--chat")?, &get("--seat")?)
+            link::tools::run(&get("--chat")?, &get("--seat")?)
         }
         // Claude Code in a terminal reports to its chat. It must never be held up by Trio.
         Some("hook") => {
             let get = |f: &str| crate::base::text::flag(args, f).ok_or(USAGE.to_string());
-            let _ = tools::hook(&get("--chat")?, &get("--seat")?, &get("--pass")?);
+            let _ = link::tools::hook(&get("--chat")?, &get("--seat")?, &get("--pass")?);
             Ok(())
         }
         _ => Err(USAGE.into()),
@@ -79,5 +71,5 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
 
 /// `trio acp`: an editor starts this and talks ACP to it on stdin and stdout.
 pub fn cmd_acp(_: &[String]) -> Result<(), String> {
-    reach::pipe_editor()
+    link::reach::pipe_editor()
 }

@@ -4,39 +4,38 @@
 //! a teammate; when that teammate's turn ends, its last message goes back to whoever gave the work.
 //! A chat has settled when nobody works and nothing is queued.
 
-use super::room::{Note, Room};
-use super::seat::Agent;
-use super::store::{self, Ask, Chat, End, LEAD, Line, Trouble, Wants, now};
-use serde_json::{Value, json};
+use crate::team::room::{Note, Room};
+use crate::team::seat::Agent;
+use crate::team::store::{self, Chat, End, LEAD, Line, Trouble, now};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// Results in a row from one teammate to the same giver with nothing done in between: they talk in circles.
-pub(super) const ONLY_TALK: u32 = 3;
+pub(crate) const ONLY_TALK: u32 = 3;
 /// The longest message a prompt carries whole. The middle of a longer one is left out: errors stand at the end.
-pub(super) const LONGEST: usize = 6000;
+pub(crate) const LONGEST: usize = 6000;
 /// An agent nobody needs is stopped after this, and continued on its next message.
 const IDLE: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Default)]
-pub(super) struct Inner {
-    pub(super) rooms: BTreeMap<String, Room>,
+pub(crate) struct Inner {
+    pub(crate) rooms: BTreeMap<String, Room>,
     ears: Vec<Sender<String>>,
     /// Agents out of usage, in any chat, and until when (epoch seconds). True: it could not start.
-    pub(super) out: HashMap<String, (i64, bool)>,
+    pub(crate) out: HashMap<String, (i64, bool)>,
     /// Tool servers the editor handed to a chat (`mcp`).
-    pub(super) given: HashMap<String, Vec<serde_json::Value>>,
+    pub(crate) given: HashMap<String, Vec<serde_json::Value>>,
     /// Folders in which an undo, or work going into the project, changes files right now (`changes`).
-    pub(super) held: Vec<String>,
+    pub(crate) held: Vec<String>,
 }
 
 pub struct Hub {
     inner: Mutex<Inner>,
-    turned: Condvar,
+    pub(crate) turned: Condvar,
     /// Held while chats are written or taken away.
-    pub(super) saving: Mutex<()>,
+    pub(crate) saving: Mutex<()>,
 }
 
 /// What a door shows: the chat, the lines newer than it had, and the number to ask from next time.
@@ -58,7 +57,7 @@ pub fn same_folder(a: &str, b: &str) -> bool {
 }
 
 /// Whether work in one folder can touch the other: the same one, also through a link, or one inside the other.
-pub(super) fn overlap(a: &str, b: &str) -> bool {
+pub(crate) fn overlap(a: &str, b: &str) -> bool {
     let real = |s: &str| std::fs::canonicalize(s).ok();
     match (real(a), real(b)) {
         (Some(a), Some(b)) => a.starts_with(&b) || b.starts_with(&a),
@@ -120,12 +119,12 @@ impl Hub {
         hub
     }
 
-    pub(super) fn lock(&self) -> MutexGuard<'_, Inner> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Change one chat and tell every door about it.
-    pub(super) fn with<T>(&self, chat: &str, f: impl FnOnce(&mut Room) -> T) -> Option<T> {
+    pub(crate) fn with<T>(&self, chat: &str, f: impl FnOnce(&mut Room) -> T) -> Option<T> {
         let mut i = self.lock();
         let out = f(i.rooms.get_mut(chat)?);
         i.ears.retain(|e| e.send(chat.to_string()).is_ok());
@@ -135,7 +134,7 @@ impl Hub {
     }
 
     /// The same, with the name and folder of every other chat in which somebody changes files now.
-    pub(super) fn with_all<T>(&self, chat: &str, f: impl FnOnce(&mut Room, &[(String, String)], &[String]) -> T) -> Option<T> {
+    pub(crate) fn with_all<T>(&self, chat: &str, f: impl FnOnce(&mut Room, &[(String, String)], &[String]) -> T) -> Option<T> {
         let mut i = self.lock();
         let i = &mut *i;
         let others: Vec<(String, String)> = i
@@ -150,7 +149,7 @@ impl Hub {
         Some(out)
     }
 
-    pub(super) fn tell(&self, chat: &str) {
+    pub(crate) fn tell(&self, chat: &str) {
         self.lock().ears.retain(|e| e.send(chat.to_string()).is_ok());
         self.turned.notify_all();
     }
@@ -274,7 +273,7 @@ impl Hub {
     pub fn give(self: &Arc<Self>, chat: &str, from: &str, to: &str, text: &str) -> Result<String, String> {
         // Who may only read cannot have somebody else write for it, unless the person says so.
         let around = |r: &Room| {
-            let reads = |h: &str| r.chat.seat(h).is_some_and(|s| s.mode == super::modes::READ);
+            let reads = |h: &str| r.chat.seat(h).is_some_and(|s| s.mode == crate::team::modes::READ);
             reads(from) && !reads(to)
         };
         let asks = self.with(chat, |r| r.may_give(from, to).map(|_| around(r))).ok_or("That chat is gone")??;
@@ -298,14 +297,14 @@ impl Hub {
     }
 
     /// Start the seat's next turn if it is free and something waits for it.
-    pub(super) fn pump(self: &Arc<Self>, chat: &str, seat: &str) {
+    pub(crate) fn pump(self: &Arc<Self>, chat: &str, seat: &str) {
         let notes = self
             .with_all(chat, |r, others, held| {
                 let d = r.desks.get(seat)?;
                 if d.working || d.queue.is_empty() || d.out.is_some_and(|u| u > now() / 1000) || r.writer(seat).is_some() {
                     return None;
                 }
-                let writes = r.chat.seat(seat).is_some_and(|s| s.mode != super::modes::READ);
+                let writes = r.chat.seat(seat).is_some_and(|s| s.mode != crate::team::modes::READ);
                 // Tried again as soon as that is done.
                 if writes && held.iter().any(|h| overlap(h, r.chat.place())) {
                     return None;
@@ -330,13 +329,13 @@ impl Hub {
         }
     }
 
-    pub(super) fn run(self: &Arc<Self>, chat: &str, seat: &str, notes: Vec<Note>) {
+    pub(crate) fn run(self: &Arc<Self>, chat: &str, seat: &str, notes: Vec<Note>) {
         let (hub, chat, seat) = (self.clone(), chat.to_string(), seat.to_string());
         std::thread::spawn(move || hub.turn(&chat, &seat, notes));
     }
 
     /// Somebody finished: whoever waits can go on.
-    pub(super) fn go_on(self: &Arc<Self>, chat: &str) {
+    pub(crate) fn go_on(self: &Arc<Self>, chat: &str) {
         for h in self.with(chat, |r| r.waiting()).unwrap_or_default() {
             self.pump(chat, &h);
         }
@@ -346,7 +345,7 @@ impl Hub {
     }
 
     /// Whoever waits for this folder can go on; without one, everybody.
-    pub(super) fn go_on_at(self: &Arc<Self>, here: Option<&str>) {
+    pub(crate) fn go_on_at(self: &Arc<Self>, here: Option<&str>) {
         let next: Vec<(String, String)> = self
             .lock()
             .rooms
@@ -355,53 +354,6 @@ impl Hub {
             .flat_map(|r| r.waiting().into_iter().map(|h| (r.chat.id.clone(), h)))
             .collect();
         next.iter().for_each(|(c, h)| self.pump(c, h));
-    }
-
-    pub fn answer(&self, chat: &str, ask: &str, allow: bool) -> bool {
-        self.with(chat, |r| r.answer(ask, Some(allow))).unwrap_or(false)
-    }
-
-    /// Put a question of Trio's own to the person, as `seat`, and wait for the answer.
-    pub fn ask_person(&self, chat: &str, seat: &str, what: &str) -> Result<bool, String> {
-        let id = self.put_question(chat, seat, what)?;
-        self.answered(chat, &id)
-    }
-
-    pub(super) fn put_question(&self, chat: &str, seat: &str, what: &str) -> Result<String, String> {
-        self.with(chat, |r| {
-            r.chat.seat(seat)?;
-            let id = r.chat.id_for("q");
-            r.open.insert(id.clone(), (None, Value::Null, json!("yes"), json!("no")));
-            r.chat.asks.push(Ask {
-                id: id.clone(),
-                seat: seat.into(),
-                command: what.into(),
-                at: now(),
-                answered: None,
-                allowed: None,
-                wants: Wants::Team,
-                lasting: false,
-            });
-            r.line(seat, "ask", |l| {
-                l.id = Some(id.clone());
-                l.text = what.into();
-            });
-            Some(id)
-        })
-        .flatten()
-        .ok_or_else(|| "not in this chat".into())
-    }
-
-    /// Wait for the answer to a question.
-    pub(super) fn answered(&self, chat: &str, id: &str) -> Result<bool, String> {
-        let mut i = self.lock();
-        loop {
-            match i.rooms.get(chat).and_then(|r| r.chat.asks.iter().find(|a| a.id == id)) {
-                None => return Err("That chat is gone".into()),
-                Some(a) if a.answered.is_some() => return Ok(a.allowed == Some(true)),
-                Some(_) => i = self.turned.wait(i).unwrap_or_else(|e| e.into_inner()),
-            }
-        }
     }
 
     /// Stop one seat, or the whole chat.

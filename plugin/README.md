@@ -27,9 +27,8 @@ That shows pretend data. For real agents, build Trio first (`cargo build --relea
 | For | Run in this folder |
 |---|---|
 | Icon-file and record tests | `gradlew test` |
-| Live checks (V30 to V32) | `sh tools/restart.sh`, then `node tools/verify.mjs`; restart again, then `node tools/verify.mjs after` |
-| Crowding in the tree | `node tools/crowd.mjs` |
-| All pictures | `node tools/shots.mjs`, saved in `shots/` |
+| Checks of the window | `node tools/attack.mjs`, where nobody sees it: see [how to work on Trio](docs/DEVELOP.md) |
+| One command to the sandbox | `node tools/drive.mjs "size 900 700" "view tree"`, after `sh tools/restart.sh` |
 | New engine build in the sandbox | `sh tools/fresh.sh -Real -Air`, which also ends the old service |
 | Stop the sandbox | `tools/stop.ps1` |
 

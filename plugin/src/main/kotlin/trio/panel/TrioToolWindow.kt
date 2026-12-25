@@ -2,7 +2,6 @@ package trio.panel
 
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbAwareAction
@@ -19,14 +18,10 @@ import trio.panel.ui.list.Sidebar
 class StarClick(private val project: Project) : ToolWindowManagerListener {
     override fun toolWindowShown(toolWindow: ToolWindow) {
         if (toolWindow.id != TrioToolWindow.ID) return
-        ApplicationManager.getApplication()
-            .invokeLater(
-                {
-                    val rooms = project.service<TrioRooms>()
-                    if (toolWindow.isActive && !rooms.anyOpen()) rooms.all.firstOrNull()?.let { rooms.open(it) }
-                },
-                project.disposed,
-            )
+        project.whenFree {
+            val rooms = project.service<TrioRooms>()
+            if (toolWindow.isActive && !rooms.anyOpen()) rooms.all.firstOrNull()?.let { rooms.open(it) }
+        }
     }
 }
 

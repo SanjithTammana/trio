@@ -9,8 +9,6 @@ import java.awt.image.BufferedImage
 import java.io.File
 import javax.imageio.ImageIO
 import javax.swing.*
-import trio.panel.data.*
-import trio.panel.icons.*
 import trio.panel.ui.TrioPanel
 import trio.panel.ui.team.Handle
 import trio.panel.ui.tip

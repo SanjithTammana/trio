@@ -53,10 +53,10 @@ class Bubble(host: Host, from: String?, text: String, to: String? = null, active
 }
 
 /** Your own words: a box as wide as they are, at the right. A very long message shows its start. */
-private class Yours(text: String) : JPanel(null) {
+internal class Yours(text: String) : JPanel(null) {
     private val long = text.length > 1500 || text.lines().size > 16
     private val words = Words(if (long) text.lines().take(12).joinToString("\n").take(1200).trimEnd() + "…" else text)
-    private val box =
+    internal val box =
         object : JPanel(BorderLayout(0, px(4))) {
             init {
                 isOpaque = false

@@ -4,7 +4,7 @@ import com.intellij.ide.ui.LafManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
-import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.wm.ToolWindowManager
@@ -13,6 +13,7 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import trio.panel.TrioRooms
 
 /** Reads command files from a folder and runs them. Only in builds made with -Pcheck, never in the shipped plugin. */
 class Driver : ProjectActivity {
@@ -66,6 +67,9 @@ class Driver : ProjectActivity {
             return PlainIde(project, kotlin.random.Random(1)).run(rest.substringBefore(' ').toInt(), rest.endsWith(" cards"))
         if (word == "sweep") return Sweep(project).run()
         if (word == "attack") return Attack(project, rest.substringBefore(' ').toInt()).run(rest.substringAfter(' ').toInt())
+        // Nobody writes into a chat before it is there. Its own copy of the project takes a while.
+        val opened = System.currentTimeMillis() + 60000
+        while (word in WRITES && project.service<TrioRooms>().opening && System.currentTimeMillis() < opened) delay(100)
         // A person looks until the menu or the button is there. A fixed pause is too short on a busy computer.
         val end = System.currentTimeMillis() + if (word in LOOKS_FOR) 4000 else 0
         while (true) {
@@ -94,7 +98,6 @@ class Driver : ProjectActivity {
                     lm.updateUI()
                     laf.name
                 }
-                "themes" -> LafManager.getInstance().installedThemes.toList().joinToString { it.name }
                 // What a person would trip over in the window as it is now.
                 "look" ->
                     Rules(WindowManager.getInstance().getFrame(project)!!).broken().joinToString("\n") { "WRONG $it" }.ifEmpty { "fine" }
@@ -125,30 +128,11 @@ class Driver : ProjectActivity {
                     }
                     "ok"
                 }
-                "actions" ->
-                    com.intellij.openapi.actionSystem.ActionManager.getInstance().let { m ->
-                        m.getActionIdList("").filter { it.contains(rest, true) }.joinToString()
-                    }
-                "action" -> {
-                    val m = com.intellij.openapi.actionSystem.ActionManager.getInstance()
-                    m.tryToExecute(m.getAction(rest)!!, null, WindowManager.getInstance().getFrame(project)!!.rootPane, "check", true)
-                    "asked"
-                }
-                // What Settings, Manage Plugin Repositories, saves.
-                "hosts" ->
-                    com.intellij.openapi.updateSettings.impl.UpdateSettings.getInstance().storedPluginHosts.let { h ->
-                        if (rest.isNotEmpty() && rest !in h) h.add(rest)
-                        h.joinToString()
-                    }
-                "shown" ->
-                    com.intellij.notification.NotificationsManager.getNotificationsManager()
-                        .getNotificationsOfType(com.intellij.notification.Notification::class.java, project)
-                        .joinToString { "${it.title}: ${it.content} [${it.actions.joinToString { a -> a.templateText.orEmpty() }}]" }
-                "files" -> FileEditorManager.getInstance(project).openFiles.joinToString { it.name }
                 else -> PanelCommands.run(project, word, rest)
             }
         }
     }
 
     private val LOOKS_FOR = setOf("press", "menupick", "reads")
+    private val WRITES = setOf("say", "mode")
 }

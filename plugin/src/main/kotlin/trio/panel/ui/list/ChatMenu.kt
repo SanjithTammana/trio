@@ -4,9 +4,7 @@ import com.intellij.openapi.actionSystem.*
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.MessageDialogBuilder
 import com.intellij.openapi.ui.Messages
-import java.awt.*
 import java.awt.event.*
-import javax.swing.*
 import trio.panel.Room
 import trio.panel.TERMINAL
 import trio.panel.TrioRooms

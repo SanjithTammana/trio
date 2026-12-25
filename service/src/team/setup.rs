@@ -1,6 +1,6 @@
 //! What Trio finds on this computer, for the first-run screen.
 
-use super::choose;
+use crate::team::choose;
 use serde_json::{Value, json};
 
 /// Nothing is started and nothing is downloaded for this.
@@ -13,7 +13,7 @@ pub fn look() -> Value {
 /// Your own settings and every way to sign in reach Claude Code unchanged. Only when Trio was itself
 /// started from inside a Claude session does that session's own state stay behind: an agent that sees
 /// it thinks it is nested, and its token is not yours to pass on. The provider you use still counts.
-pub(super) fn left_out(all: impl Iterator<Item = String>) -> Vec<String> {
+pub(crate) fn left_out(all: impl Iterator<Item = String>) -> Vec<String> {
     let all: Vec<String> = all.collect();
     let provider = |k: &str| ["_USE_", "_SKIP_", "_CLIENT_", "_API_KEY_HELPER"].iter().any(|p| k["CLAUDE_CODE".len()..].starts_with(p));
     if !all.iter().any(|k| k == "CLAUDECODE") {
@@ -23,7 +23,7 @@ pub(super) fn left_out(all: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 /// The names of this process's variables.
-pub(super) fn variables() -> impl Iterator<Item = String> {
+pub(crate) fn variables() -> impl Iterator<Item = String> {
     std::env::vars_os().filter_map(|(k, _)| k.into_string().ok())
 }
 
@@ -37,7 +37,7 @@ pub fn signed_in() -> bool {
             .stderr(std::process::Stdio::null())
             .status()
     };
-    super::claude::program().and_then(|p| run(p).ok()).is_some_and(|s| s.success())
+    crate::team::claude::program().and_then(|p| run(p).ok()).is_some_and(|s| s.success())
 }
 
 #[cfg(test)]

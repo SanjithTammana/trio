@@ -2,9 +2,7 @@ package trio.panel.ui.chat
 
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
-import java.awt.*
 import javax.swing.*
-import trio.panel.data.*
 import trio.panel.ui.Column
 import trio.panel.ui.beside
 import trio.panel.ui.px

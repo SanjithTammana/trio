@@ -1,8 +1,5 @@
 package trio.panel.ui.chat
 
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.ModalityState
-import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.util.ui.JBUI
 import java.awt.*
 import javax.swing.*
@@ -125,16 +122,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                         JButton("Undo All").apply {
                             isOpaque = false
                             toolTipText = "Takes back every turn of this. What you edited yourself since then stays."
-                            addActionListener {
-                                ApplicationManager.getApplication()
-                                    .invokeLater(
-                                        {
-                                            FileDocumentManager.getInstance().saveAllDocuments()
-                                            host.source.undoFinish(f.id)
-                                        },
-                                        ModalityState.nonModal(),
-                                    )
-                            }
+                            addActionListener { saved { host.source.undoFinish(f.id) } }
                         },
                     )
                 },

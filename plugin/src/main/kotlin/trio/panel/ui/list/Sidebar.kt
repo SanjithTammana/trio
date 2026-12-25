@@ -20,17 +20,18 @@ import trio.panel.data.*
 import trio.panel.icons.IconStore
 import trio.panel.ui.Flow
 import trio.panel.ui.Mark
-import trio.panel.ui.SetupView
+import trio.panel.ui.Soon
+import trio.panel.ui.agent.marked
 import trio.panel.ui.key
+import trio.panel.ui.setup.SetupView
 
 /** Every group chat of the project with its agents below it. The IDE's own tree, so theme, keys and type-to-find come with it. */
 class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderLayout()), Disposable {
     private val rooms = project.service<TrioRooms>()
     private val icons = project.service<IconStore>()
     private val heard = HashSet<Room>()
-    private var last = 0L
     private var had = 0
-    private val delay = Timer(500) { redraw() }.apply { isRepeats = false }
+    private val soon = Soon(::redraw)
 
     val tree = ChatTree(icons)
     val menu = ChatMenu(project, rooms, tree)
@@ -123,17 +124,8 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
         tree.mark(front)
     }
 
-    private fun refresh() {
-        val wait = 450 - (System.currentTimeMillis() - last)
-        if (wait <= 0) redraw()
-        else if (!delay.isRunning) {
-            delay.initialDelay = wait.toInt()
-            delay.start()
-        }
-    }
-
     private fun redraw() {
-        last = System.currentTimeMillis()
+        soon.done()
         tree.emptyText.text = if (rooms.ready) "No chats yet. Start one with New Chat." else rooms.problem ?: "Connecting to Trio…"
         // The first time there is nothing to list: show what Trio found here instead.
         if (rooms.ready && rooms.all.isEmpty() && !asked) setup(true) else if (settingUp && had == 0 && rooms.all.isNotEmpty()) setup(false)
@@ -148,12 +140,12 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
                 b.repaint()
             }
         }
-        for (r in rooms.all) if (heard.add(r)) r.source.onChange(this) { refresh() }
+        for (r in rooms.all) if (heard.add(r)) r.source.onChange(this) { soon.ask() }
         tree.show(rooms.all)
         follow()
     }
 
     override fun dispose() {
-        delay.stop()
+        soon.stop()
     }
 }
