@@ -6,6 +6,7 @@ import javax.swing.JButton
 import javax.swing.JFrame
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.JTextArea
 import trio.panel.ui.chat.ChatView
 import trio.panel.ui.list.Sidebar
 
@@ -30,6 +31,7 @@ internal class Planted(private val frame: JFrame) {
                         )
                     },
                 "cannot be read" to { put(view, JLabel("A long text that has no room").apply { setBounds(0, 0, 40, 20) }) },
+                "has no room" to { put(view, JTextArea("Words").apply { setBounds(0, 0, 3, 20) }) },
                 "hardly be seen" to
                     {
                         put(

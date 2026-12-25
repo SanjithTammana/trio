@@ -47,7 +47,7 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
         settingUp = on
         asked = true
         cards.show(body, if (on) "setup" else "chats")
-        if (on) setup.look(rooms.all.isNotEmpty())
+        if (on) setup.open(rooms.all.isNotEmpty())
     }
 
     init {

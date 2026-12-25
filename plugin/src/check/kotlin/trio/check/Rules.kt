@@ -11,6 +11,7 @@ import javax.swing.JComponent
 import javax.swing.JFrame
 import javax.swing.JLabel
 import javax.swing.JLayeredPane
+import javax.swing.JTextArea
 import javax.swing.JViewport
 import javax.swing.SwingUtilities
 import kotlin.math.max
@@ -42,6 +43,7 @@ class Rules(private val frame: JFrame) {
         return missing(all) +
             all.filterIsInstance<AbstractButton>().flatMap(::button) +
             all.filterIsInstance<JLabel>().flatMap(::label) +
+            all.filterIsInstance<JTextArea>().filter(::squeezed).map { "\"${it.text.take(40)}\" has no room in ${path(it)}" } +
             overlaps(all) +
             UIUtil.findComponentsOfType(frame.rootPane, ChatView::class.java).filter { it.isShowing && fair(it) }.flatMap(::wayOn)
     }
@@ -72,6 +74,10 @@ class Rules(private val frame: JFrame) {
                 add("the button \"$name\" is partly out of sight: ${seen.width}x${seen.height} of ${b.width}x${b.height} in ${path(b)}")
         }
     }
+
+    /** Words pushed away by what is beside them. Words left out on purpose have no size at all. */
+    private fun squeezed(t: JTextArea) =
+        t.text.isNotBlank() && t.height > 0 && t.width < minOf(JBUI.scale(24), t.getFontMetrics(t.font).stringWidth(t.text))
 
     private fun label(l: JLabel): List<String> {
         if (l.text.isNullOrBlank() || l.width <= 0) return emptyList()

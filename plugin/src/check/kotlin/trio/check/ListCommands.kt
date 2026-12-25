@@ -15,6 +15,7 @@ internal object ListCommands : Commands {
                 if (rest.isNotEmpty()) side().setup(rest == "on")
                 side().setup.says()
             }
+            "setupat" -> side().setup.scroll.verticalScrollBar.value.let { if (it == 0) "top" else "FAILED scrolled to $it" }
             "sub" -> {
                 side().let { it.menu.add(it.tree.marked()!!, a[0], rest.substringAfter(' ', "").ifEmpty { null }) }
                 "ok"

@@ -17,9 +17,16 @@ import trio.panel.data.*
 class SetupView(private val project: Project, private val back: () -> Unit) : JPanel(BorderLayout()) {
     private val list = Column(6).apply { border = JBUI.Borders.empty(6, 12, 12, 12) }
     private val done =
-        JButton("Back to Chats").apply {
+        JButton("Back").apply {
+            toolTipText = "Back to the chats"
             isOpaque = false
             addActionListener { back() }
+        }
+    internal val scroll =
+        ScrollPaneFactory.createScrollPane(list, true).apply {
+            isOpaque = false
+            viewport.isOpaque = false
+            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
         }
     /** What trying an agent said, by its key. Empty text: it works. */
     private val tried = HashMap<String, String>()
@@ -32,14 +39,14 @@ class SetupView(private val project: Project, private val back: () -> Unit) : JP
     init {
         isOpaque = false
         add(Title("Set-up"), BorderLayout.NORTH)
-        add(
-            ScrollPaneFactory.createScrollPane(list, true).apply {
-                isOpaque = false
-                viewport.isOpaque = false
-                horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
-            },
-        )
+        add(scroll)
         draw()
+    }
+
+    /** Shown anew: from its top. */
+    fun open(chats: Boolean) {
+        scroll.verticalScrollBar.value = 0
+        look(chats)
     }
 
     /** Looks again. Starts and downloads nothing. */
@@ -66,31 +73,14 @@ class SetupView(private val project: Project, private val back: () -> Unit) : JP
 
     private fun row(icon: String?, name: String, note: String, color: Color? = null, button: JComponent? = null) =
         list.add(
-            JPanel(BorderLayout(px(8), 0)).apply {
-                isOpaque = false
-                add(
-                    Plain(icon?.let { Mark(it, 16, color) }).apply {
-                        verticalAlignment = SwingConstants.TOP
-                        preferredSize = java.awt.Dimension(px(16), px(20))
-                    },
-                    BorderLayout.WEST,
-                )
-                add(
-                    Column(1).apply {
-                        add(Words(name, Look.bold))
-                        if (note.isNotEmpty()) add(Words(note, Look.small, color ?: Look.dim))
-                    },
-                )
-                button?.let {
-                    add(
-                        JPanel(BorderLayout()).apply {
-                            isOpaque = false
-                            add(it, BorderLayout.NORTH)
-                        },
-                        BorderLayout.EAST,
-                    )
-                }
-            },
+            SetupRow(
+                Plain(icon?.let { Mark(it, 16, color) }).apply { verticalAlignment = SwingConstants.TOP },
+                Column(1).apply {
+                    add(Words(name, Look.bold))
+                    if (note.isNotEmpty()) add(Words(note, Look.small, color ?: Look.dim))
+                },
+                button,
+            ),
         )
 
     private fun draw() {
@@ -177,7 +167,7 @@ class SetupView(private val project: Project, private val back: () -> Unit) : JP
     /** Tool servers for the whole team. Each says what it runs before you say yes to it. */
     private fun tools(t: JsonObject) {
         list.add(
-            Plain("Tools for the Team").apply {
+            Plain("Tools for the Team").tellsAll().apply {
                 font = Look.bold
                 border = JBUI.Borders.emptyTop(10)
             },

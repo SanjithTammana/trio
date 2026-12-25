@@ -226,6 +226,8 @@ class Words(text: String, font: Font = Look.text, color: Color = Look.ink) : JTe
         super.updateUI()
         isOpaque = false
         border = JBUI.Borders.empty()
+        // Without this, Java scrolls to the end of every text it is given.
+        (caret as? javax.swing.text.DefaultCaret)?.updatePolicy = javax.swing.text.DefaultCaret.NEVER_UPDATE
     }
 }
 
