@@ -85,56 +85,51 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
         f.changes.all { id -> s.changes.firstOrNull { it.id == id }?.let { it.undone.size >= it.files.size } == true }
 }
 
-/** What a chat shows before the first message. */
-private class Start(host: Host) : JPanel(GridBagLayout()) {
-    private val foot = JPanel(BorderLayout(0, px(12))).apply { isOpaque = false }
-    private var said: String? = null
-
-    /** What Trio has to say about this chat before it begins, e.g. that it works in its own copy. */
-    fun note(t: String?) {
-        if (t == said) return
-        said = t
-        (foot.layout as BorderLayout).getLayoutComponent(BorderLayout.SOUTH)?.let(foot::remove)
-        if (t != null) foot.add(Words(t, color = Look.dim), BorderLayout.SOUTH)
-        revalidate()
-        repaint()
-    }
-
+/** What a chat shows before the first message. It places its parts itself: where it is too low for all, what you can press stays. */
+private class Start(host: Host) : JPanel(null) {
+    private val title = Words("What should the team do?", Look.bold)
+    private val more =
+        Words(
+            "Write it below. The lead does it, or gives parts of it to the agents you add. Every step and every change shows up here, and you can undo each one.",
+            color = Look.dim,
+        )
     private val add =
         JButton("Add an Agent", Mark("plus", 14)).apply {
             isOpaque = false
             addActionListener { host.addAgent(this) }
         }
+    private val note = Words("", color = Look.dim)
 
     init {
         isOpaque = false
-        val c =
-            object : JPanel(BorderLayout(0, px(10))) {
-                    override fun getPreferredSize(): Dimension {
-                        val w = minOf(px(340), maxOf(px(120), this@Start.width - px(32)))
-                        setSize(w, height)
-                        doLayout()
-                        return Dimension(w, super.getPreferredSize().height)
-                    }
-                }
-                .apply {
-                    isOpaque = false
-                    add(Words("What should the team do?", Look.bold), BorderLayout.NORTH)
-                    add(
-                        Words(
-                            "Write it below. The lead does it, or gives parts of it to the agents you add. Every step and every change shows up here, and you can undo each one.",
-                            color = Look.dim,
-                        ),
-                    )
-                    foot.add(
-                        JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
-                            isOpaque = false
-                            add(this@Start.add)
-                        },
-                    )
-                    add(foot, BorderLayout.SOUTH)
-                }
-        add(c, GridBagConstraints())
+        for (c in listOf(title, more, add, note)) add(c)
+    }
+
+    /** What Trio has to say about this chat before it begins, e.g. that it works in its own copy. */
+    fun note(t: String?) {
+        if (t.orEmpty() == note.text) return
+        note.text = t.orEmpty()
+        revalidate()
+        repaint()
+    }
+
+    override fun doLayout() {
+        val w = minOf(px(340), maxOf(px(120), width - px(32)))
+        val gap = px(10)
+        // How high a text is depends on its width.
+        fun high(c: Component): Int {
+            if (c is Words) c.setSize(w, Short.MAX_VALUE.toInt())
+            return c.preferredSize.height
+        }
+        var left = listOf(title, more, add, note).filter { it !== note || note.text.isNotEmpty() }.associateWith(::high)
+        fun all() = left.values.sum() + gap * (left.size - 1)
+        for (c in listOf(more, note, title)) if (all() > height) left = left - c
+        for (c in listOf(title, more, note)) if (c !in left) c.setBounds(0, 0, 0, 0)
+        var y = maxOf(0, (height - all()) / 2)
+        for ((c, h) in left) {
+            c.setBounds((width - w) / 2, y, if (c === add) c.preferredSize.width else w, h)
+            y += h + gap
+        }
     }
 }
 

@@ -151,6 +151,7 @@ jobs:
           path: |
             plugin/build/attack/*/*.png
             plugin/build/attack/*/log/idea.log
+            plugin/build/attack/*/log/threadDumps-freeze*/**
             plugin/build/attack/*/out.txt
 
   release:

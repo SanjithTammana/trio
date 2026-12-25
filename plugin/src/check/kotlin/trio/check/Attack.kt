@@ -41,7 +41,11 @@ class Attack(private val project: Project, seed: Int) {
         val end = System.nanoTime() + seconds * 1_000_000_000L
         var steps = 0
         while (System.nanoTime() < end) {
-            report.later(if (moves.over().any { it is Dialog && it.isModal }) ModalityState.any() else ModalityState.nonModal()) {
+            // Like a real click: with the state of the dialog in front. What Trio starts from it inherits that state, and "any" is one that
+            // no
+            // click ever has and in which the IDE forbids opening a file.
+            val front = withContext(ui) { moves.over().lastOrNull { it is Dialog && it.isModal } }
+            report.later(front?.let { ModalityState.stateForComponent(it) } ?: ModalityState.nonModal()) {
                 moves.step()
                 look()
             }

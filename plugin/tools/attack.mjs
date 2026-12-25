@@ -309,8 +309,9 @@ else {
   else {
     console.log(said);
     if (/WRONG|FAILED/.test(said)) no('see WRONG above');
-    const w = Number(/worst=(\d+)/.exec(said)?.[1]);
-    if (w > 4000) no(`the window stood still for ${w} ms`);
+    const [w, t] = [/worst=(\d+)/, / trio=(\d+)/].map((r) => Number(r.exec(said)?.[1] ?? Infinity));
+    if (t > 4000) no(`the window stood still for ${t} ms in Trio's code`);
+    else if (w > 4000) console.log(`note: the window stood still for ${w} ms, not in Trio's code`);
   }
 }
 // What the IDE itself wrote down about Trio.

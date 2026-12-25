@@ -38,6 +38,13 @@ internal object WindowCommands : Commands {
                     .write(rest + "\r")
                 "ok"
             }
+            // A text that has to be there. What is gone altogether breaks no rule about how things look.
+            "reads" ->
+                Window.getWindows()
+                    .filter { it.isShowing && it is RootPaneContainer }
+                    .flatMap { UIUtil.findComponentsOfType((it as RootPaneContainer).rootPane, JTextArea::class.java) }
+                    .filter { it.isShowing && it.width > 0 && it.height > 0 && it.text.startsWith(rest) }
+                    .let { if (it.isEmpty()) "FAILED not there: $rest" else "ok" }
             "press" -> {
                 val b =
                     Window.getWindows()

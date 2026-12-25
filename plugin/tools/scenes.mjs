@@ -6,7 +6,10 @@ const main = [
   ['01-first-setup', 'until 60 own:Alpha | agents', 'wait 1500'],
   ['02-setup-tried', 'press Try Alpha', 'press Try Broken', 'press Try Missing', 'wait 5000'],
   ['03-new-chat-menu', 'setup off', 'wait 300', 'newchat', 'wait 900'],
-  ['04-chat-empty', 'closemenus', 'new own:Alpha', 'wait 3000', 'planted'],
+  ['04-chat-empty', 'closemenus', 'new own:Alpha', 'wait 3000', 'reads Write it below', 'planted'],
+  ['04a-empty-low', 'size 1100 330', 'wait 1200', 'reads What should'],
+  ['04b-empty-lowest', 'size 1100 285', 'wait 1200'],
+  ['04c-empty-again', 'size 1400 860', 'wait 1200', 'reads Write it below'],
   [
     '04b-long-message',
     'typed First line|second line|third line|a much longer line that has to be broken somewhere because it does not fit into the box at all, however wide the window is made by whoever sits in front of it, so on it goes',

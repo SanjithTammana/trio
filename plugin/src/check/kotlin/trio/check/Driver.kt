@@ -65,6 +65,17 @@ class Driver : ProjectActivity {
         if (word == "plain")
             return PlainIde(project, kotlin.random.Random(1)).run(rest.substringBefore(' ').toInt(), rest.endsWith(" cards"))
         if (word == "attack") return Attack(project, rest.substringBefore(' ').toInt()).run(rest.substringAfter(' ').toInt())
+        // A person looks until the menu or the button is there. A fixed pause is too short on a busy computer.
+        val end = System.currentTimeMillis() + if (word in LOOKS_FOR) 4000 else 0
+        while (true) {
+            val said = runCatching { once(project, word, rest) }
+            val there = said.getOrNull()?.let { !it.startsWith("0 found") && !it.startsWith("FAILED") } ?: false
+            if (there || System.currentTimeMillis() >= end) return said.getOrThrow()
+            delay(150)
+        }
+    }
+
+    private suspend fun once(project: Project, word: String, rest: String): String {
         return withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
             when (word) {
                 "size" -> {
@@ -137,4 +148,6 @@ class Driver : ProjectActivity {
             }
         }
     }
+
+    private val LOOKS_FOR = setOf("press", "menupick", "reads")
 }
