@@ -26,11 +26,9 @@ import trio.panel.ui.team.standsFor
 /** The agents you opened, side by side, as many as fit. */
 class OpenAgents(private val host: TrioPanel) : JPanel(null) {
     private val panes = LinkedHashMap<String, AgentPane>()
-    private val empty = Plain("Click an agent to see its chat here.", SwingConstants.CENTER).apply { foreground = Look.dim }
 
     init {
         isOpaque = false
-        add(empty)
         minimumSize = Dimension(px(120), px(80))
     }
 
@@ -51,7 +49,6 @@ class OpenAgents(private val host: TrioPanel) : JPanel(null) {
             val sorted = now.associateWith { panes[it]!! }
             panes.clear()
             panes.putAll(sorted)
-            empty.isVisible = now.isEmpty()
             revalidate()
             repaint()
         }
@@ -74,7 +71,6 @@ class OpenAgents(private val host: TrioPanel) : JPanel(null) {
                 host.team.show(host.state)
             }
         }
-        empty.setBounds(0, 0, width, height)
         val seen = panes.values.toList().takeLast(room())
         panes.values.forEach { it.isVisible = it in seen }
         seen.forEachIndexed { i, p ->
@@ -98,6 +94,7 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         Plain().apply {
             font = Look.bold
             iconTextGap = px(7)
+            tellsAll()
         }
     private val mood =
         Plain().apply {
@@ -107,7 +104,7 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         }
     private val mode = ModeButton(host, handle)
     private val stop = TrioPanel.tool("Stop it", "player-stop") { host.source.stop(handle) }
-    private val none = Plain("", SwingConstants.CENTER).apply { foreground = Look.dim }
+    private val none = Hint()
     private val cards = CardLayout()
     private val middle = JPanel(cards).apply { isOpaque = false }
     private val term = TrioPanel.tool("Open its terminal", "terminal-2") { host.ownTab(handle + TERMINAL) }
@@ -180,7 +177,7 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         mood.text = if (st.mood == Mood.ASKING) "! needs you" else st.text
         mood.foreground = if (st.mood == Mood.ASKING) Look.ask else Look.dim
         val all = entries()
-        none.text = if (a.lead) "Nothing yet. Write to the lead below." else "Nothing yet. Write to it below."
+        none.says(if (a.lead) "Nothing yet. Write to the lead below." else "Nothing yet. Write to it below.")
         cards.show(middle, if (all.isEmpty()) "none" else "log")
         log.show(all)
     }

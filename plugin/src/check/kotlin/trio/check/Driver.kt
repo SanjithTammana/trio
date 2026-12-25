@@ -64,6 +64,7 @@ class Driver : ProjectActivity {
         }
         if (word == "plain")
             return PlainIde(project, kotlin.random.Random(1)).run(rest.substringBefore(' ').toInt(), rest.endsWith(" cards"))
+        if (word == "sweep") return Sweep(project).run()
         if (word == "attack") return Attack(project, rest.substringBefore(' ').toInt()).run(rest.substringAfter(' ').toInt())
         // A person looks until the menu or the button is there. A fixed pause is too short on a busy computer.
         val end = System.currentTimeMillis() + if (word in LOOKS_FOR) 4000 else 0

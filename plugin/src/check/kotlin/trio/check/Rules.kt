@@ -143,7 +143,7 @@ class Rules(private val frame: JFrame) {
                         is TrioPanel -> 340 to 320
                         is ChatView,
                         is TeamView,
-                        is AgentPane -> 200 to 180
+                        is AgentPane -> PANE to 180
                         else -> 0 to 0
                     }
                 p.width >= JBUI.scale(w) && p.height >= JBUI.scale(h)
@@ -151,6 +151,8 @@ class Rules(private val frame: JFrame) {
 
     companion object {
         private val RIM = JBUI.scale(6)
+        /** The least width of a part of a chat in which everything still has to be readable. */
+        const val PANE = 200
         private const val LEAST_CONTRAST = 2.0
 
         fun <T : javax.swing.JComponent> find(frame: JFrame, type: Class<T>) =
