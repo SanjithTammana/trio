@@ -22,10 +22,12 @@ import trio.panel.data.RoomState
 import trio.panel.data.Trouble
 import trio.panel.data.status
 import trio.panel.data.troubles
-import trio.panel.ui.AgentPane
 import trio.panel.ui.TrioPanel
+import trio.panel.ui.agent.AgentPane
 import trio.panel.ui.chat.ChatView
+import trio.panel.ui.chat.FLOATS
 import trio.panel.ui.list.Sidebar
+import trio.panel.ui.team.CARD
 import trio.panel.ui.team.TeamView
 import trio.panel.ui.team.TreeView
 
@@ -39,13 +41,21 @@ class Rules(private val frame: JFrame) {
         // Below this size nobody can work, and things may be cut.
         if (frame.width < 560 || frame.height < 480) return emptyList()
         frame.validate()
+        AliveCommands.saw(find(frame, TrioPanel::class.java))
         val all = showing(frame.rootPane).filter { ours(it) && fair(it) }.toList()
         return missing(all) +
+            answers() +
             all.filterIsInstance<AbstractButton>().flatMap(::button) +
             all.filterIsInstance<JLabel>().flatMap(::label) +
             all.filterIsInstance<JTextArea>().filter(::squeezed).map { "\"${it.text.take(40)}\" has no room in ${path(it)}" } +
             overlaps(all) +
             UIUtil.findComponentsOfType(frame.rootPane, ChatView::class.java).filter { it.isShowing && fair(it) }.flatMap(::wayOn)
+    }
+
+    /** Nobody here moves the keyboard. If it still gets onto "Allow", the next key a person presses would allow something. */
+    private fun answers(): List<String> {
+        val on = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner as? AbstractButton ?: return emptyList()
+        return if (on.text.orEmpty().startsWith("Allow")) listOf("the keyboard went onto \"${on.text}\" by itself") else emptyList()
     }
 
     /** The parts that have to be there. Without this, an empty window would pass every other rule. */
@@ -76,12 +86,14 @@ class Rules(private val frame: JFrame) {
     }
 
     /** Words pushed away by what is beside them. Words left out on purpose have no size at all. */
-    private fun squeezed(t: JTextArea) =
-        t.text.isNotBlank() && t.height > 0 && t.width < minOf(JBUI.scale(24), t.getFontMetrics(t.font).stringWidth(t.text))
+    private fun squeezed(t: JTextArea): Boolean {
+        val m = t.getFontMetrics(t.font)
+        return t.text.isNotBlank() && t.height > 0 && t.width < minOf(JBUI.scale(24), t.text.lines().maxOf(m::stringWidth))
+    }
 
     private fun label(l: JLabel): List<String> {
         if (l.text.isNullOrBlank() || l.width <= 0) return emptyList()
-        val cut = l.width < l.preferredSize.width - 2 && l.toolTipText.isNullOrEmpty()
+        val cut = l.width < l.preferredSize.width - 2 && l.toolTipText.isNullOrEmpty() && l.getClientProperty(CARD) == null
         val faint = contrast(l.foreground, behind(l)) < LEAST_CONTRAST
         return listOfNotNull(
             "\"${l.text.take(40)}\" says null in ${path(l)}".takeIf { Regex("\\bnull\\b") in l.text },
@@ -91,11 +103,13 @@ class Rules(private val frame: JFrame) {
     }
 
     /**
-     * Buttons and words that lie on top of each other, wherever they belong. The tree draws lines and cards over one another on purpose.
+     * Buttons and words that lie on top of each other, wherever they belong. The tree draws lines and cards over one another on purpose,
+     * and the way back to the latest message floats.
      */
     private fun overlaps(all: List<Component>): List<String> {
         val parts =
             all.filter { (it is AbstractButton && !it.text.isNullOrEmpty() || it is JLabel && !it.text.isNullOrBlank()) && !inTree(it) }
+                .filter { (it as JComponent).getClientProperty(FLOATS) == null }
                 .map { Triple(it, layer(it), SwingUtilities.convertRectangle(it, (it as JComponent).visibleRect, frame.rootPane)) }
                 .filter { !it.third.isEmpty }
         return parts.flatMapIndexed { i, (a, on, at) ->
@@ -143,7 +157,7 @@ class Rules(private val frame: JFrame) {
                         is TrioPanel -> 340 to 320
                         is ChatView,
                         is TeamView,
-                        is AgentPane -> 200 to 180
+                        is AgentPane -> PANE to 180
                         else -> 0 to 0
                     }
                 p.width >= JBUI.scale(w) && p.height >= JBUI.scale(h)
@@ -151,6 +165,8 @@ class Rules(private val frame: JFrame) {
 
     companion object {
         private val RIM = JBUI.scale(6)
+        /** The least width of a part of a chat in which everything still has to be readable. */
+        const val PANE = 200
         private const val LEAST_CONTRAST = 2.0
 
         fun <T : javax.swing.JComponent> find(frame: JFrame, type: Class<T>) =

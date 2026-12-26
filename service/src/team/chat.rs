@@ -12,6 +12,9 @@ pub struct Chat {
     /// The person's latest request to the lead, and when it came.
     pub request: String,
     pub started: i64,
+    /// Changes from here on are owed a finish card. Earlier than `started` when you wrote again before the last card was made.
+    #[serde(default)]
+    pub since: i64,
     pub seats: Vec<Seat>,
     #[serde(default)]
     pub tasks: Vec<Task>,
@@ -29,15 +32,15 @@ pub struct Chat {
     #[serde(default)]
     pub changes: Vec<Change>,
     #[serde(default)]
-    pub limit: super::limits::Limit,
+    pub limit: crate::team::turn::limits::Limit,
     #[serde(default)]
-    pub cost: super::limits::Cost,
+    pub cost: crate::team::turn::limits::Cost,
     /// Agents that may take over a seat whose agent runs out of usage, in this order.
     #[serde(default)]
     pub stand_ins: Vec<String>,
     /// What the team handed over each time it was done.
     #[serde(default)]
-    pub finishes: Vec<super::finish::Finish>,
+    pub finishes: Vec<crate::team::turn::finish::Finish>,
 }
 
 /// A Git worktree of the project that belongs to one chat.
@@ -62,7 +65,7 @@ pub struct Change {
     pub project: bool,
     pub before: String,
     pub after: String,
-    pub files: Vec<super::snap::File>,
+    pub files: Vec<crate::team::saved::snap::File>,
     /// Paths that were taken back.
     #[serde(default)]
     pub undone: Vec<String>,
@@ -108,7 +111,7 @@ pub struct Seat {
     #[serde(default)]
     pub switches: Vec<Switch>,
     /// What it may do without asking (`modes`).
-    #[serde(default = "super::modes::ask")]
+    #[serde(default = "crate::team::modes::ask")]
     pub mode: String,
     /// The agent's own name for that mode, once it runs. None then: it has no such setting.
     #[serde(default)]

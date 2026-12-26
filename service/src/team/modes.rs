@@ -6,7 +6,7 @@
 //!
 //! Every agent names its own modes differently, and the agent is what enforces them.
 
-use super::hub::Hub;
+use crate::team::hub::Hub;
 use std::sync::Arc;
 
 pub const READ: &str = "read";

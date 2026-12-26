@@ -8,15 +8,11 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.util.ui.UIUtil
-import java.awt.*
-import java.awt.event.*
 import java.io.File
-import javax.swing.*
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import trio.panel.data.*
 
 /** The same moves with files of the IDE alone and nothing of Trio in the window: what goes wrong here is not Trio's. */
 internal class PlainIde(private val project: Project, private val rnd: Random) {

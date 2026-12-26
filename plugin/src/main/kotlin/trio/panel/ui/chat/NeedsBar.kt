@@ -1,5 +1,7 @@
 package trio.panel.ui.chat
 
+import com.intellij.openapi.ui.popup.JBPopup
+import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import java.awt.*
@@ -11,54 +13,87 @@ import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.Plain
+import trio.panel.ui.main
 import trio.panel.ui.px
 import trio.panel.ui.shown
 import trio.panel.ui.tip
+import trio.panel.ui.tool
+import trio.panel.ui.wear
 import trio.panel.ui.words
 
-/** The top line. Always there, so nothing moves when an agent asks. */
+/** The top line: what needs you, or the title of the chat. Always there, so nothing moves when an agent asks. */
 class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
     private val row = Flow()
     private var drawn: List<Any?>? = null
 
     init {
         isOpaque = false
+        isFocusable = false
         getAccessibleContext().accessibleName = "Needs you"
     }
 
-    private var hot = false
+    /** Whether something waits for you right now. */
+    var hot = false
+        private set
+
+    /** What it takes on one line, with the command cut short. */
+    val least
+        get() = row.natural - (row.gives?.let { maxOf(0, it.preferredSize.width - px(120)) } ?: 0) + insets.left + insets.right
+
+    /** The question you see. It stays while others come and go. */
+    private var chosen: String? = null
 
     init {
         add(row)
     }
 
-    override fun paintComponent(g: Graphics) {
-        if (hot) {
-            g.color = Look.askSoft
-            g.fillRect(0, 0, width, height)
-            g.color = Look.ask
-            g.fillRect(0, 0, px(3), height)
-        }
+    /** When the question you see came. */
+    private var since = 0L
+
+    /** The second half of a double-click must not answer the question that has just taken the place of the first. */
+    private fun answer(id: String, yes: Boolean) {
+        if (System.currentTimeMillis() - since > 500) host.source.answer(id, yes)
+    }
+
+    /** The question that is open in full, and its window. */
+    private var whole: Pair<String, JBPopup>? = null
+
+    private fun closeWhole() {
+        whole?.second?.cancel()
+        whole = null
+    }
+
+    override fun removeNotify() {
+        super.removeNotify()
+        closeWhole()
     }
 
     fun show(s: RoomState) {
         val open = s.asks.filter { it.answeredAt == null }
-        val first = open.firstOrNull()
+        val first = open.firstOrNull { it.id == chosen } ?: open.firstOrNull()
+        if (first?.id != chosen) since = System.currentTimeMillis()
+        chosen = first?.id
+        val place = open.indexOf(first)
         val seat = s.seat(first?.seat)
         val look = s.seats.firstOrNull { it.look }
-        val now = listOf(first?.id, open.size, seat?.name, look?.name)
+        val name = if (s.seats.size > 1) "Group chat" else "Chat"
+        val now = listOf(name, first?.id, open.map { it.id }, seat?.name, look?.name, look?.handle)
         if (now == drawn) return
+        // What was answered elsewhere cannot be answered here any more.
+        if (open.none { it.id == whole?.first }) closeWhole()
         val hadFocus =
             KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner?.let { SwingUtilities.isDescendingFrom(it, this) } == true
         drawn = now
         row.removeAll()
+        row.gives = null
+        var next: JComponent? = null
         hot = first != null || look != null
         border = JBUI.Borders.empty(3, 12)
         fun add(c: JComponent) = row.add(c)
         fun needs() =
             add(
                 Plain("Needs you", Mark("alert-circle", 16), SwingConstants.LEFT).apply {
-                    font = Look.bold
+                    wear { Look.bold }
                     foreground = Look.ask
                 },
             )
@@ -71,7 +106,7 @@ class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
                     addActionListener { host.ownTab(look.handle + TERMINAL) }
                 },
             )
-        } else if (first == null) add(Plain("Nothing is waiting for you.").tellsAll().apply { foreground = Look.dim })
+        } else if (first == null) add(Plain(name).apply { wear { Look.bold } })
         else {
             needs()
             add(Plain("${seat?.name ?: first.seat} " + first.wants.words))
@@ -87,26 +122,40 @@ class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
                 add(
                     JButton("Show All").apply {
                         isOpaque = false
-                        addActionListener { all(this, first.command) }
+                        addActionListener {
+                            closeWhole()
+                            whole = first.id to all(this, first, host.source::answer)
+                        }
                     },
                 )
             add(
-                JButton(if (first.lasting) "Allow From Now On" else "Allow Once").apply {
+                JButton(yes(first)).apply {
                     isOpaque = false
-                    addActionListener { host.source.answer(first.id, true) }
+                    addActionListener { answer(first.id, true) }
+                    main()
                 },
             )
             add(
                 JButton("Reject").apply {
                     isOpaque = false
-                    addActionListener { host.source.answer(first.id, false) }
+                    addActionListener { answer(first.id, false) }
                 },
             )
-            if (open.size > 1) add(Plain("${open.size - 1} more").apply { foreground = Look.dim })
+            if (open.size > 1) {
+                add(Plain("${place + 1} of ${open.size}").apply { foreground = Look.dim })
+                next =
+                    tool("Next question", "chevron-right") {
+                        chosen = open[(place + 1) % open.size].id
+                        show(s)
+                    }
+                add(next!!)
+            }
         }
         row.revalidate()
         repaint()
-        if (hadFocus) SwingUtilities.invokeLater { requestFocusInWindow() }
+        // Never onto "Allow": the next key you press was not meant for this question.
+        isFocusable = hadFocus && first != null && next == null
+        if (hadFocus) SwingUtilities.invokeLater { if (first == null) transferFocus() else (next ?: this).requestFocusInWindow() }
     }
 }
 
@@ -120,28 +169,60 @@ internal fun brief(command: String, most: Int = 90): String {
         if (more == 0) "" else "   and $more more ${if (more == 1) "line" else "lines"}"
 }
 
-private fun all(at: JComponent, command: String) {
+private fun yes(a: Ask) = if (a.lasting) "Allow From Now On" else "Allow Once"
+
+/** The whole command, with the answer right under it. */
+private fun all(at: JComponent, ask: Ask, answer: (String, Boolean) -> Unit): JBPopup {
+    var popup: JBPopup? = null
+    fun button(name: String, yes: Boolean) =
+        JButton(name).apply {
+            addActionListener {
+                popup?.cancel()
+                answer(ask.id, yes)
+            }
+        }
     val text =
-        JTextArea(shown(command)).apply {
+        JTextArea(shown(ask.command)).apply {
             isEditable = false
             lineWrap = true
-            font = Look.mono
+            wear { Look.mono }
             border = JBUI.Borders.empty(8)
             caretPosition = 0
         }
-    com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
-        .createComponentPopupBuilder(JBScrollPane(text).apply { preferredSize = Dimension(px(560), px(260)) }, text)
+    val page =
+        JPanel(BorderLayout()).apply {
+            add(JBScrollPane(text).apply { border = JBUI.Borders.empty() })
+            add(
+                Flow(true).apply {
+                    border = JBUI.Borders.compound(JBUI.Borders.customLineTop(Look.line), JBUI.Borders.empty(4, 8))
+                    add(button("Reject", false))
+                    add(button(yes(ask), true).main())
+                },
+                BorderLayout.SOUTH,
+            )
+            val lines = shown(ask.command).lines().size
+            preferredSize = Dimension(px(560), px((lines * 20 + 70).coerceIn(130, 380)))
+        }
+    return JBPopupFactory.getInstance()
+        .createComponentPopupBuilder(page, text)
         .setTitle("All of It")
         .setRequestFocus(true)
         .setResizable(true)
         .setMovable(true)
         .createPopup()
-        .showUnderneathOf(at)
+        .also {
+            popup = it
+            // The answer has to be in sight, so it never reaches over the right edge of the window.
+            val root = SwingUtilities.getRootPane(at)
+            val x = SwingUtilities.convertPoint(at, 0, 0, root).x
+            val over = x + page.preferredSize.width + px(12) - root.width
+            it.show(com.intellij.ui.awt.RelativePoint(at, Point(-over.coerceIn(0, x), at.height + px(4))))
+        }
 }
 
 class Code(text: String) : Plain(text) {
     init {
-        font = Look.mono
+        wear { Look.mono }
         border = JBUI.Borders.empty(2, 6)
     }
 

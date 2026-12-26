@@ -36,6 +36,14 @@ object IconLibrary {
                 .toList()
         }
     }
+    /** What fits an agent, first in the list while you search for nothing. */
+    private val usual by lazy {
+        ("sparkles hammer flask pencil bug code terminal-2 test-pipe checklist eye search book file-text shield lock database server cloud " +
+                "git-branch git-merge git-pull-request rocket tool settings palette brush layout chart-bar calculator brain robot bulb " +
+                "compass map flag target bolt package puzzle plug api world language messages mail bell clock user users school")
+            .split(' ')
+            .mapNotNull { byName[it] }
+    }
     private val byName by lazy { all.associateBy { it.name } }
     val licence: String by lazy { javaClass.getResourceAsStream("/trio/icons/TABLER-LICENSE.txt")!!.bufferedReader().readText() }
 
@@ -44,7 +52,7 @@ object IconLibrary {
     /** Every word must match the name or a search word. Whole-name matches come first, then names that start with it. */
     fun search(text: String): List<Entry> {
         val words = text.take(80).lowercase().split(' ', '-').filter { it.isNotBlank() }.distinct().take(6)
-        if (words.isEmpty()) return all
+        if (words.isEmpty()) return usual + (all - usual.toSet())
         fun rank(e: Entry): Int? {
             var sum = 0
             for (w in words) sum +=

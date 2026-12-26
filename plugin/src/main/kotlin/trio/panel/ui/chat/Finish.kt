@@ -1,8 +1,5 @@
 package trio.panel.ui.chat
 
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.ModalityState
-import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.util.ui.JBUI
 import java.awt.*
 import javax.swing.*
@@ -13,8 +10,10 @@ import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.Plain
+import trio.panel.ui.main
 import trio.panel.ui.px
 import trio.panel.ui.tip
+import trio.panel.ui.wear
 import trio.panel.ui.words
 
 /** A finish as the chat shows it. [undone] when all of its turns were taken back. */
@@ -38,7 +37,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
             object : JPanel(BorderLayout(0, px(6))) {
                 init {
                     isOpaque = false
-                    border = JBUI.Borders.empty(8, 12, 8, 10)
+                    border = if (over) JBUI.Borders.emptyLeft(2) else JBUI.Borders.empty(10, 14, 10, 12)
                 }
 
                 override fun paintComponent(g: Graphics) {
@@ -47,8 +46,10 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                         q.color = Look.raised
                         q.fillRoundRect(0, 0, width - 1, height - 1, px(12), px(12))
                     }
-                    q.color = Look.line
-                    q.drawRoundRect(0, 0, width - 1, height - 1, px(12), px(12))
+                    if (!over) {
+                        q.color = Look.edge
+                        q.drawRoundRect(0, 0, width - 1, height - 1, px(12), px(12))
+                    }
                     q.dispose()
                 }
             }
@@ -69,7 +70,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                 ),
             )
         else {
-            box.add(Plain("Ready for you").apply { font = Look.bold }, BorderLayout.NORTH)
+            box.add(Plain("Ready for you").apply { wear { Look.bold } }, BorderLayout.NORTH)
             box.add(
                 Column(3).apply {
                     val add = f.files.sumOf { it.add ?: 0 }
@@ -106,6 +107,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                             JButton("Put into Project…").apply {
                                 isOpaque = false
                                 addActionListener { host.bring() }
+                                main()
                             },
                         )
                     else
@@ -113,6 +115,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                             JButton("Accept").apply {
                                 isOpaque = false
                                 addActionListener { host.source.accept(f.id) }
+                                main()
                             },
                         )
                     add(
@@ -125,16 +128,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                         JButton("Undo All").apply {
                             isOpaque = false
                             toolTipText = "Takes back every turn of this. What you edited yourself since then stays."
-                            addActionListener {
-                                ApplicationManager.getApplication()
-                                    .invokeLater(
-                                        {
-                                            FileDocumentManager.getInstance().saveAllDocuments()
-                                            host.source.undoFinish(f.id)
-                                        },
-                                        ModalityState.nonModal(),
-                                    )
-                            }
+                            addActionListener { saved { host.source.undoFinish(f.id) } }
                         },
                     )
                 },
@@ -168,7 +162,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
             )
             add(
                 Plain(Marks.first(detail, 160)).apply {
-                    if (mono) font = Look.mono
+                    if (mono) wear { Look.mono }
                     foreground = Look.dim
                     minimumSize = Dimension(0, 0)
                     toolTipText = tip(detail)

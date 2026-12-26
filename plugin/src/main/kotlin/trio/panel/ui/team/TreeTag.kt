@@ -3,7 +3,6 @@ package trio.panel.ui.team
 import java.awt.*
 import java.awt.geom.*
 import kotlin.math.*
-import trio.panel.data.*
 import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.px

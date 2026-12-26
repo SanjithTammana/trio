@@ -54,19 +54,29 @@ class TreeView(private val host: Host) : javax.swing.JPanel(null) {
         if (s.seats.isEmpty()) return
         val p = Plan(s, width.toDouble(), height.toDouble())
         plan = p
-        // Wider spacing only when a name would not fit otherwise.
-        val tries = listOf(7, 14, 22)
-        val best = tries.firstOrNull { settle(s, p, it) == 0 }
-        if (best == null) tries.minBy { settle(s, p, it) }.let { settle(s, p, it) }
+        // Wider spacing only when a name would not fit otherwise. Whoever found no place chooses first the next time.
+        var first = emptySet<String>()
+        var best = emptySet<String>() to 0
+        var fewest = Int.MAX_VALUE
+        for (space in 7..28 step 3) repeat(3) {
+            val lost = settle(s, p, space, first)
+            if (lost.size < fewest) {
+                fewest = lost.size
+                best = first to space
+            }
+            if (lost.isEmpty()) return repaint()
+            first = first + lost
+        }
+        settle(s, p, best.second, best.first)
         repaint()
     }
 
-    /** Places every tip and name at one spacing. Answers how many names did not fit. */
-    private fun settle(s: RoomState, p: Plan, space: Int): Int {
+    /** Places every tip and name at one spacing. Answers whose names did not fit. */
+    private fun settle(s: RoomState, p: Plan, space: Int, first: Set<String>): Set<String> {
         val many = p.order.size > 9
         val r = px(if (many && width < px(520)) 10 else 13)
         p.spread(2.0 * r + px(space))
-        var lost = 0
+        val lost = HashSet<String>()
         val spots = p.order.filter { it in p.seats }.map { it to p.at(it.handle, p.end(it)) }
         val busy =
             spots.map { (_, c) -> Rectangle2D.Double(c.x - r - 1, c.y - r - 1, 2.0 * r + 2, 2.0 * r + 2) }.toMutableList<Rectangle2D>()
@@ -79,7 +89,10 @@ class TreeView(private val host: Host) : javax.swing.JPanel(null) {
         val sorted =
             spots.withIndex().sortedByDescending { (_, v) ->
                 val st = s.status(v.first).mood
-                (if (st == Mood.ASKING) 2 else 0) + (if (v.first.handle in host.opened) 1 else 0) + if (v.first.lead) 1 else 0
+                (if (st == Mood.ASKING) 4 else 0) +
+                    (if (v.first.handle in host.opened) 2 else 0) +
+                    (if (v.first.lead) 2 else 0) +
+                    if (v.first.handle in first) 1 else 0
             }
         for ((i, v) in sorted) {
             val (a, c) = v
@@ -105,9 +118,9 @@ class TreeView(private val host: Host) : javax.swing.JPanel(null) {
                 val slant =
                     listOf(rightBox to 1, leftBox to -1)
                         .flatMap { (b, k) ->
-                            listOf(-1, 1).map { v -> Rectangle(b.first.x - k * px(4), b.first.y + v * (h * 2 / 3), w, h) to b.second }
+                            STEPS.map { v -> Rectangle(b.first.x - k * px(4), (b.first.y + v * h).toInt(), w, h) to b.second }
                         }
-                        .sortedBy { (b, _) -> if ((b.centerX > c.x) == (side > 0)) 0 else 1 }
+                        .sortedWith(compareBy({ (b, _) -> abs(b.centerY - c.y) > h * .8 }, { (b, _) -> (b.centerX > c.x) != (side > 0) }))
                 val near = if (side > 0) rightBox else leftBox
                 val far = if (side > 0) leftBox else rightBox
                 val tries =
@@ -144,7 +157,7 @@ class TreeView(private val host: Host) : javax.swing.JPanel(null) {
             }
             if (got == null) {
                 tag.isVisible = false
-                lost++
+                lost += a.handle
             } else {
                 tag.bounds = got.first
                 tag.side = got.second
@@ -181,7 +194,9 @@ class TreeView(private val host: Host) : javax.swing.JPanel(null) {
             )
             q.color = Look.dim
             val t = "$m min"
-            q.drawString(t, (p.cx + p.rx * k - q.fontMetrics.stringWidth(t) / 2).toFloat(), (p.cy + px(14)).toFloat())
+            val x = p.cx + p.rx * k - q.fontMetrics.stringWidth(t) / 2
+            // Where there is no room beside "You", the line has to do without its name.
+            if (x > p.cx + px(50)) q.drawString(t, x.toFloat(), (p.cy + px(14)).toFloat())
         }
         draw(Line2D.Double(p.cx, p.cy, p.cx, p.cy + px(18)), round(2f), Look.ink, .6f)
         q.composite = AlphaComposite.SrcOver
@@ -293,3 +308,6 @@ class TreeView(private val host: Host) : javax.swing.JPanel(null) {
         }
     }
 }
+
+/** How far a name may stand above or below its icon's middle, in its own heights. */
+private val STEPS = listOf(-.66, .66, -1.0, 1.0)

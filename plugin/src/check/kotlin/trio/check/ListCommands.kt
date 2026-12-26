@@ -5,7 +5,6 @@ import java.awt.*
 import java.awt.event.*
 import javax.swing.*
 import trio.panel.data.*
-import trio.panel.icons.*
 
 /** The list of chats at the left. */
 internal object ListCommands : Commands {
@@ -20,29 +19,18 @@ internal object ListCommands : Commands {
                 side().let { it.menu.add(it.tree.marked()!!, a[0], rest.substringAfter(' ', "").ifEmpty { null }) }
                 "ok"
             }
-            "remove" -> {
-                side().let { it.menu.remove(it.tree.marked()!!, false) }
-                "ok"
-            }
-            "rename" -> {
-                live.rename(rest)
-                "ok"
-            }
+            "sidewide" -> com.intellij.openapi.wm.ToolWindowManager.getInstance(p).getToolWindow("Trio Chats")!!.component.width.toString()
             "sidewidth" -> {
                 (com.intellij.openapi.wm.ToolWindowManager.getInstance(p).getToolWindow("Trio Chats")
                         as com.intellij.openapi.wm.ex.ToolWindowEx)
                     .let { it.stretchWidth(rest.toInt() - it.component.width) }
                 "ok"
             }
-            "addsub" -> {
-                side().let { it.menu.add(it.tree.marked()!!, rest) }
-                "ok"
-            }
             "subbutton" -> {
                 SwingUtilities.invokeLater { UIUtil.findComponentsOfType(side(), JButton::class.java)[1].doClick() }
                 "ok"
             }
-            "chats" -> side().tree.lines().joinToString("\n   ", "\n   ")
+            "lines" -> side().tree.lines().joinToString { it.trim() }
             "chat" -> {
                 val t = side().tree
                 val r = side().tree.lines().indexOfFirst { it.trim().startsWith(rest) }
@@ -61,20 +49,6 @@ internal object ListCommands : Commands {
                     ),
                 )
                 "row $r"
-            }
-            "fold" -> {
-                side().tree.let { t ->
-                    val r = side().tree.lines().indexOfFirst { it.startsWith(rest) }
-                    if (t.isExpanded(r)) t.collapseRow(r) else t.expandRow(r)
-                }
-                "ok"
-            }
-            "removechat" -> {
-                side().let { s ->
-                    val i = s.tree.marked()!!
-                    SwingUtilities.invokeLater { s.menu.remove(i) }
-                }
-                "ok"
             }
             "newchat" -> {
                 UIUtil.findComponentsOfType(side(), JButton::class.java).first().doClick()
@@ -121,10 +95,6 @@ internal object ListCommands : Commands {
                             MenuSelectionManager.defaultManager().selectedPath + arrayOf<MenuElement>(m, m.popupMenu)
                     else m.doClick()
                 }
-                "asked"
-            }
-            "sidekeys" -> {
-                side().tree.requestFocusInWindow()
                 "asked"
             }
             else -> null

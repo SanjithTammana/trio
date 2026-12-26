@@ -20,8 +20,9 @@ import javax.swing.Timer
 import trio.panel.Room
 import trio.panel.TrioRooms
 import trio.panel.TrioToolWindow
-import trio.panel.data.Engine
+import trio.panel.data.Programs
 import trio.panel.icons.Everywhere
+import trio.panel.ui.key
 
 /**
  * The same chat inside JetBrains Air: Air runs `trio acp`, a pipe to the service that owns the chats, so it shows the chat with the lead
@@ -71,7 +72,7 @@ object AirDoor {
 
     /** Adds Trio to the person's own agents in Air, or brings its place up to date. Everything else in the file stays. */
     fun add(): Boolean {
-        val program = Engine.program().toString()
+        val program = Programs.trio().toString()
         val f = settings
         val all =
             if (Files.exists(f))

@@ -8,9 +8,10 @@ import trio.panel.ui.Flow
 import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
-import trio.panel.ui.Title
+import trio.panel.ui.Plain
 import trio.panel.ui.Words
 import trio.panel.ui.px
+import trio.panel.ui.team.SeatIcon
 import trio.panel.ui.tip
 
 class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
@@ -29,24 +30,82 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
 
     private fun line(host: Host, it: ChatLine): JComponent {
         val among = it.from != null && host.state.seat(it.to) != null && it.to != it.from
+        // What you wrote to one agent says so, unless its name already starts it.
+        val yours = it.from == null && host.state.seat(it.to)?.lead == false && !it.text.startsWith("@")
         return Bubble(
             host,
             it.from,
             if (among && !host.source.pretend) Marks.first(it.text) else it.text,
-            if (among) it.to else null,
+            if (among || yours) it.to else null,
             alarm = it.alarm,
         )
     }
 
-    private val names = host.icons.onChange(host) { log.clear() }
+    private val icons =
+        host.icons.onChange(host) {
+            log.clear()
+            drawn = null
+            aim(host.state)
+        }
     private val start = Start(host)
     private val box =
-        MessageBox("Message the lead", "Message to the group", host.source::attach) { it, back -> host.source.say(it, null, back) }
+        MessageBox("Message the lead", "Message to the group", host.source::attach, ::words) { it, back ->
+            log.latest()
+            host.source.say(it, to.takeUnless { _ -> names(it) }, back)
+        }
+    /** The agent the next message goes to; null is the lead. */
+    private var to: String? = null
+    private var drawn: Any? = null
+
+    /** Whether a message says itself whom it is for. */
+    private fun names(text: String) =
+        text.startsWith("@") && text.drop(1).takeWhile(Char::isLetterOrDigit).lowercase().let { it == "all" || host.state.seat(it) != null }
+
+    /** Writes to [seat] from now on. Never while something is written: that was meant for somebody. */
+    fun toward(seat: String?) {
+        if (!box.empty) return
+        to = seat.takeIf { host.state.seat(it)?.lead == false }
+        aim(host.state)
+    }
+
+    private fun aim(s: RoomState) {
+        val seat = s.seat(to)
+        if (seat == null) to = null
+        val other = s.seats.firstOrNull { !it.lead }?.let { ", or @${it.handle}" }.orEmpty()
+        box.hint = if (seat == null) "Message the lead$other" else "Message ${seat.name}"
+        val now = listOf(seat?.handle, seat?.name, seat?.provider)
+        if (now == drawn) return
+        drawn = now
+        if (seat == null) box.toward(null)
+        else
+            box.toward(
+                Plain("To ${seat.name}", SeatIcon(host, seat), SwingConstants.LEFT).apply {
+                    iconTextGap = px(7)
+                    minimumSize = Dimension(0, 0)
+                    tellsAll()
+                },
+                "Write to the lead instead",
+            ) {
+                to = null
+                aim(host.state)
+                box.field.requestFocusInWindow()
+            }
+    }
+
+    /** Who can be written to, and what can be asked of the chat itself. */
+    private fun words() =
+        host.state.seats.map { Word("@" + it.handle, listOf(it.name, it.provider).distinct().joinToString(", "), SeatIcon(host, it)) } +
+            if (host.source.pretend) emptyList()
+            else
+                listOfNotNull(
+                    Word("/changes", "What the last change did"),
+                    Word("/undo", "Takes back the last change"),
+                    Word("/apply", "Puts the copy into your project").takeIf { host.state.copy != null },
+                )
 
     init {
         isOpaque = false
         minimumSize = Dimension(px(120), px(80))
-        add(Title("Group chat"), BorderLayout.NORTH)
         middle.add(log, "log")
         middle.add(start, "start")
         add(middle)
@@ -61,33 +120,31 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     }
 
     fun show(s: RoomState) {
-        start.note(s.chat.joinToString("\n\n") { it.text }.ifEmpty { null })
         busy.show(s)
-        cards.show(
-            middle,
-            if (s.seats.isNotEmpty() && s.chat.all { it.from == "trio" && !it.alarm } && s.changes.isEmpty() && s.tasks.isEmpty()) "start"
-            else "log",
-        )
-        box.field.emptyText.text = "Message the lead" + (s.seats.firstOrNull { !it.lead }?.let { ", or @${it.handle}" } ?: "")
+        val new = s.seats.isNotEmpty() && s.changes.isEmpty() && s.tasks.isEmpty() && s.chat.all { it.from == "trio" && !it.alarm }
+        if (new) start.note(s.chat.joinToString("\n\n") { it.text }.ifEmpty { null })
+        cards.show(middle, if (new) "start" else "log")
+        aim(s)
         val last = s.finishes.lastOrNull()?.id
+        val changes = s.changes.associateBy { it.id }
         val all: List<Any> =
             if (s.changes.isEmpty()) s.chat
             else
                 (s.chat.map { it.at to it } +
                         s.changes.map { it.at to it } +
-                        s.finishes.map { it.at to Done(it, undone(s, it), s.copy != null, it.id != last) })
+                        s.finishes.map { it.at to Done(it, undone(changes, it), s.copy != null, it.id != last) })
                     .sortedBy { it.first }
                     .map { it.second }
         log.show(all)
     }
 
-    private fun undone(s: RoomState, f: Finish) =
-        f.changes.all { id -> s.changes.firstOrNull { it.id == id }?.let { it.undone.size >= it.files.size } == true }
+    private fun undone(changes: Map<String, Change>, f: Finish) =
+        f.changes.all { id -> changes[id]?.let { it.undone.size >= it.files.size } == true }
 }
 
 /** What a chat shows before the first message. It places its parts itself: where it is too low for all, what you can press stays. */
 private class Start(host: Host) : JPanel(null) {
-    private val title = Words("What should the team do?", Look.bold)
+    private val title = Words("What should the team do?", { Look.bold })
     private val more =
         Words(
             "Write it below. The lead does it, or gives parts of it to the agents you add. Every step and every change shows up here, and you can undo each one.",

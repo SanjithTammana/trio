@@ -6,7 +6,7 @@ Opens a separate PyCharm with the panel in it. Your own PyCharm is not touched.
 powershell -ExecutionPolicy Bypass -File plugin\run.ps1
 ```
 
-That shows pretend data. For real agents, build Trio first (`cargo build --release` in `service/`), then add `-Real`. `-Keep` keeps the sandbox's old state. The path to Trio is `trioPrograms` in `gradle.properties`, one for each kind of computer; the plugin carries its own copies.
+That shows pretend data. For real agents, build Trio first (`cargo build --release` in `service/` and in `hear/`; on Windows with ARM `hear\build-arm.bat build --release`, which needs LLVM), then add `-Real`. `-Keep` keeps the sandbox's old state. The path to Trio is `trioPrograms` in `gradle.properties`, one for each kind of computer; the plugin carries its own copies.
 
 | Do | How |
 |---|---|
@@ -27,9 +27,8 @@ That shows pretend data. For real agents, build Trio first (`cargo build --relea
 | For | Run in this folder |
 |---|---|
 | Icon-file and record tests | `gradlew test` |
-| Live checks (V30 to V32) | `sh tools/restart.sh`, then `node tools/verify.mjs`; restart again, then `node tools/verify.mjs after` |
-| Crowding in the tree | `node tools/crowd.mjs` |
-| All pictures | `node tools/shots.mjs`, saved in `shots/` |
+| Checks of the window | `node tools/attack.mjs`, where nobody sees it: see [how to work on Trio](docs/DEVELOP.md) |
+| One command to the sandbox | `node tools/drive.mjs "size 900 700" "view tree"`, after `sh tools/restart.sh` |
 | New engine build in the sandbox | `sh tools/fresh.sh -Real -Air`, which also ends the old service |
 | Stop the sandbox | `tools/stop.ps1` |
 

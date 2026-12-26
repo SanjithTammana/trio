@@ -16,6 +16,7 @@ flowchart LR
 - **No dead stops:** when an agent runs out of usage, the next one you listed goes on in its place.
 - **One card at the end:** what changed, which tests ran, who reviewed it. Accept it or take it all back, by turn or by file.
 - **Shared tools:** one list of MCP servers for the whole team, each used only after you say yes.
+- **Speak instead of typing:** dictation on your own computer; nothing you say leaves it.
 - **Your teams:** keep a team and start chats with it.
 - **Limits:** the team pauses after as many turns or dollars as you allow.
 
@@ -39,9 +40,10 @@ Early version: try it on work you can afford to redo. An agent that may run comm
 |---|---|
 | [plugin/](plugin/) | The plugin, in Kotlin |
 | [service/](service/) | The program inside it, in Rust. It owns the chats and starts the agents |
+| [hear/](hear/) | A small program that turns speech into text, around [whisper.cpp](https://github.com/ggml-org/whisper.cpp) |
 
 Every change to `main` is tested on Windows, macOS and Linux and becomes a release once all tests pass. See [releases](plugin/docs/RELEASE.md) and [privacy](plugin/docs/PRIVACY.md).
 
 Want to change something? [Working on Trio](plugin/docs/DEVELOP.md) says where things are and how to check them.
 
-Apache-2.0. Icons: Tabler, MIT, licence included with the plugin.
+Apache-2.0. Icons: Tabler, MIT, licence included with the plugin. Speech: whisper.cpp and OpenAI's Whisper model, MIT, likewise.

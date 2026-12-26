@@ -1,6 +1,5 @@
 package trio.panel.data
 
-import com.google.gson.JsonObject
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.util.Disposer
@@ -14,7 +13,8 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
         private set
 
     private val journals = HashMap<String, java.util.TreeMap<Int, JournalLine>>()
-    private var rev = 0L
+    /** The last answer. The next one says only what is different. */
+    private var had: Answer? = null
     private var asking = false
     private var again = false
     private var working = false
@@ -48,7 +48,7 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
 
     /** The service was started again: it counts its changes from the beginning. */
     fun relink() {
-        rev = 0
+        had = null
         journals.clear()
         fetch()
     }
@@ -63,14 +63,15 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
         asking = true
         val now = after.toList()
         after.clear()
-        engine.ask("get", "chat" to id, "after" to rev).whenComplete { r, e ->
-            val read = r?.asJsonObject?.let { runCatching { read(it) }.getOrNull() }
+        val before = had
+        engine.ask("get", "chat" to id, "after" to (before?.rev ?: 0L), "part" to (before?.part ?: 0L)).whenComplete { r, e ->
+            val read = r?.asJsonObject?.let { runCatching { answer(id, it, before) }.getOrNull() }
             later {
                 asking = false
                 if (e != null && e.message?.contains("gone") == true) gone()
                 if (read != null) {
                     for ((seat, l) in read.lines) journals.getOrPut(seat) { java.util.TreeMap() }[l.n] = l
-                    rev = read.rev
+                    had = read
                     working = read.working
                     shown = read.state.copy(seats = read.state.seats.map { it.copy(doing = doing(it.handle)) })
                     title = read.title
@@ -88,7 +89,7 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
     /** The step an agent is on, or what comes between steps. */
     private fun doing(seat: String): String {
         val l =
-            journals[seat]?.values?.lastOrNull {
+            journals[seat]?.descendingMap()?.values?.firstOrNull {
                 it.kind == Line.TOOL || it.kind == Line.TOOL_END || it.kind == Line.TEXT || it.kind == Line.START
             }
         return when (l?.kind) {
@@ -99,153 +100,6 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
             else -> "thinks"
         }
     }
-
-    private class Read(
-        val state: RoomState,
-        val title: String,
-        val lines: List<Pair<String, JournalLine>>,
-        val rev: Long,
-        val working: Boolean,
-    )
-
-    private fun read(r: JsonObject): Read {
-        val c = r["chat"].asJsonObject
-        fun JsonObject.time(k: String) = get(k)?.takeIf { !it.isJsonNull }?.asLong?.let(Instant::ofEpochMilli)
-        fun JsonObject.yes(k: String) = get(k)?.takeIf { !it.isJsonNull }?.asBoolean
-        val seats =
-            c.list("seats").map { s ->
-                Seat(
-                    s("handle")!!,
-                    s("name")!!,
-                    ROLES[s("role")] ?: s("role")!!.lowercase(),
-                    s("provider")!!,
-                    null,
-                    s("handle") == "lead",
-                    s.list("switches").map { Switch(it.time("at")!!, it("from")!!, it("to")!!) },
-                    s("under"),
-                    id,
-                    null,
-                    s("mode") ?: "ask",
-                    s("own"),
-                    s("session") != null,
-                    s("agent") == Engine.CLAUDE,
-                    s.yes("look") == true,
-                    s("full")?.toInt(),
-                )
-            }
-        val works = r["working"].asJsonArray.map { it.asString }
-        // One writes at a time: who has work but does not start waits for the one that writes now.
-        fun ahead(t: JsonObject): String? {
-            if (t.time("started") != null || t.time("ended") != null || t("seat") in works) return null
-            return seats
-                .firstOrNull { it.handle in works && it.mode != "read" && seats.any { m -> m.handle == t("seat") && m.mode != "read" } }
-                ?.handle
-        }
-        val tasks =
-            c.list("tasks").map {
-                Task(
-                    it("id")!!,
-                    it("seat")!!,
-                    it("goal")!!,
-                    ahead(it),
-                    it.time("queued")!!,
-                    it.time("started"),
-                    it.time("ended"),
-                    it("how")
-                        ?: when (it.yes("ok")) {
-                            true -> "done"
-                            false -> "stopped"
-                            null -> null
-                        },
-                )
-            }
-        val asks =
-            c.list("asks").map {
-                Ask(
-                    it("id")!!,
-                    it("seat")!!,
-                    it("command")!!,
-                    it.time("at")!!,
-                    it.time("answered"),
-                    it.yes("allowed"),
-                    Ask.Wants.entries.firstOrNull { w -> w.name.equals(it("wants"), true) } ?: Ask.Wants.COMMAND,
-                    it.yes("lasting") == true,
-                )
-            }
-        val says =
-            c.list("says").map {
-                ChatLine(
-                    it("id")!!,
-                    it.time("at")!!,
-                    it("from"),
-                    it("text")!!,
-                    it("to"),
-                    it.yes("alarm") == true,
-                    it["trouble"]
-                        ?.takeIf { x -> x.isJsonObject }
-                        ?.asJsonObject
-                        ?.let { x ->
-                            Trouble.Kind.entries
-                                .firstOrNull { k -> k.name.equals(x("kind"), true) }
-                                ?.let { k -> Trouble(k, x("seat"), x("again"), x.yes("open") == true) }
-                        },
-                )
-            }
-        val lines =
-            r.list("lines").mapNotNull { l ->
-                val kind = Line.entries.firstOrNull { it.name.equals(l("kind"), true) } ?: return@mapNotNull null
-                l("seat")!! to
-                    JournalLine(l["n"].asInt, l.time("at")!!, kind, l("id"), l("tool"), l("text").orEmpty(), l("path"), l.yes("ok"))
-            }
-        val busy = r["working"].asJsonArray.size() > 0
-        // When everybody is done the clock stops, so the bars stay as they ended.
-        val now = if (busy) Instant.now() else tasks.mapNotNull { it.endedAt }.maxOrNull() ?: c.time("started")!!
-        val changes =
-            c.list("changes").map { x ->
-                Change(x("id")!!, x("seat")!!, x.time("at")!!, files(x), x["undone"].asJsonArray.map { it.asString }.toSet())
-            }
-        val copy = c["copy"]?.takeIf { it.isJsonObject }?.asJsonObject?.let { OwnCopy(it("work")!!, it("branch")!!) }
-        val done =
-            c.list("finishes").map { f ->
-                Finish(
-                    f("id")!!,
-                    f.time("at")!!,
-                    f["changes"].asJsonArray.map { it.asString },
-                    files(f),
-                    f.list("tests").map { Tested(it("command")!!, it("seat")!!, it.yes("ok"), it.yes("old") == true) },
-                    f["review"]
-                        ?.takeIf { it.isJsonObject }
-                        ?.asJsonObject
-                        ?.let { Reviewed(it("seat")!!, it("words")!!, it.yes("same") == true) },
-                    f.yes("accepted") == true,
-                )
-            }
-        return Read(
-            RoomState(
-                c("request").orEmpty(),
-                c.time("started")!!,
-                now,
-                seats,
-                tasks,
-                emptyList(),
-                asks,
-                says,
-                changes,
-                copy,
-                c["limit"].asJsonObject.let { Limit(it["turns"].asInt, it("dollars")?.toDouble()) },
-                c["cost"].asJsonObject["spent"].asDouble,
-                c["stand_ins"].asJsonArray.map { it.asString },
-                done,
-                r["settled"].asBoolean,
-            ),
-            c("title")!!,
-            lines,
-            r["rev"].asLong,
-            busy,
-        )
-    }
-
-    private fun files(x: JsonObject) = x.list("files").map { f -> Changed(f("path")!!, f("how")!!, f("add")?.toInt(), f("del")?.toInt()) }
 
     private fun send(op: String, vararg with: Pair<String, Any?>, failed: () -> Unit = {}, then: (String) -> Unit = {}) {
         engine.ask(op, "chat" to id, *with).whenComplete { r, e ->
@@ -324,18 +178,5 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
         dead = true
         clock.stop()
         listeners.clear()
-    }
-
-    companion object {
-        private val ROLES =
-            mapOf(
-                "Lead" to "lead",
-                "Builder" to "build",
-                "Tester" to "test",
-                "Reviewer" to "review",
-                "Researcher" to "triage",
-                "Designer" to "design",
-                "Writer" to "write",
-            )
     }
 }

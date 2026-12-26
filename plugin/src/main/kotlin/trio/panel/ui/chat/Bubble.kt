@@ -12,6 +12,7 @@ import trio.panel.ui.Words
 import trio.panel.ui.px
 import trio.panel.ui.team.SeatIcon
 import trio.panel.ui.team.standsFor
+import trio.panel.ui.wear
 import trio.panel.ui.words
 
 /** One message: yours in a box at the right, everyone else's with icon and name. */
@@ -21,13 +22,25 @@ class Bubble(host: Host, from: String?, text: String, to: String? = null, active
         isOpaque = false
         val seat = host.state.seat(from)
         when {
-            from == null -> add(Yours(text))
+            from == null -> {
+                add(Yours(text))
+                host.state.seat(to)?.let {
+                    add(
+                        Plain("to ${it.name}", SwingConstants.RIGHT).apply {
+                            wear { Look.small }
+                            foreground = Look.dim
+                            border = JBUI.Borders.empty(0, 0, 2, 4)
+                        },
+                        BorderLayout.NORTH,
+                    )
+                }
+            }
             seat == null && alarm -> {
                 (layout as BorderLayout).hgap = px(7)
                 add(Plain(Mark("alert-circle", 16, Look.ask)).apply { verticalAlignment = SwingConstants.TOP }, BorderLayout.WEST)
                 add(Words(text))
             }
-            seat == null -> add(Words(text, Look.small, Look.dim))
+            seat == null -> add(Words(text, { Look.small }, Look.dim))
             else -> {
                 add(
                     JPanel(BorderLayout()).apply {
@@ -53,10 +66,10 @@ class Bubble(host: Host, from: String?, text: String, to: String? = null, active
 }
 
 /** Your own words: a box as wide as they are, at the right. A very long message shows its start. */
-private class Yours(text: String) : JPanel(null) {
+internal class Yours(text: String) : JPanel(null) {
     private val long = text.length > 1500 || text.lines().size > 16
     private val words = Words(if (long) text.lines().take(12).joinToString("\n").take(1200).trimEnd() + "…" else text)
-    private val box =
+    internal val box =
         object : JPanel(BorderLayout(0, px(4))) {
             init {
                 isOpaque = false
@@ -107,7 +120,7 @@ private class Yours(text: String) : JPanel(null) {
 
 class Name(host: Host, seat: Seat) : Plain(seat.name, SeatIcon(host, seat), LEFT) {
     init {
-        font = Look.bold
+        wear { Look.bold }
         iconTextGap = px(7)
     }
 }

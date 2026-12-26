@@ -27,7 +27,10 @@ flowchart LR
 | Add an agent | **Add Agent**, or right-click a chat or agent |
 | Write several lines | Shift+Enter. Enter sends |
 | Stop | **Stop** over the message box ends everybody's turn; □ on an agent only its own |
-| Write to one agent | Click it, or start with `@tester`. `@all` reaches everybody |
+| Speak instead of typing | The microphone in the message box, or Ctrl+Shift+M. ✓ or Enter writes it down, Esc forgets it. You read it before you send it |
+| Write to one agent | Click it: the message box then says **To Builder**, and ✕ goes back to the lead. Or type `@` and pick one. `@all` reaches everybody |
+| See what an agent does | Click it. In a chat with one agent: the list button at the top |
+| Send something again | Up, in the empty message box |
 | Attach files or pictures | Paper clip, drop them on the message box, or paste a picture |
 | Decide what agents may do | **Ask ▾** at the top: Read only, Ask, Auto |
 | Make the team pause | **Ask ▾**, *Pause the Team*: after so many turns of its own, or so many dollars |
@@ -61,6 +64,8 @@ flowchart LR
 - Not every agent takes a server at a web address. Its chat says so, and it goes on without.
 
 ## Good to know
+- **Dictation** happens on your computer. The first time, Trio asks to download a speech model, once, 60 MB. It understands English, up to five minutes at a time. In Air on a phone, use the microphone of the phone's own keyboard.
+- **Bold in the list of chats** means something was said there that you have not seen yet.
 - **Read only, Ask and Auto are kept by the agent itself**, with its own settings. Trio refuses what a read-only agent asks for, and does not start one that has no such setting. An agent that may run commands can do what you can do on this computer. For work you do not trust, use the agent's own sandbox.
 - **Undo covers what changed in the folder during a turn.** If you edited files yourself in that time, take back single files.
 - **Taking over:** only agents you ticked ever take over. The new one sees the task, the files and what was done so far, so its company sees that too. A reviewer is never replaced by an agent that wrote the work. With nobody ticked, the seat waits until its usage is back.
@@ -76,6 +81,7 @@ flowchart LR
 ## If something is wrong
 | You see | Do |
 |---|---|
+| "Nothing was heard" or "No microphone could be opened" | Check that it is on, and that your system lets the IDE use it. Windows: Settings > Privacy & security > Microphone, for desktop apps. macOS: System Settings > Privacy & Security > Microphone |
 | "… is not signed in" | Open that agent once in its own app or terminal and sign in |
 | "Undo is off in this chat" | Git is missing, or the folder is too big |
 | "Waits for the chat …" | Another chat changes files in the same folder. It goes on by itself |

@@ -13,11 +13,16 @@ flowchart LR
 
 | Folder | One job |
 |---|---|
-| `service/src/team/` | Chats, turns, copies, limits. The first line of each file says its job |
+| `service/src/team/` | The chats, and who sits in them. The first line of each file says its job |
+| `service/src/team/turn/` | One turn of one agent: what it is told, what it reports, how it ends, who goes on |
+| `service/src/team/saved/` | States of the files, undo, a chat's own copy |
+| `service/src/team/claude/`, `mcp/` | Claude Code in its terminal; other people's tool servers |
+| `service/src/team/door/`, `link/` | Editors; windows and the agents' tools |
 | `service/src/agents/` | Finding and fetching agents |
+| `hear/` | A small program of its own that turns speech into text, around whisper.cpp. The window records (`plugin/.../voice/`) |
 | `service/tests/team/` | One file per topic, against pretend agents (`pretend/`) with one shared start and stop (`lib/`) |
 | `plugin/src/main/kotlin/trio/panel/data/` | What the service said, read into plain values |
-| `plugin/src/main/kotlin/trio/panel/ui/` | `chat/`, `list/` and `team/`, and what they share |
+| `plugin/src/main/kotlin/trio/panel/ui/` | One folder for each part of the window: `chat`, `team`, `agent`, `list`, `setup`. Beside them what they share: text, buttons, colours |
 | `plugin/src/check/` | Moves, commands and rules for tests in a real IDE. Never shipped |
 
 ## Checks
@@ -26,8 +31,10 @@ flowchart LR
 |---|---|
 | Service, everything | `node service/tests/run.mjs <trio>` |
 | Service, one topic | `node service/tests/run.mjs <trio> takeover` |
+| Speech to text, with a real recording | `node hear/tests/hear.mjs <trio-hear>` |
 | Window, random use | `node plugin/tools/attack.mjs --ide <IDE> --seed 7 --seconds 60` |
-| Window, every state as a picture | `node plugin/tools/attack.mjs --ide <IDE> --pictures main` |
+| Window, every state as a picture | `node plugin/tools/attack.mjs --ide <IDE> --pictures main` (also `speech`, `quick`, `crowd`, `bare`) |
+| Window, 16 agents and a restart | `node plugin/tools/attack.mjs --ide <IDE> --story` |
 | File sizes | `node tools/sizes.mjs` |
 | Look of the code | `cargo fmt`, `gradlew ktfmtFormat`, `npx prettier@3.10.3 --write` |
 
@@ -38,7 +45,7 @@ The window checks need a plugin built with `-Pcheck`. They use their own setting
 - A test waits for a state (`until`, `settled`), never for a time.
 - A test never starts a program itself. `lib/world.mjs` does, and always puts it away again.
 - A changed word in the service may be read by any test: run all of them, not the one you think of.
-- A file over 450 lines took on a second job. Split it there, not in the middle.
+- A file over 400 lines took on a second job. Split it there, not in the middle.
 
 ## Whose fault is it?
 

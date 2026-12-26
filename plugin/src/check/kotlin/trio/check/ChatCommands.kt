@@ -1,15 +1,9 @@
 package trio.check
 
-import com.intellij.openapi.wm.WindowManager
 import com.intellij.util.ui.UIUtil
-import java.awt.*
-import java.awt.event.*
-import javax.swing.*
 import trio.panel.data.*
-import trio.panel.icons.*
-import trio.panel.ui.chat.Attached
 import trio.panel.ui.chat.MessageBox
-import trio.panel.ui.chat.Rich
+import trio.panel.ui.chat.NeedsBar
 import trio.panel.ui.key
 
 /** What a chat and its agents do. */
@@ -20,31 +14,12 @@ internal object ChatCommands : Commands {
                 rooms.new(rest.removePrefix("copy "), rest.startsWith("copy "))
                 "ok"
             }
-            "newteam" -> {
-                rooms.new(null, false, rest)
-                "ok"
-            }
-            "keepteam" -> {
-                side().menu.keep(room, rest)
-                "ok"
-            }
-            "teams" -> rooms.teams.joinToString { "${it.name}: ${it.who}" }
             "standins" -> {
                 if (rest.isNotEmpty()) live.lineUp(if (rest == "none") emptyList() else rest.split("|"))
                 live.state().standIns.joinToString("|")
             }
-            "finishes" -> live.state().let { s -> s.finishes.joinToString("\n   ", "\n   ") { "$it" } + " settled=${s.settled}" }
             "mode" -> {
                 live.mode(a[0].takeIf { it != "all" }, a[1])
-                "ok"
-            }
-            "changes" ->
-                live.state().let { s ->
-                    "copy=${s.copy?.work} " +
-                        s.changes.joinToString("\n   ", "\n   ") { "${it.id} ${it.seat}: ${it.files} undone=${it.undone}" }
-                }
-            "undo" -> {
-                live.undo(a[0], a.drop(1).ifEmpty { null }, false)
                 "ok"
             }
             "agents" ->
@@ -56,15 +31,6 @@ internal object ChatCommands : Commands {
             }
             "limit" -> {
                 live.limit(a[0].toInt(), a.getOrNull(1)?.toDouble())
-                "ok"
-            }
-            "limits" -> live.state().let { "${it.limit} spent=${it.spent} full=${it.seats.map { s -> s.full }}" }
-            "attach" -> {
-                UIUtil.findComponentsOfType(panel(p), trio.panel.ui.chat.Attached::class.java).first().add(rest)
-                "ok"
-            }
-            "switch" -> {
-                live.switch(a[0], rest.substringAfter(' '))
                 "ok"
             }
             "stopall" -> {
@@ -80,22 +46,37 @@ internal object ChatCommands : Commands {
                     .joinToString { "${it.seat}: ${it.command}" }
             "asks" -> live.state().asks.joinToString { "${it.seat}: ${it.command} ${it.allowed}" }
             "said" -> live.state().chat.joinToString("\n   ", "\n   ") { "${it.from ?: "YOU"} -> ${it.to ?: "all"}: ${it.text.take(300)}" }
-            "blank" ->
-                UIUtil.findComponentsOfType(WindowManager.getInstance().getFrame(p)!!.rootPane, trio.panel.ui.chat.Rich::class.java)
-                    .filter { it.isShowing }
-                    .let { all -> "${all.count { it.height < 10 }} of ${all.size}" }
             "states" -> live.state().let { s -> s.seats.joinToString { "${it.name}(${it.provider})=${s.status(it).text}" } }
             // Air draws its own controls, so these act on a point of the window instead of a component.
-            "air" -> {
-                trio.panel.air.AirDoor.open(p, room)
-                "ok"
-            }
-            "airon" -> {
-                trio.panel.air.AirDoor.on = rest != "no"
-                "here=${trio.panel.air.AirDoor.here}"
-            }
             "typed" -> {
                 UIUtil.findComponentsOfType(panel(p), MessageBox::class.java).first { it.isShowing }.field.text = rest.replace("|", "\n")
+                "ok"
+            }
+            // Every box you can write in, and to whom it says it goes.
+            "boxes" ->
+                UIUtil.findComponentsOfType(panel(p), MessageBox::class.java)
+                    .filter { it.isShowing }
+                    .joinToString { "${it.field.emptyText.text} [${it.field.text}]" }
+            // Three questions at once. Real ones come so only when agents work side by side.
+            "questions" -> {
+                val s = live.state()
+                val more =
+                    listOf(
+                        "git push origin main",
+                        "npm install left-pad",
+                        "cargo test --all -- --nocapture --test-threads 1 && cargo clippy",
+                    )
+                UIUtil.findComponentsOfType(panel(p), NeedsBar::class.java)
+                    .first()
+                    .show(s.copy(asks = more.mapIndexed { i, c -> Ask("pretend$i", s.seats[i % s.seats.size].handle, c, s.now) }))
+                "ok"
+            }
+            // As by hand: the keyboard is in the box, so what `@` and `/` offer comes up.
+            "types" -> {
+                val field = UIUtil.findComponentsOfType(panel(p), MessageBox::class.java).first { it.isShowing }.field
+                field.requestFocus()
+                field.text = rest
+                field.caretPosition = rest.length
                 "ok"
             }
             else -> null

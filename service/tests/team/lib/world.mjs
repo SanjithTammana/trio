@@ -72,10 +72,10 @@ export let service;
 /** The connection of the window. */
 export let panel;
 
-export async function start() {
+export async function start(exe = EXE) {
   const file = path.join(home, 'team', 'service.json');
   fs.rmSync(file, { force: true });
-  server = spawn(EXE, ['team', 'serve'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  server = spawn(exe, ['team', 'serve'], { stdio: ['ignore', 'ignore', 'pipe'] });
   server.stderr.on('data', (d) => (printed += d));
   gone = new Promise((r) => server.on('exit', r));
   service = await wait(() => {
@@ -129,7 +129,7 @@ export async function test(run, { before = () => {} } = {}) {
     check('it ran to its end', false, e.stack);
   }
   await stop().catch(() => server?.kill('SIGKILL'));
-  const crashed = printed.split('\n').filter((l) => l.includes('panicked'));
+  const crashed = printed.split('\n').filter((l) => /panicked|stuck at/.test(l));
   check('nothing crashed inside', !crashed.length, crashed);
   if (failed) console.log('kept', home);
   else
