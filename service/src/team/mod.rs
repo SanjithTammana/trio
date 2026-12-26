@@ -36,6 +36,7 @@ mod saved;
 mod seat;
 mod setup;
 mod store;
+mod stuck;
 mod teams;
 mod turn;
 

@@ -5,6 +5,9 @@
 //! The states live in a Git store of Trio's own, one per project under `~/.trio/team/snaps`. The
 //! project's own Git (index, stash, refs) is never touched, and a folder without Git works too.
 //! Files are kept byte for byte: no line endings are changed and no filters run.
+//!
+//! Every turn is saved before and after, and starting Git takes longer than what it does here (150 ms on Windows, one at a time for
+//! all programs). So it is asked once whether anything is different, and for more only then.
 
 use crate::team::store;
 use serde::{Deserialize, Serialize};
@@ -12,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// A bigger file is not saved, so it is not undone either.
@@ -24,14 +27,24 @@ const SLOW: Duration = Duration::from_secs(90);
 /// Never worth saving, also where nothing says so.
 pub(crate) const NEVER: &str = "\nnode_modules/\n.venv/\nvenv/\n__pycache__/\n.gradle/\n.idea/\n.trio/\n.DS_Store\n";
 
-/// One Git command at a time per service: its index has one writer. Holds the folders that cannot be saved, and why.
-pub(crate) static OFF: Mutex<Option<Off>> = Mutex::new(None);
-
+/// What is known about one project's store. Who writes there has it locked: an index has one writer. Each project has its own, so that
+/// saving a big one holds up no chat in another.
 #[derive(Default)]
-pub(crate) struct Off {
-    pub(crate) why: HashMap<PathBuf, String>,
-    /// States saved lately, by store. A turn may still hold one that its chat does not list yet.
-    pub(crate) recent: Vec<(PathBuf, String, Instant)>,
+pub(crate) struct Store {
+    /// The folders that cannot be saved, and why.
+    why: HashMap<PathBuf, String>,
+    /// States saved lately. A turn may still hold one that its chat does not list yet.
+    pub(crate) recent: Vec<(String, Instant)>,
+    /// The last state of each folder: what its index holds.
+    last: HashMap<PathBuf, String>,
+    /// Where the project's own Git says what to leave out.
+    exclude: HashMap<PathBuf, PathBuf>,
+}
+
+pub(crate) fn store_at(path: &Path) -> Arc<Mutex<Store>> {
+    static ALL: Mutex<Option<HashMap<PathBuf, Arc<Mutex<Store>>>>> = Mutex::new(None);
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    all.get_or_insert_default().entry(path.into()).or_default().clone()
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -81,7 +94,8 @@ impl Snap {
         }
         if !s.store.join("HEAD").is_file() {
             // Two chats can begin in a new project at once.
-            let _one = OFF.lock().unwrap_or_else(|e| e.into_inner());
+            let one = store_at(&s.store);
+            let _one = one.lock().unwrap_or_else(|e| e.into_inner());
             if !s.store.join("HEAD").is_file() {
                 std::fs::create_dir_all(&s.store).map_err(|e| e.to_string())?;
                 s.git(&["init", "-q"], b"")?;
@@ -90,12 +104,21 @@ impl Snap {
         std::fs::create_dir_all(s.store.join("info")).map_err(|e| e.to_string())?;
         // The strongest attributes there are: nothing a project sets can change bytes on the way in or out.
         s.info("attributes", "* -text -filter -ident -working-tree-encoding\n")?;
-        let own = crate::git::gitwatch::git_result(&s.dir, &["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"])
-            .ok()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_default();
+        let own = s.exclude().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         s.info("exclude", &(own + NEVER))?;
         Ok(s)
+    }
+
+    fn exclude(&self) -> Option<PathBuf> {
+        // Asked only where there is a Git, and once.
+        self.dir.ancestors().find(|d| d.join(".git").exists())?;
+        let store = store_at(&self.store);
+        if let Some(p) = store.lock().unwrap_or_else(|e| e.into_inner()).exclude.get(&self.dir) {
+            return Some(p.clone());
+        }
+        let p = crate::git::gitwatch::git_result(&self.dir, &["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]).ok()?;
+        store.lock().unwrap_or_else(|e| e.into_inner()).exclude.insert(self.dir.clone(), PathBuf::from(&p));
+        Some(p.into())
     }
 
     /// Git may be reading it for another chat right now: it is replaced whole, and only when it differs.
@@ -108,6 +131,8 @@ impl Snap {
     }
 
     pub(crate) fn run(&self, args: &[&str], input: &[u8]) -> Result<(i32, Vec<u8>, String), String> {
+        #[cfg(test)]
+        STARTS.lock().unwrap().push(self.dir.clone());
         let mut c = crate::base::sys::hidden("git");
         for v in ["GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_NAMESPACE"] {
             c.env_remove(v);
@@ -171,29 +196,39 @@ impl Snap {
 
     /// Save the folder as it is now. A folder that cannot be saved is not tried again until Trio starts anew.
     pub fn save(&self) -> Result<String, String> {
-        let mut off = OFF.lock().unwrap_or_else(|e| e.into_inner());
-        let off = off.get_or_insert_with(Off::default);
-        if let Some(why) = off.why.get(&self.dir) {
+        let store = store_at(&self.store);
+        let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(why) = store.why.get(&self.dir) {
             return Err(why.clone());
         }
-        let state = self.save_now().inspect_err(|e| {
-            off.why.insert(self.dir.clone(), e.clone());
+        // Unknown until it is saved: it can break off in the middle.
+        let last = store.last.remove(&self.dir).filter(|_| self.index.is_file());
+        let state = self.save_now(last).inspect_err(|e| {
+            store.why.insert(self.dir.clone(), e.clone());
         })?;
-        off.recent.retain(|r| r.1 != state || r.0 != self.store);
-        off.recent.push((self.store.clone(), state.clone(), Instant::now()));
+        store.last.insert(self.dir.clone(), state.clone());
+        store.recent.retain(|r| r.0 != state);
+        store.recent.push((state.clone(), Instant::now()));
         Ok(state)
     }
 
-    pub(crate) fn save_now(&self) -> Result<String, String> {
+    /// [last] is the state the index holds, if it is known.
+    pub(crate) fn save_now(&self, last: Option<String>) -> Result<String, String> {
         // Trio's own index: a lock can only be left from a Trio that was ended in the middle.
         let _ = std::fs::remove_file(self.index.with_extension("lock"));
         let _ = std::fs::remove_file(PathBuf::from(format!("{}.lock", self.index.display())));
+        let different = self.git(&["ls-files", "-m", "-o", "-t", "--exclude-standard", "-z"], b"")?;
+        let (new, old): (Vec<_>, Vec<_>) = different.split(|b| *b == 0).filter(|l| l.len() > 2).partition(|l| l.starts_with(b"? "));
+        if let (true, Some(last)) = (new.is_empty() && old.is_empty(), last) {
+            return Ok(last);
+        }
         // A file another program holds open is left as it was; the rest is saved.
-        self.run(&["add", "-u", "--ignore-errors", "--", "."], b"")?;
-        let new = self.git(&["ls-files", "-o", "--exclude-standard", "-z"], b"")?;
+        if !old.is_empty() {
+            self.run(&["add", "-u", "--ignore-errors", "--", "."], b"")?;
+        }
         let (mut paths, mut bytes, mut count) = (Vec::new(), 0u64, 0usize);
         // A name that ends in / is a repository of its own inside this one.
-        for p in new.split(|b| *b == 0).filter(|p| !p.is_empty() && !p.ends_with(b"/")) {
+        for p in new.iter().map(|l| &l[2..]).filter(|p| !p.ends_with(b"/")) {
             let size =
                 std::str::from_utf8(p).ok().and_then(|n| std::fs::symlink_metadata(self.dir.join(n)).ok()).map_or(u64::MAX, |m| m.len());
             if size <= BIG_FILE {
@@ -225,20 +260,21 @@ impl Snap {
         if from == to {
             return Ok(Vec::new());
         }
-        let text = |args: &[&str]| self.git(args, b"").map(|b| String::from_utf8_lossy(&b).into_owned());
-        let mut lines: HashMap<String, (Option<u32>, Option<u32>)> = HashMap::new();
-        for l in text(&["diff-tree", "-r", "-z", "--no-renames", "--ignore-cr-at-eol", "--numstat", from, to])?.split('\0') {
-            let mut f = l.splitn(3, '\t');
-            if let (Some(a), Some(d), Some(p)) = (f.next(), f.next(), f.next()) {
-                lines.insert(p.to_string(), (a.parse().ok(), d.parse().ok()));
+        // First every file with how it changed (`:… M`, then its path), then the lines of each that is text.
+        let said = self.git(&["diff-tree", "-r", "-z", "--no-renames", "--ignore-cr-at-eol", "--raw", "--numstat", from, to], b"")?;
+        let said = String::from_utf8_lossy(&said);
+        let mut parts = said.split('\0');
+        let (mut out, mut lines) = (Vec::new(), HashMap::new());
+        while let Some(p) = parts.next() {
+            if p.starts_with(':') {
+                let how = p.rsplit(' ').next().and_then(|h| h.get(..1)).unwrap_or("M");
+                out.push(File { path: parts.next().unwrap_or_default().into(), how: how.into(), add: None, del: None });
+            } else if let [a, d, path] = p.splitn(3, '\t').collect::<Vec<_>>()[..] {
+                lines.insert(path, (a.parse().ok(), d.parse().ok()));
             }
         }
-        let names = text(&["diff-tree", "-r", "-z", "--no-renames", "--name-status", from, to])?;
-        let mut parts = names.split('\0').filter(|p| !p.is_empty());
-        let mut out = Vec::new();
-        while let (Some(how), Some(path)) = (parts.next(), parts.next()) {
-            let (add, del) = lines.get(path).copied().unwrap_or_default();
-            out.push(File { path: path.into(), how: how[..1].into(), add, del });
+        for f in &mut out {
+            (f.add, f.del) = lines.get(f.path.as_str()).copied().unwrap_or_default();
         }
         Ok(out)
     }
@@ -276,5 +312,56 @@ impl Snap {
             out.insert(path, bytes);
         }
         Ok(out)
+    }
+}
+
+/// Where Git was started.
+#[cfg(test)]
+static STARTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder and a store of its own, and how often Git was started for `f`.
+    fn starts<T>(s: &Snap, f: impl FnOnce(&Snap) -> T) -> (T, usize) {
+        let count = || STARTS.lock().unwrap().iter().filter(|d| **d == s.dir).count();
+        let before = count();
+        let out = f(s);
+        (out, count() - before)
+    }
+
+    #[test]
+    fn what_did_not_change_costs_one_look_and_what_did_is_never_missed() {
+        let root = std::env::temp_dir().join(format!("trio-snap-{}", std::process::id()));
+        let (dir, store) = (root.join("work"), root.join("store"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(store.join("info")).unwrap();
+        let s = Snap { index: store.join("index-d"), store, dir: dir.clone() };
+        s.git(&["init", "-q"], b"").unwrap();
+        let put = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
+        put("a.txt", "one");
+        put("b.txt", "two");
+        let first = s.save().unwrap();
+        assert_eq!(starts(&s, |s| s.save().unwrap()), (first.clone(), 1), "nothing changed");
+        // As long as before and in the same moment.
+        for t in ["two", "six", "ten"] {
+            let before = s.save().unwrap();
+            put("a.txt", t);
+            let after = s.save().unwrap();
+            assert_ne!(before, after, "{t}");
+            assert_eq!(s.file(&after, "a.txt").unwrap().unwrap(), t.as_bytes());
+        }
+        let before = s.save().unwrap();
+        std::fs::remove_file(dir.join("b.txt")).unwrap();
+        put("new one.txt", "x\ny\n");
+        std::fs::write(dir.join("c.bin"), [0, 1, 2]).unwrap();
+        let (after, n) = starts(&s, |s| s.save().unwrap());
+        assert!(n <= 4, "{n}");
+        let (files, n) = starts(&s, |s| s.changed(&before, &after).unwrap());
+        assert_eq!(n, 1);
+        let seen: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.how.as_str(), f.add, f.del)).collect();
+        assert_eq!(seen, [("b.txt", "D", Some(0), Some(1)), ("c.bin", "A", None, None), ("new one.txt", "A", Some(2), Some(0))]);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

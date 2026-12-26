@@ -6,7 +6,10 @@ import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import javax.swing.*
 
-/** Stacks children top to bottom at full width. Text children wrap to that width. */
+/**
+ * Stacks children top to bottom at full width. Text children wrap to that width. Java marks what changed as no longer valid, up to the
+ * window. A child that is still valid and as wide as before is as high as before, so a long chat costs no more than what is new in it.
+ */
 class Column(private val gap: Int = 0) : JPanel(null), Scrollable {
     init {
         isOpaque = false
@@ -18,9 +21,10 @@ class Column(private val gap: Int = 0) : JPanel(null), Scrollable {
         val w = maxOf(px(40), width - i.left - i.right)
         var y = i.top
         for (c in components) if (c.isVisible) {
+            val known = c.isValid && c.width == w
             if (c.width != w) c.setSize(w, c.height.coerceAtLeast(1))
-            if (c is Container && c !is JTextArea) wrap(c)
-            val h = c.preferredSize.height
+            if (!known && c is Container && c !is JTextArea) wrap(c)
+            val h = if (known) c.height else c.preferredSize.height
             if (place) c.setBounds(i.left, y, w, h)
             y += h + px(gap)
         }

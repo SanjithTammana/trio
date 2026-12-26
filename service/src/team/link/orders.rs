@@ -1,0 +1,119 @@
+//! Everything a window or an editor can ask of the service, each by its `op`.
+
+use crate::team::choose;
+use crate::team::hub::{Hub, Look};
+use crate::team::link::wire::Out;
+use crate::team::mcp;
+use crate::team::modes;
+use crate::team::seat;
+use crate::team::setup;
+use crate::team::store;
+use crate::team::teams;
+use crate::team::turn::stand;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+pub(crate) fn look(m: &Value, hub: &Arc<Hub>) -> Result<Look, String> {
+    let chat = m["chat"].as_str().ok_or("chat is missing")?;
+    hub.look(chat, m["after"].as_u64().unwrap_or(0)).ok_or_else(|| "That chat is gone".into())
+}
+
+pub(crate) fn shown(l: &Look, chat: Value) -> Value {
+    json!({ "chat": chat, "lines": l.lines, "rev": l.rev, "working": l.working, "settled": l.settled, "now": store::now() })
+}
+
+pub(crate) fn answer(line: &str, out: &Out, hub: &Arc<Hub>) {
+    let Ok(m) = serde_json::from_str::<Value>(line) else { return };
+    let quit = m["op"] == "quit";
+    let r = act(&m, hub);
+    let ok = r.is_ok();
+    // What you started or wrote is on the disk before Trio says it has it.
+    if ok && matches!(m["op"].as_str(), Some("new" | "say" | "answer" | "add" | "limit" | "next")) {
+        hub.save();
+    }
+    out.send(&match r {
+        Ok(v) => json!({ "id": m["id"], "ok": v }),
+        Err(e) => json!({ "id": m["id"], "error": e }),
+    });
+    if quit && ok {
+        hub.close();
+        std::process::exit(0);
+    }
+}
+
+fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
+    let get = |k: &str| m[k].as_str().filter(|s| !s.is_empty());
+    let need = |k: &str| get(k).ok_or_else(|| format!("{k} is missing"));
+    let done = |()| json!(true);
+    match m["op"].as_str().unwrap_or("") {
+        "agents" => Ok(json!(choose::agents())),
+        "setup" => Ok(setup::look()),
+        "check" => seat::check(need("agent")?).map(done),
+        "attach" => hub.attach(need("chat")?, need("path")?).map(Value::from),
+        "limit" => hub.limit(need("chat")?, m["turns"].as_u64(), m["dollars"].as_f64()).map(done),
+        "clean" => hub.clean(true).map(done),
+        "list" => Ok(hub.list(get("cwd")).into_iter().map(|c| json!({ "id": c.id, "title": c.title, "created": c.created })).collect()),
+        "new" if get("team").is_some() => hub.new_with(need("cwd")?, need("team")?, None, get("mode"), m["copy"] == true).map(Value::from),
+        "teams" => Ok(json!(teams::all()?)),
+        "keep_team" => hub.keep_team(need("chat")?, need("name")?).map(done),
+        "drop_team" => teams::drop(need("name")?).map(done),
+        "next" => hub.line_up(need("chat")?, &stand::listed(m)?).map(done),
+        "tools" => {
+            let (all, wrong) = mcp::look(get("cwd").unwrap_or(""))?;
+            Ok(json!({ "tools": all, "wrong": wrong, "file": store::home()?.join(mcp::FILE) }))
+        }
+        "use_tool" => hub.use_tool(get("cwd").unwrap_or(""), need("tool")?, m["on"] == true).map(done),
+        "try_tool" => mcp::try_it(get("cwd").unwrap_or(""), need("tool")?).map(Value::from),
+        "accept" => hub.accept(need("chat")?, need("finish")?).map(done),
+        "undo_finish" => hub.undo_finish(need("chat")?, need("finish")?).map(done),
+        "new" => hub.new_chat(need("cwd")?, get("agent"), None, get("mode"), m["copy"] == true).map(Value::from),
+        "modes" => Ok(modes::ALL.iter().map(|(k, n, w)| json!({ "key": k, "name": n, "what": w })).collect()),
+        "get" => look(m, hub).map(|l| shown(&l, json!(l.chat))),
+        "say" => hub.say(need("chat")?, need("text")?, get("to")).map(Value::from),
+        "answer" => Ok(json!(hub.answer(need("chat")?, need("ask")?, m["allow"] == true))),
+        "add" => hub.add(need("chat")?, need("role")?, get("agent"), get("under"), get("model"), get("mode")).map(Value::from),
+        "remove" => hub.remove(need("chat")?, need("seat")?).map(done),
+        "delete" => hub.delete(need("chat")?, m["force"] == true).map(done),
+        "mode" => hub.mode(need("chat")?, get("seat"), need("mode")?).map(done),
+        "undo" => {
+            let paths = m["paths"].as_array().map(|p| p.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
+            hub.undo(need("chat")?, need("change")?, paths, m["again"] == true).map(Value::from)
+        }
+        "review" => hub.review(need("chat")?).map(|(state, files)| json!({ "state": state, "files": files })),
+        "apply" => hub.apply(need("chat")?, need("state")?).map(Value::from),
+        "sides" => hub.sides(need("chat")?, need("change")?, need("path")?),
+        "rename" => hub.rename(need("chat")?, need("title")?).map(done),
+        "switch" => hub.switch(need("chat")?, need("seat")?, need("agent")?, get("model")).map(done),
+        "stop" => {
+            hub.stop(need("chat")?, get("seat"));
+            Ok(json!(true))
+        }
+        "quit" if hub.busy() => Err("A team is working".into()),
+        "quit" => Ok(json!(true)),
+        "hook" => Ok(hub.hook(need("chat")?, need("seat")?, &m["event"])),
+        // The agents' own tools (`tools`).
+        "team" => hub.team(need("chat")?).map(Value::from),
+        "read" => hub.read(need("chat")?, get("seat")).map(Value::from),
+        "give" => hub.give(need("chat")?, need("from")?, need("to")?, need("text")?).map(Value::from),
+        "propose" => {
+            let (chat, from, role) = (need("chat")?, need("from")?, need("role")?);
+            if get("mode").is_some_and(|m| m != crate::team::modes::READ) {
+                return Err("A teammate you propose has the usual mode, or \"read\".".into());
+            }
+            if !hub.ask_person(
+                chat,
+                from,
+                &format!(
+                    "Add a {role} to the team{}: {}",
+                    if get("mode").is_some() { " (only reads)" } else { "" },
+                    store::short(get("why").unwrap_or("no reason given"), 200)
+                ),
+            )? {
+                return Err("The person said no.".into());
+            }
+            let handle = hub.add(chat, role, None, (from != store::LEAD).then_some(from), None, get("mode"))?;
+            Ok(format!("Added. Give {handle} work with give_task.").into())
+        }
+        other => Err(format!("unknown request {other:?}")),
+    }
+}

@@ -23,6 +23,31 @@ export function read(folder) {
   return { ide, info, about, launch, exe };
 }
 
+/** The latest change under a folder, in milliseconds. */
+const latest = (dir, end) =>
+  Math.max(
+    0,
+    ...fs
+      .readdirSync(dir, { recursive: true })
+      .filter((f) => end.test(f))
+      .map((f) => fs.statSync(path.join(dir, f)).mtimeMs),
+  );
+
+/** Says what is older than the code it was made from. A test of an old program says nothing about the new one. */
+export function stale() {
+  const at = (...p) => path.join(root, '..', ...p);
+  const exe = win ? '.exe' : '';
+  const time = (f) => (fs.existsSync(f) ? fs.statSync(f).mtimeMs : Infinity);
+  const [service, hear, zip] = [at('service/target/release/trio' + exe), at('hear/target/release/trio-hear' + exe), newest()];
+  return [
+    time(service) < latest(at('service/src'), /\.rs$/) && 'the service: cargo build --release, in service',
+    time(hear) < latest(at('hear/src'), /\.rs$/) && 'the speech program, in hear',
+    zip &&
+      time(zip) < Math.max(latest(at('plugin/src'), /\.(kt|xml)$/), ...[service, hear].map(time).filter(isFinite)) &&
+      'the plugin: gradlew buildPlugin -Pcheck',
+  ].filter(Boolean);
+}
+
 /** The plugin that was built last. */
 export function newest() {
   const zips = path.join(root, 'build/distributions');
@@ -32,14 +57,18 @@ export function newest() {
   return path.join(zips, all.sort((a, b) => time(b) - time(a))[0]);
 }
 
+export function unpack(zip, dir) {
+  if (win || mac) execFileSync(win ? path.join(process.env.SystemRoot, 'System32/tar.exe') : 'tar', ['-xf', zip, '-C', dir]);
+  else execFileSync('unzip', ['-q', zip, '-d', dir]);
+}
+
 /** Where the speech model comes from. */
 const MODEL = ['huggingface.co', '*.huggingface.co', '*.hf.co'];
 
 /** Fills the folder [at] leads to. Answers the variables the IDE starts with. */
 export function fill(at, { info, about, launch }, { zip, agents, pretend, online = false }) {
   for (const d of ['config/options', 'system', 'log', 'plugins', 'check', 'home', 'trio']) fs.mkdirSync(at(d), { recursive: true });
-  if (win || mac) execFileSync(win ? path.join(process.env.SystemRoot, 'System32/tar.exe') : 'tar', ['-xf', zip, '-C', at('plugins')]);
-  else execFileSync('unzip', ['-q', zip, '-d', at('plugins')]);
+  unpack(zip, at('plugins'));
   // Agents that write, ask, fail, run out, crash and have ugly names. None of them is real, and no real one can be found.
   const fake = path.join(root, '../service/tests/team/pretend/agent.mjs');
   const own = (...a) => ({ command: process.execPath, args: [fake, ...a] });

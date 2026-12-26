@@ -32,7 +32,7 @@ pub(crate) struct Inner {
 }
 
 pub struct Hub {
-    inner: Mutex<Inner>,
+    pub(crate) inner: Mutex<Inner>,
     pub(crate) turned: Condvar,
     /// Held while chats are written or taken away.
     pub(crate) saving: Mutex<()>,
@@ -106,6 +106,7 @@ impl Hub {
                 h.back();
             }
         });
+        crate::team::stuck::watch(Arc::downgrade(&hub));
         let h = Arc::downgrade(&hub);
         std::thread::spawn(move || {
             loop {
@@ -119,11 +120,15 @@ impl Hub {
         hub
     }
 
+    #[track_caller]
     pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        crate::team::stuck::taken();
+        i
     }
 
     /// Change one chat and tell every door about it.
+    #[track_caller]
     pub(crate) fn with<T>(&self, chat: &str, f: impl FnOnce(&mut Room) -> T) -> Option<T> {
         let mut i = self.lock();
         let out = f(i.rooms.get_mut(chat)?);
@@ -134,6 +139,7 @@ impl Hub {
     }
 
     /// The same, with the name and folder of every other chat in which somebody changes files now.
+    #[track_caller]
     pub(crate) fn with_all<T>(&self, chat: &str, f: impl FnOnce(&mut Room, &[(String, String)], &[String]) -> T) -> Option<T> {
         let mut i = self.lock();
         let i = &mut *i;
@@ -366,6 +372,7 @@ impl Hub {
                 r.desks.values().filter(|d| d.stopping).filter_map(|d| d.agent.clone()).collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        self.settle(chat);
         if stubborn.is_empty() {
             return;
         }

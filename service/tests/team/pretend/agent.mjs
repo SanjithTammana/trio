@@ -66,6 +66,13 @@ async function turn(text) {
         content: [{ type: 'content', content: { type: 'text', text: 'ImportError: no module named quiet here' } }],
       });
     }
+  // Writes for so many seconds, a few words at a time, as a model does.
+  const stream = /STREAM (\d+)/.exec(last);
+  if (stream && last.startsWith('From the person')) {
+    for (const end = Date.now() + stream[1] * 1000; Date.now() < end && !cancelled; await sleep(50))
+      update({ sessionUpdate: 'agent_message_chunk', messageId: 's1', content: { type: 'text', text: 'and so on ' } });
+    return cancelled ? 'cancelled' : 'end_turn';
+  }
   const give = /GIVE (\w+): (.*)/.exec(last);
   if (give && last.startsWith('From the person')) {
     say('On it.');

@@ -30,6 +30,7 @@ internal object ListCommands : Commands {
                 SwingUtilities.invokeLater { UIUtil.findComponentsOfType(side(), JButton::class.java)[1].doClick() }
                 "ok"
             }
+            "lines" -> side().tree.lines().joinToString { it.trim() }
             "chat" -> {
                 val t = side().tree
                 val r = side().tree.lines().indexOfFirst { it.trim().startsWith(rest) }

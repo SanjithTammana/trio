@@ -3,18 +3,23 @@
 //   [--seed 1] [--seconds 40]         random use of everything
 //   --pictures main|crowd|bare|quick|speech|hears  a picture of every state   [--only <part of a name>]   (attack/scenes.mjs)
 //   --story                           hovering, opening, crowding and icons with up to 16 agents, before and after a restart
+//   --long [1600] [--flame]           what a chat with so many messages costs while an agent writes, next to a new one
+//   --over <zip>                      that older version first (built with -Pcheck), and then this one put over it
 //   --plain [--cards]                 the IDE alone, to tell its faults from Trio's
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fill, newest, read, slash } from './attack/box.mjs';
+import { fill, newest, read, slash, stale } from './attack/box.mjs';
 import { hidden } from './attack/ide.mjs';
 import { faults } from './attack/log.mjs';
+import { draw, recording, shares, stacks } from './attack/flame.mjs';
+import { cost, plant } from './attack/long.mjs';
 
 const has = (n) => process.argv.includes('--' + n);
 const arg = (n, d) => (has(n) ? process.argv[process.argv.indexOf('--' + n) + 1] : d);
 const scenes = arg('pictures', null),
-  seed = arg('seed', scenes ? 'pictures-' + scenes : has('story') ? 'story' : '1'),
+  long = has('long') ? Number(arg('long')) || 1600 : 0,
+  seed = arg('seed', scenes ? 'pictures-' + scenes : has('story') ? 'story' : long ? 'long' : has('over') ? 'over' : '1'),
   seconds = Number(arg('seconds', '40'));
 const box = path.resolve(import.meta.dirname, '../build/attack', seed);
 const at = (...p) => path.join(box, ...p);
@@ -22,14 +27,22 @@ const which = read(arg('ide'));
 const ide = hidden(at, which, { java: has('java') });
 const { drive } = ide;
 
+const old = has('zip') ? [] : stale();
+if (old.length) {
+  console.log('FAIL this would test an old program. Build first ' + old.join('; '));
+  process.exit(1);
+}
 ide.sweep();
 fs.rmSync(box, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 const env = fill(at, which, {
-  zip: path.resolve(arg('zip', newest())),
+  zip: path.resolve(arg('over', arg('zip', newest()))),
   agents: scenes !== 'bare',
   online: scenes === 'hears',
   pretend: scenes === 'crowd' || has('story'),
 });
+
+if (long) plant(at, long);
+if (has('flame')) fs.appendFileSync(at('vm.txt'), '\n' + recording(slash(at('flame.jfr'))).join('\n'));
 
 let bad = 0;
 const no = (t) => {
@@ -66,8 +79,31 @@ async function plain() {
   );
 }
 
+/** How much more work the window may have with a long chat than with a new one. */
+const MORE = 1.6;
+
+async function months() {
+  // The long one first: what the IDE still has to warm up counts against it, never for it.
+  const [old, fresh] = [await cost(drive, true), await cost(drive, false)];
+  console.log(
+    `each second, for ${long} messages: window ${old.window} ms, IDE ${old.all} ms; for a new chat: window ${fresh.window} ms, IDE ${fresh.all} ms`,
+  );
+  if (old.window > MORE * fresh.window + 20)
+    no(`a long chat costs the window ${(old.window / fresh.window).toFixed(1)} times as much as a new one`);
+}
+
+const check = (name, ok, seen) => (ok ? console.log('PASS ' + name) : no(`${name}   saw: ${String(seen).slice(0, 600)}`));
+
+async function update() {
+  const { after, before, put } = await import('./attack/update.mjs');
+  const old = await before(drive, check);
+  await ide.close();
+  put(at, path.resolve(arg('zip', newest())));
+  if (await ide.open()) await after(drive, check, old ?? '');
+  else no('the IDE did not open again');
+}
+
 async function story() {
-  const check = (name, ok, seen) => (ok ? console.log('PASS ' + name) : no(`${name}   saw: ${String(seen).slice(0, 600)}`));
   const { before, after } = await import('./attack/story.mjs');
   await before(drive, check, at);
   await ide.close();
@@ -113,11 +149,21 @@ async function attack() {
 const open = await ide.open(env);
 console.log(`${which.about.name} ${which.about.version} on ${os.platform()} ${os.arch()}, process ${ide.id()}, seed ${seed}`);
 if (!open) no('the IDE did not open the project');
-else await (scenes ? pictures : has('story') ? story : has('plain') ? plain : attack)();
+else
+  await (scenes ? pictures : has('story') ? story : long ? months : has('over') ? update : has('plain') ? plain : attack)().catch((e) =>
+    no(e.message),
+  );
 const { ours, theirs } = faults(at('log/idea.log'));
 for (const [k, c] of theirs) console.log(`note: in the IDE itself, ${c} times: ${k}`);
 for (const [k, c] of ours) no(`in the IDE's log, ${c} times:\n      ${k}`);
+const stood = at('trio/team/stuck.txt');
+if (fs.existsSync(stood)) no('the service stood still: ' + fs.readFileSync(stood, 'utf8'));
 await ide.close();
 ide.sweep();
+if (has('flame')) {
+  const all = stacks(at('flame.jfr'), 'AWT-EventQueue');
+  draw(all, 'The window', at('flame.html'));
+  console.log([`${all.length} samples of the window's thread, ${slash(at('flame.html'))}`, ...shares(all)].join('\n   '));
+}
 console.log(bad ? `${bad} failed` : 'all passed');
 process.exit(bad ? 1 : 0);

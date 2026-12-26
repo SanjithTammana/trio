@@ -126,10 +126,10 @@ impl Room {
         self.open.is_empty() && self.desks.values().all(|d| !d.working && d.queue.is_empty())
     }
 
-    /// The changes since the person's last request that no finish stands for yet.
+    /// The changes since the person's last request that still stand, and that no finish stands for yet.
     pub(crate) fn loose_changes(&self) -> Vec<&crate::team::store::Change> {
         let had = |id: &str| self.chat.finishes.iter().any(|f| f.changes.iter().any(|c| c == id));
-        self.chat.changes.iter().filter(|c| c.seat != "you" && c.at >= self.chat.owed_since() && !had(&c.id)).collect()
+        self.chat.changes.iter().filter(|c| c.seat != "you" && c.stands() && c.at >= self.chat.owed_since() && !had(&c.id)).collect()
     }
 
     fn finish(&self, files: Vec<File>) -> Option<Finish> {
@@ -217,50 +217,72 @@ pub(crate) fn words(c: &Chat, f: &Finish) -> String {
 }
 
 impl Hub {
+    /// Nobody may be left whose turn could end, for example when you stop one that only waited: sum up what is there.
+    pub(crate) fn settle(self: &Arc<Self>, chat: &str) {
+        let owed = self.with(chat, |r| {
+            let owed = r.over() && !r.loose_changes().is_empty();
+            r.wrapping += u32::from(owed);
+            owed
+        });
+        if owed == Some(true) {
+            let (hub, chat) = (self.clone(), chat.to_string());
+            std::thread::spawn(move || hub.wrap(&chat));
+        }
+    }
+
     /// After a turn: when the team is done and files changed, sum it up. Until then the chat has not settled.
     pub(crate) fn wrap(self: &Arc<Self>, chat: &str) {
-        let what = self
-            .with(chat, |r| {
-                let c = r.loose_changes();
-                r.over()
-                    .then(|| {
-                        Some((
-                            r.chat.clone(),
-                            c.first()?.before.clone(),
-                            (*c.last()?).clone(),
-                            c.iter().any(|c| c.cut()),
-                            c.iter().flat_map(|c| c.files.iter().map(|f| f.path.clone())).collect::<Vec<_>>(),
-                        ))
-                    })
-                    .flatten()
-            })
-            .flatten();
-        if let Some((c, before, last, cut, paths)) = what {
-            let place = if last.project { &c.cwd } else { c.place() };
-            let files = Snap::of(&c.cwd, place).and_then(|s| s.changed(&before, &last.after)).unwrap_or_default();
-            // What you edited yourself between two turns is not the team's.
-            let files: Vec<File> = files.into_iter().filter(|f| cut || paths.contains(&f.path)).collect();
-            self.with(chat, |r| {
-                // Somebody may have begun again meanwhile: the end of that turn comes here too.
-                let same = r.over() && r.loose_changes().last().is_some_and(|l| l.id == last.id);
-                // It all came out even: nothing to show, now or later.
-                if files.is_empty() && same {
-                    r.chat.since = last.at + 1;
-                }
-                if files.is_empty() || !r.over() || r.loose_changes().last().is_none_or(|l| l.id != last.id) {
-                    return;
-                }
-                if let Some(mut f) = r.finish(files) {
-                    f.id = r.chat.id_for("f");
-                    r.chat.finishes.push(f);
-                }
-            });
+        // You may take something back while the files are compared. Then once more, with what is left.
+        for _ in 0..5 {
+            if self.sum_up(chat) {
+                break;
+            }
         }
         self.with(chat, |r| {
             r.wrapping = r.wrapping.saturating_sub(1);
             r.rev += 1;
             r.touch();
         });
+    }
+
+    /// False when it was about something that is no longer so.
+    fn sum_up(self: &Arc<Self>, chat: &str) -> bool {
+        let owed = self.with(chat, |r| r.over().then(|| (r.chat.clone(), r.loose_changes().into_iter().cloned().collect::<Vec<_>>())));
+        let Some((c, loose)) = owed.flatten() else { return true };
+        let (Some(first), Some(last)) = (loose.first(), loose.last()) else { return true };
+        // What you edited yourself between two turns is not the team's.
+        let cut = loose.iter().any(|c| c.cut());
+        let theirs = |f: &File| cut || loose.iter().any(|c| c.files.iter().any(|x| x.path == f.path));
+        let place = if last.project { &c.cwd } else { c.place() };
+        // One turn alone is what was already found out at its end.
+        let known = (loose.len() == 1 && last.total == last.files.len()).then(|| last.files.clone());
+        let files: Vec<File> = match known.map_or_else(|| Snap::of(&c.cwd, place).and_then(|s| s.changed(&first.before, &last.after)), Ok) {
+            Ok(f) => f.into_iter().filter(theirs).collect(),
+            // Work without a card would be worse than a card that counts a file by its last turn.
+            Err(why) => {
+                eprintln!("trio team: comparing files: {why}");
+                let all = loose.iter().rev().flat_map(|c| &c.files).map(|f| (f.path.clone(), f.clone()));
+                all.rev().collect::<std::collections::BTreeMap<_, _>>().into_values().collect()
+            }
+        };
+        self.with(chat, |r| {
+            // Somebody began again: the end of that turn comes here too.
+            if !r.over() {
+                return true;
+            }
+            if !r.loose_changes().iter().map(|c| &c.id).eq(loose.iter().map(|c| &c.id)) {
+                return false;
+            }
+            // It all came out even: nothing to show, now or later.
+            if files.is_empty() {
+                r.chat.since = last.at + 1;
+            } else if let Some(mut f) = r.finish(files) {
+                f.id = r.chat.id_for("f");
+                r.chat.finishes.push(f);
+            }
+            true
+        })
+        .unwrap_or(true)
     }
 
     pub fn accept(&self, chat: &str, id: &str) -> Result<(), String> {

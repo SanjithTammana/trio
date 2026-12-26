@@ -20,7 +20,7 @@ internal class PanelHead(private val needs: NeedsBar, private val controls: Flow
     }
 
     private val side
-        get() = controls.natural.takeIf { (width >= px(820) || !needs.hot) && needs.least <= width - it } ?: 0
+        get() = controls.natural.takeIf { needs.least <= width - it } ?: 0
 
     /** Where something needs you, the line has a colour of its own from edge to edge. */
     override fun paintComponent(g: Graphics) {

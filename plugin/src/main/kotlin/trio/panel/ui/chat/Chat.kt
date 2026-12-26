@@ -120,28 +120,26 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     }
 
     fun show(s: RoomState) {
-        start.note(s.chat.joinToString("\n\n") { it.text }.ifEmpty { null })
         busy.show(s)
-        cards.show(
-            middle,
-            if (s.seats.isNotEmpty() && s.chat.all { it.from == "trio" && !it.alarm } && s.changes.isEmpty() && s.tasks.isEmpty()) "start"
-            else "log",
-        )
+        val new = s.seats.isNotEmpty() && s.changes.isEmpty() && s.tasks.isEmpty() && s.chat.all { it.from == "trio" && !it.alarm }
+        if (new) start.note(s.chat.joinToString("\n\n") { it.text }.ifEmpty { null })
+        cards.show(middle, if (new) "start" else "log")
         aim(s)
         val last = s.finishes.lastOrNull()?.id
+        val changes = s.changes.associateBy { it.id }
         val all: List<Any> =
             if (s.changes.isEmpty()) s.chat
             else
                 (s.chat.map { it.at to it } +
                         s.changes.map { it.at to it } +
-                        s.finishes.map { it.at to Done(it, undone(s, it), s.copy != null, it.id != last) })
+                        s.finishes.map { it.at to Done(it, undone(changes, it), s.copy != null, it.id != last) })
                     .sortedBy { it.first }
                     .map { it.second }
         log.show(all)
     }
 
-    private fun undone(s: RoomState, f: Finish) =
-        f.changes.all { id -> s.changes.firstOrNull { it.id == id }?.let { it.undone.size >= it.files.size } == true }
+    private fun undone(changes: Map<String, Change>, f: Finish) =
+        f.changes.all { id -> changes[id]?.let { it.undone.size >= it.files.size } == true }
 }
 
 /** What a chat shows before the first message. It places its parts itself: where it is too low for all, what you can press stays. */

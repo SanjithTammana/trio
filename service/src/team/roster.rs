@@ -1,5 +1,6 @@
 //! Which chats there are and who sits in them: new, added below another, moved to another agent, removed.
 
+use crate::team::chat::End;
 use crate::team::choose;
 use crate::team::hub::Hub;
 use crate::team::modes;
@@ -142,12 +143,14 @@ impl Hub {
                     r.halt(h);
                     ended.extend(r.desks.get_mut(h).and_then(|d| d.agent.take()));
                 }
+                // Also the turn it is in: nobody is left who could end it.
+                let theirs: Vec<_> = r.chat.tasks.iter().filter(|t| gone.contains(&t.seat)).map(|t| t.id.clone()).collect();
+                r.end_tasks(&theirs, End::Stopped);
                 r.chat.seats.retain(|s| !gone.contains(&s.handle));
-                r.rev += 1;
-                r.touch();
                 Ok::<_, String>(ended)
             })
             .ok_or("That chat is gone")??;
+        self.settle(chat);
         ended.iter().for_each(|a| a.stop());
         Ok(())
     }

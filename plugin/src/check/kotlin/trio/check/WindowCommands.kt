@@ -14,6 +14,12 @@ internal object WindowCommands : Commands {
 
     override fun At.answer(word: String): String? =
         when (word) {
+            // Milliseconds of work since the start: this thread, which draws the window, and the whole IDE.
+            "cpu" -> {
+                val own = java.lang.management.ManagementFactory.getThreadMXBean().currentThreadCpuTime
+                val all = java.lang.management.ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean
+                "window=${own / 1_000_000} all=${all.processCpuTime / 1_000_000}"
+            }
             "term" -> {
                 rooms.open(room, rest + trio.panel.TERMINAL)
                 "ok"

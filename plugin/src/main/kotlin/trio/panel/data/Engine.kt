@@ -12,6 +12,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.util.EnvironmentUtil
 import com.intellij.util.concurrency.AppExecutorUtil
+import java.io.BufferedReader
 import java.io.OutputStream
 import java.net.Socket
 import java.util.concurrent.CompletableFuture
@@ -127,17 +128,16 @@ class Engine : Disposable {
             problem = null
         }
         AppExecutorUtil.getAppExecutorService().execute {
-            try {
-                while (true) heard(JsonParser.parseString(lines.readLine() ?: break).asJsonObject)
-            } catch (_: java.io.IOException) {}
-            synchronized(this) {
-                up = false
-                out = null
-                this.at = null
+            follow(lines, ::heard) {
+                synchronized(this) {
+                    up = false
+                    out = null
+                    this.at = null
+                }
+                runCatching { s.close() }
+                waiting.keys.toList().forEach { waiting.remove(it)?.completeExceptionally(IllegalStateException("Trio's service stopped")) }
+                retry()
             }
-            runCatching { s.close() }
-            waiting.keys.toList().forEach { waiting.remove(it)?.completeExceptionally(IllegalStateException("Trio's service stopped")) }
-            retry()
         }
         refreshAgents()
         refreshTeams()
@@ -254,6 +254,20 @@ class Engine : Disposable {
         private val LOG = logger<Engine>()
         /** Claude Code in its terminal, as the service names it. */
         const val CLAUDE = "claude-terminal"
+    }
+}
+
+/**
+ * Hands on what the service says, line by line, and calls [lost] when that ends, whatever ended it. A service that is killed can stop in
+ * the middle of a line. If that went unnoticed, nothing would ever connect again.
+ */
+internal fun follow(lines: BufferedReader, heard: (JsonObject) -> Unit, lost: () -> Unit) {
+    try {
+        while (true) heard(JsonParser.parseString(lines.readLine() ?: break).asJsonObject)
+    } catch (e: Exception) {
+        logger<Engine>().info("Trio's service: the line ended: ${e.message}")
+    } finally {
+        lost()
     }
 }
 

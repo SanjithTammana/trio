@@ -9,6 +9,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.ToolWindowType
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
@@ -32,9 +33,11 @@ class StarClick(private val project: Project) : ToolWindowManagerListener {
     /** The IDE gives a new list a third of the window. This one needs less, and the chat can use it. A width of your own stays. */
     private fun narrow(list: ToolWindow) {
         val saved = project.service<ThisRoom>().state
-        val all = WindowManager.getInstance().getFrame(project)?.width ?: return
+        val all = WindowManager.getInstance().getFrame(project)?.width ?: 0
         val now = list.component.width
-        if (saved.placed || now <= 0) return
+        // At the top or bottom, or in a window of its own, it is as wide as you want it there.
+        val beside = !list.anchor.isHorizontal && (list.type == ToolWindowType.DOCKED || list.type == ToolWindowType.SLIDING)
+        if (saved.placed || now <= 0 || all <= 0 || !beside) return
         saved.placed = true
         if (now > px(WIDTH) && now * 100 / all in 29..36) (list as? ToolWindowEx)?.stretchWidth(px(WIDTH) - now)
     }

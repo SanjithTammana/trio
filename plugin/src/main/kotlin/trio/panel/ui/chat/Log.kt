@@ -14,11 +14,20 @@ import trio.panel.ui.shown
 
 /**
  * Keeps the entries it already shows and only redraws from the first one that changed. Stays at the end if it was there; if you read
- * further up, a button leads back and says when something new came.
+ * further up, a button leads back and says when something new came. Of a long one it builds the latest part; a button at the top adds more.
  */
 class Log<T>(private val make: (T) -> JComponent) : JPanel(null) {
     private val column = Column(8).apply { border = JBUI.Borders.empty(10, 10, 10, 10) }
+    private var whole = emptyList<T>()
+    /** What there is of [whole] in the window: everything from the entry number [from] on. */
     private var shown = emptyList<T>()
+    private var from = 0
+    private val earlier =
+        JButton("Show Earlier Messages").apply {
+            isOpaque = false
+            addActionListener { more() }
+        }
+    private val before = JPanel(FlowLayout(FlowLayout.CENTER, 0, 0)).apply { isOpaque = false }.also { it.add(earlier) }
     private var atEnd = true
     private var moving = false
     private val scroll = JBScrollPane()
@@ -118,20 +127,63 @@ class Log<T>(private val make: (T) -> JComponent) : JPanel(null) {
     }
 
     fun show(all: List<T>) {
-        if (all == shown) return
-        val same = shown.zip(all).takeWhile { (a, b) -> a == b }.size
-        while (column.componentCount > same) column.remove(column.componentCount - 1)
-        for (x in all.drop(same)) column.add(make(x))
-        shown = all
+        if (all == whole) return
+        whole = all
+        // Not while you read further up: what you read must not go away.
+        if (from > all.size || (atEnd || shown.isEmpty()) && all.size - from > MOST) start(maxOf(0, all.size - FEW))
+        val now = all.subList(from, all.size)
+        val same = shown.zip(now).takeWhile { (a, b) -> a == b }.size
+        while (column.componentCount > same + head) column.remove(column.componentCount - 1)
+        for (x in now.drop(same)) column.add(make(x))
+        shown = now.toList()
         column.revalidate()
         column.repaint()
-        if (same < all.size && !atEnd) down.fresh = true
+        if (same < now.size && !atEnd) down.fresh = true
+        toEnd()
+    }
+
+    private val head
+        get() = if (before.parent === column) 1 else 0
+
+    /** Takes what lies before the entry number [at] out of the window. */
+    private fun start(at: Int) {
+        repeat(minOf(at - from, shown.size).coerceAtLeast(0)) { column.remove(head) }
+        shown = if (at < from) emptyList<T>().also { while (column.componentCount > head) column.remove(head) } else shown.drop(at - from)
+        from = at
+        if (at > 0 && head == 0) column.add(before, 0) else if (at == 0) column.remove(before)
+    }
+
+    /** Adds entries before those in the window. What you read stays where it is. */
+    private fun more() {
+        val high = column.height - verticalScrollBar.value
+        val at = maxOf(0, from - FEW)
+        val new = whole.subList(at, from)
+        new.forEachIndexed { i, x -> column.add(make(x), head + i) }
+        shown = new + shown
+        from = at
+        if (at == 0) column.remove(before)
+        atEnd = false
+        moving = true
+        column.revalidate()
+        validate()
+        scroll.validate()
+        place = maxOf(0, column.height - high)
+        verticalScrollBar.value = place
+        moving = false
         toEnd()
     }
 
     fun clear() {
+        whole = emptyList()
         shown = emptyList()
+        from = 0
         column.removeAll()
+    }
+
+    private companion object {
+        /** From more than [MOST] entries on, the latest [FEW] are built. */
+        const val MOST = 240
+        const val FEW = 120
     }
 }
 

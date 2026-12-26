@@ -131,6 +131,7 @@ class Sidebar(private val project: Project, parent: Disposable) : JPanel(BorderL
         // The first time there is nothing to list: show what Trio found here instead.
         if (rooms.ready && rooms.all.isEmpty() && !asked) setup(true) else if (settingUp && had == 0 && rooms.all.isNotEmpty()) setup(false)
         had = rooms.all.size
+        heard.retainAll(rooms.all.toSet())
         // While there is no chat, this is the one thing to do.
         start?.let { b ->
             b.text = if (rooms.opening) "Opening…" else "New Chat"

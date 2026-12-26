@@ -215,6 +215,27 @@ const easy = [
   ['e10-low', 'layout all', 'sidewidth 230', 'size 800 560', 'wait 1500', 'boxes'],
   ['e11-light', 'size 1400 860', 'theme Light', 'click builder', 'wait 400', 'click builder', 'wait 1500', 'boxes'],
 ];
+// Without a mouse, with everything bigger, and with as much contrast as there is.
+const reach = [
+  ['r1-alone', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 3000', 'tabs'],
+  [
+    'r2-team',
+    'sub Builder own:Beta',
+    'wait 2000',
+    'say WRITE src/a.py a = 1',
+    'say @builder ASK',
+    'wait 4500',
+    'click builder',
+    'wait 1200',
+    'tabs',
+  ],
+  ['r3-big', 'zoom 150', 'wait 2500', 'tabs', 'sweep'],
+  ['r4-bigger', 'zoom 200', 'wait 2500', 'sweep'],
+  ['r5-contrast', 'zoom 100', 'theme High contrast', 'wait 2500', 'sweep'],
+  ['r6-contrast-big', 'zoom 150', 'wait 2500', 'layout chat', 'wait 900', 'sweep'],
+  ['r7-setup-big', 'layout all', 'setup on', 'wait 2000', 'tabs'],
+  ['r8-back', 'setup off', 'zoom 100', 'theme Dark', 'wait 2500'],
+];
 /** The real model, downloaded as anybody does it, and the real speech program, with a recording instead of a microphone (TRIO_SOUND). */
 const hears = [
   ['a1-asked', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 3000', 'speech setup', 'press Dictate', 'wait 1500'],
@@ -223,4 +244,4 @@ const hears = [
   ['a4-listening', `speech ${process.env.TRIO_SOUND}`, 'press Dictate', 'wait 1500'],
   ['a5-written', 'press Write it down', 'until 60 false | speaks', 'wait 300', `reads ${process.env.TRIO_SAYS}`],
 ];
-export default { main, crowd, bare, quick, speech, easy, hears };
+export default { main, crowd, bare, quick, speech, easy, reach, hears };

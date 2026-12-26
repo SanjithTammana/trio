@@ -137,7 +137,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         saved.layout = name
         shapes?.let { choose(it, LAYOUTS[name] ?: LAYOUTS["all"]!!) }
         // Without an agent there would be nothing to write in.
-        if (name == "agents" && opened.isEmpty()) state.seats.firstOrNull()?.let { toggle(it.handle) }
+        if (name == "agents" && opened.isEmpty() && state.seats.size > 1) state.seats.firstOrNull()?.let { toggle(it.handle) }
         fit()
         main.revalidate()
         revalidate()
@@ -166,6 +166,8 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         chat.isVisible = (shape != "agents" || none) && !(low && !none && shape == "all")
         lower.isVisible = shape != "chat" && !(low && none && shape == "all") && !(one && none)
         agents.boxes = !chat.isVisible
+        // The switch says what you see.
+        shapes?.let { choose(it, LAYOUTS[if (shape == "agents" && none) "all" else shape] ?: LAYOUTS["all"]!!) }
         stops()
         fitting = true
         try {
@@ -194,6 +196,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         // An answer that was on its way when the tab was closed.
         if (closed) return
         soon.done()
+        val keys = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner?.takeIf { SwingUtilities.isDescendingFrom(it, this) }
         val before = state.seats.size
         state = source.state()
         numbers = icons.numbers(state.seats)
@@ -210,6 +213,8 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         agents.show(state)
         hover.refresh()
         if (before != state.seats.size || opened.isEmpty() != bare) fit()
+        // What had the keyboard is gone: an answered question, a closed agent, a hidden box. You go on writing.
+        if (keys != null) SwingUtilities.invokeLater { if (!closed && !keys.isShowing) typing.requestFocusInWindow() }
     }
 
     /** Beside the chat there is one already, right over the message box. */
@@ -231,8 +236,6 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
 
     override fun toggle(seat: String, focus: Boolean) {
         hover.hide()
-        val wrote =
-            KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner?.let { SwingUtilities.isDescendingFrom(it, chat) } == true
         if (seat in opened) {
             wanted = opened - seat
             chat.toward(opened.lastOrNull())
@@ -243,8 +246,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
             chat.toward(seat)
         }
         redraw()
-        // A box that is hidden now does not keep the keyboard.
-        if ((focus || wrote && !chat.isVisible) && seat in opened)
+        if (focus && seat in opened)
             SwingUtilities.invokeLater { if (agents.boxes) agents.focus(seat) else chat.typing.requestFocusInWindow() }
     }
 

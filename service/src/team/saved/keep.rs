@@ -1,6 +1,6 @@
 //! Which saved states a chat can still ask for. The others go.
 
-use crate::team::saved::snap::{OFF, Off, Snap, hash};
+use crate::team::saved::snap::{Snap, hash, store_at};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
@@ -20,10 +20,10 @@ pub fn clean(all: &Path, keep: &HashMap<String, Keep>) -> Result<(), String> {
     for store in std::fs::read_dir(all).into_iter().flatten().flatten().map(|d| d.path()).filter(|d| d.join("HEAD").is_file()) {
         // Each takes seconds, and no turn begins without a saved state: let those who wait go in between.
         std::thread::sleep(Duration::from_millis(100));
-        let mut off = OFF.lock().unwrap_or_else(|e| e.into_inner());
-        let off = off.get_or_insert_with(Off::default);
-        off.recent.retain(|r| r.2.elapsed() < Duration::from_secs(24 * 3600));
-        let recent: Vec<String> = off.recent.iter().filter(|r| r.0 == store).map(|r| r.1.clone()).collect();
+        let known = store_at(&store);
+        let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
+        known.recent.retain(|r| r.1.elapsed() < Duration::from_secs(24 * 3600));
+        let recent: Vec<String> = known.recent.iter().map(|r| r.0.clone()).collect();
         match keep.get(&*store.file_name().unwrap_or_default().to_string_lossy()) {
             Some(k) => Snap { index: store.join("no-index"), dir: store.clone(), store }.shrink(k, recent)?,
             // A new one may be about to get its first state.
@@ -106,7 +106,7 @@ mod tests {
         // Saved without `save`, so that they do not count as recent; made old, as after a day.
         let state = |t: &str| {
             std::fs::write(dir.join("a.txt"), t).unwrap();
-            s.save_now().unwrap()
+            s.save_now(None).unwrap()
         };
         let (one, two, three) = (state("one"), state("two"), state("three"));
         fn age(d: &Path) {
@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(s.file(&three, "a.txt").unwrap().unwrap(), b"three", "the next save builds on it");
         assert!(!store.join("index-gone").exists());
         std::fs::write(dir.join("b.txt"), "b").unwrap();
-        assert_eq!(s.changed(&three, &s.save_now().unwrap()).unwrap().len(), 1, "saving goes on as before");
+        assert_eq!(s.changed(&three, &s.save_now(None).unwrap()).unwrap().len(), 1, "saving goes on as before");
         clean(&all, &HashMap::new()).unwrap();
         assert!(!store.exists());
         let _ = std::fs::remove_dir_all(root);
