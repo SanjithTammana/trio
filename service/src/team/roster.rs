@@ -57,6 +57,7 @@ impl Hub {
             limit: Default::default(),
             cost: Default::default(),
             stand_ins: crate::team::teams::usual(),
+            always: Vec::new(),
             finishes: Vec::new(),
             findings: Vec::new(),
             reviewed: None,

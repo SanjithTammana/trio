@@ -14,6 +14,8 @@ pub(crate) struct Note {
     /// True when the sender gave work and expects the result back.
     pub(crate) work: bool,
     pub(crate) task: String,
+    /// The message of the person it came from.
+    pub(crate) say: Option<String>,
 }
 
 #[derive(Default)]
@@ -28,6 +30,8 @@ pub(crate) struct Desk {
     /// This turn began with leave to change files.
     pub(crate) writes: bool,
     pub(crate) stopping: bool,
+    /// Its turn was ended only so that it reads something else first.
+    pub(crate) redirected: bool,
     pub(crate) lines: Vec<Line>,
     pub(crate) used: Option<Instant>,
     /// Out of usage until then (epoch seconds); what waits for it is kept.
@@ -37,6 +41,8 @@ pub(crate) struct Desk {
     /// What steps of this turn really are, by id, where their line does not say it all: nobody says yes to
     /// half a command, or to a nicer name for one. True when it is the command itself.
     pub(crate) full: HashMap<String, (bool, String)>,
+    /// Steps of this turn that run in another folder than the team's.
+    pub(crate) away: BTreeSet<String>,
     pub(crate) told: bool,
     /// Results in a row it gave without having done anything.
     pub(crate) talk: u32,
@@ -175,6 +181,7 @@ impl Room {
             text: clip(text),
             alarm: false,
             trouble: None,
+            back: false,
         });
         self.touch();
         id
@@ -213,9 +220,10 @@ impl Room {
             ended: None,
             ok: None,
             how: None,
+            yours: from.is_none(),
         });
         if let Some(d) = self.desks.get_mut(seat) {
-            d.queue.push_back(Note { from: from.map(str::to_string), text: text.into(), work, task });
+            d.queue.push_back(Note { from: from.map(str::to_string), text: text.into(), work, task, say: None });
         }
         self.touch();
     }
@@ -227,8 +235,8 @@ impl Room {
         let Some(d) = self.desks.get_mut(seat) else { return };
         d.writes = writes;
         d.seen = None;
-        (d.working, d.stopping, d.out, d.told) = (true, false, None, false);
-        (d.trouble, d.full) = Default::default();
+        (d.working, d.stopping, d.redirected, d.out, d.told) = (true, false, false, None, false);
+        (d.trouble, d.full, d.away) = Default::default();
         for t in self.chat.tasks.iter_mut().filter(|t| notes.iter().any(|n| n.task == t.id)) {
             t.started = Some(now());
         }
@@ -294,20 +302,27 @@ impl Room {
         true
     }
 
-    /// Stop one seat: its turn, what waits for it, and its questions.
-    pub(crate) fn halt(&mut self, seat: &str) {
+    /// End what a seat does right now, and its questions.
+    pub(crate) fn end_turn(&mut self, seat: &str) {
         for a in self.chat.asks.iter().filter(|a| a.seat == seat && a.answered.is_none()).map(|a| a.id.clone()).collect::<Vec<_>>() {
             self.answer(&a, None);
         }
         let session = self.chat.seat(seat).and_then(|s| s.session.clone());
         let Some(d) = self.desks.get_mut(seat) else { return };
-        let waiting: Vec<String> = d.queue.drain(..).map(|n| n.task).collect();
+        d.redirected = false;
         if d.working {
             d.stopping = true;
             if let (Some(a), Some(s)) = (&d.agent, session) {
                 a.cancel(&s);
             }
         }
+    }
+
+    /// Stop one seat: its turn, its questions, and what waits for it.
+    pub(crate) fn halt(&mut self, seat: &str) {
+        self.end_turn(seat);
+        let Some(d) = self.desks.get_mut(seat) else { return };
+        let waiting: Vec<String> = d.queue.drain(..).map(|n| n.task).collect();
         self.end_tasks(&waiting, End::Stopped);
         self.clear_trouble(|t| t.seat.as_deref() == Some(seat));
     }

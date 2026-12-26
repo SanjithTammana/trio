@@ -310,6 +310,10 @@ impl Agent for Acp {
         self.send(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } }));
     }
 
+    fn cancel_again(&self, session: &str) {
+        self.cancel(session);
+    }
+
     fn reply(&self, id: &Value, outcome: Value) {
         self.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } }));
     }

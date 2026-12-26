@@ -29,6 +29,7 @@ impl Hub {
                 allowed: None,
                 wants: Wants::Team,
                 lasting: false,
+                always: false,
             });
             r.line(seat, "ask", |l| {
                 l.id = Some(id.clone());

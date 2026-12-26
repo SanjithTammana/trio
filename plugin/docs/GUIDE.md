@@ -26,13 +26,17 @@ flowchart LR
 |---|---|
 | Add an agent | **Add Agent**, or right-click a chat or agent |
 | Write several lines | Shift+Enter. Enter sends |
-| Stop | **Stop** over the message box ends everybody's turn; □ on an agent only its own |
+| Stop | **Stop** over the message box ends everybody's turn and drops what waits; □ on an agent only its own |
 | Speak instead of typing | The microphone in the message box, or Ctrl+Shift+M. ✓ or Enter writes it down, Esc forgets it. You read it before you send it |
 | Write to one agent | Click it: the message box then says **To Builder**, and ✕ goes back to the lead. Or type `@` and pick one. `@all` reaches everybody |
 | See what an agent does | Click it. In a chat with one agent: the list button at the top |
 | Send something again | Up, in the empty message box |
 | Attach files or pictures | Paper clip, drop them on the message box, or paste a picture |
-| Decide what agents may do | **Ask ▾** at the top: Read only, Ask, Auto |
+| Decide what agents may do | **Ask ▾** in the message box: Read only, Ask, Auto. Ctrl+Shift+O steps through |
+| Say no and why | **⌄** beside **Reject**, *Reject and Say Why…*. The agent goes on with what you wrote |
+| Stop being asked about one command | **⌄** beside **Reject**, *Always Allow This Command in This Chat*. Take it back in **Ask ▾** |
+| Have a waiting message read at once | **Send Now** over the message box. It interrupts the agent, which still finishes what a teammate gave it |
+| Change a waiting message | ✕ beside it. It is back in the message box, and nobody has read it |
 | Make the team pause | **Ask ▾**, *Pause the Team*: after so many turns of its own, or so many dollars |
 | Let another agent go on when one runs out of usage | **Ask ▾**, *When One Runs Out*: tick the agents, in your order |
 | Use the same team again | Right-click the chat, **Keep as Team…**. It is then at the top of **New Chat** |
@@ -88,6 +92,7 @@ flowchart LR
 - **Taking over:** only agents you ticked ever take over. The new one sees the task, the files and what was done so far, so its company sees that too. A reviewer is never replaced by an agent that wrote the work. With nobody ticked, the seat waits until its usage is back.
 - **The card shows what Trio recorded, not what agents say.** It knows the usual test commands (pytest, unittest, cargo test, npm test and so on); tests run another way are not on it. Tests that ran before the last edit are marked.
 - **Alerts** are in Settings > Notifications > Trio.
+- **Always allow** holds for the very same command, word for word, in the usual folder, and in this chat only. What a script does can change while its command stays the same. Not every agent shows the command it will run; then you can only allow it once.
 - A new mode holds from the agent's next turn on; Read only is kept by Trio at once.
 - One agent at a time changes files in a folder. The others wait or read.
 - **Claude Code on a Pro or Max plan:** Trio types messages into your own Claude Code, also those of other agents. Anthropic's published rules do not name that case; for tools like this they prefer an API key.

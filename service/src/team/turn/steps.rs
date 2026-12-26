@@ -109,6 +109,15 @@ pub(crate) fn raw_command(call: &Value) -> Option<String> {
     command.map(|c| unwrap_shell(&c)).filter(|c| !c.trim().is_empty())
 }
 
+/// Whether a call names another folder to run in than `place`. The same words do something else there.
+pub(crate) fn elsewhere(call: &Value, place: &str) -> bool {
+    let clean = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    ["cwd", "workdir", "working_directory", "workingDirectory", "Cwd"]
+        .iter()
+        .filter_map(|k| call["rawInput"][*k].as_str())
+        .any(|p| !p.is_empty() && p != "." && clean(p) != clean(place))
+}
+
 /// Letters that turn text around or hide in it would let a command look like another one. They are shown as a box.
 pub(crate) fn seen(text: &str) -> String {
     text.replace("\r\n", "\n")

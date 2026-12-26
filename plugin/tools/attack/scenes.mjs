@@ -292,6 +292,32 @@ const review = [
   ['v9b-reviewed', 'wait 6000'],
   ['v9c-accepted', 'press Accept', 'wait 1500'],
 ];
+// What you do while it works: other answers than yes and no, what waits, and the mode in the message box.
+const steer = [
+  ['s0-team-', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 6000'],
+  ['s1-asks', 'say ASK RUN npm test', 'until 30 npm | asks', 'wait 900', 'sweep'],
+  ['s2-more', 'press More answers', 'wait 900'],
+  ['s3-why', 'linepick Reject and Say Why…', 'wait 1200'],
+  ['s4-always', 'closemenus', 'press More answers', 'wait 600', 'linepick Always Allow This Command in This Chat', 'wait 3000'],
+  ['s5-mode', 'press Mode', 'wait 900'],
+  ['s5b-again', 'closemenus', 'say ASK RUN npm test', 'wait 3000', 'asks'],
+  [
+    's6-waits',
+    'closemenus',
+    'mode all auto',
+    'say SLOW look through the project',
+    'wait 1500',
+    'say ECHO and keep the old file',
+    'say ECHO this one is a much longer message that says a good deal about what should happen next, in more words than fit in a line',
+    'wait 900',
+    'sweep',
+  ],
+  ['s7-back', 'press Take it back', 'wait 1500', 'boxes'],
+  ['s8-now', 'typed ', 'press Send Now', 'wait 4000'],
+  ['s9-team', 'sub Builder own:Beta', 'wait 1500', 'say @builder SLOW dig', 'wait 1500', 'say @builder ECHO quick', 'wait 900', 'sweep'],
+  ['s9a-narrow', 'size 760 700', 'wait 1500', 'sweep'],
+  ['s9b-light', 'size 1400 860', 'theme Light', 'wait 2000'],
+];
 /** The real model, downloaded as anybody does it, and the real speech program, with a recording instead of a microphone (TRIO_SOUND). */
 const hears = [
   ['a1-asked', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 3000', 'speech setup', 'press Dictate', 'wait 1500'],
@@ -300,4 +326,4 @@ const hears = [
   ['a4-listening', `speech ${process.env.TRIO_SOUND}`, 'press Dictate', 'wait 1500'],
   ['a5-written', 'press Write it down', 'until 60 false | speaks', 'wait 300', `reads ${process.env.TRIO_SAYS}`],
 ];
-export default { main, crowd, bare, quick, speech, easy, reach, review, hears };
+export default { main, crowd, bare, quick, speech, easy, reach, review, steer, hears };

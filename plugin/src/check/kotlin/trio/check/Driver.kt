@@ -134,6 +134,6 @@ class Driver : ProjectActivity {
         }
     }
 
-    private val LOOKS_FOR = setOf("press", "menupick", "reads")
+    private val LOOKS_FOR = setOf("press", "menupick", "linepick", "reads")
     private val WRITES = setOf("say", "mode")
 }

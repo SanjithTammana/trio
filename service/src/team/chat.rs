@@ -38,6 +38,9 @@ pub struct Chat {
     /// Agents that may take over a seat whose agent runs out of usage, in this order.
     #[serde(default)]
     pub stand_ins: Vec<String>,
+    /// Commands the person allowed for good in this chat.
+    #[serde(default)]
+    pub always: Vec<String>,
     /// What the team handed over each time it was done.
     #[serde(default)]
     pub finishes: Vec<crate::team::turn::finish::Finish>,
@@ -154,6 +157,9 @@ pub struct Task {
     /// How it ended. Older chats only have `ok`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how: Option<End>,
+    /// From the person, and not from a teammate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yours: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
@@ -220,6 +226,9 @@ pub struct Ask {
     /// The agent offers no yes for just this once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lasting: bool,
+    /// The very command it will run, so it can be allowed for good.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always: bool,
 }
 
 /// What `Ask::command` is.
@@ -248,6 +257,9 @@ pub struct Say {
     pub alarm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<Trouble>,
+    /// Taken back before anybody read it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub back: bool,
 }
 
 /// One line of an agent's work. Kinds: start, text, tool, tool_end, ask, answer, end.

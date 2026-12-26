@@ -1,5 +1,8 @@
 package trio.panel.ui.chat
 
+import com.intellij.ide.DataManager
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.ui.components.JBScrollPane
@@ -22,7 +25,7 @@ import trio.panel.ui.wear
 import trio.panel.ui.words
 
 /** The top line: what needs you, or the title of the chat. Always there, so nothing moves when an agent asks. */
-class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
+class NeedsBar(internal val host: Host) : JPanel(BorderLayout()) {
     private val row = Flow()
     private var drawn: List<Any?>? = null
 
@@ -141,6 +144,7 @@ class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
                     addActionListener { answer(first.id, false) }
                 },
             )
+            if (first.wants != Ask.Wants.TEAM) add(more(first))
             if (open.size > 1) {
                 add(Plain("${place + 1} of ${open.size}").apply { foreground = Look.dim })
                 next =
@@ -157,6 +161,27 @@ class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
         isFocusable = hadFocus && first != null && next == null
         if (hadFocus) SwingUtilities.invokeLater { if (first == null) transferFocus() else (next ?: this).requestFocusInWindow() }
     }
+}
+
+/** The answers you need less often. */
+private fun NeedsBar.more(ask: Ask): JComponent {
+    lateinit var at: JComponent
+    at =
+        tool("More answers", "chevron-down") {
+            val all = DefaultActionGroup()
+            if (ask.always) all.add(DumbAwareAction.create("Always Allow This Command in This Chat") { host.source.allowAlways(ask.id) })
+            all.add(DumbAwareAction.create("Reject and Say Why…") { Why.ask(at) { host.source.reject(ask.id, it) } })
+            JBPopupFactory.getInstance()
+                .createActionGroupPopup(
+                    null,
+                    all,
+                    DataManager.getInstance().getDataContext(at),
+                    JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
+                    false,
+                )
+                .showUnderneathOf(at)
+        }
+    return at
 }
 
 /** The first line of a command as it is, and how much more there is. */

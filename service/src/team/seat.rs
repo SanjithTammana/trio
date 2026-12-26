@@ -29,6 +29,8 @@ pub trait Agent: Send + Sync {
     /// One turn. Returns why it ended.
     fn prompt(&self, session: &str, text: &str) -> Result<String, String>;
     fn cancel(&self, session: &str);
+    /// Once more, for one that may not have heard it. Not in a terminal, where a second Esc means something else.
+    fn cancel_again(&self, _session: &str) {}
     fn reply(&self, id: &Value, outcome: Value);
     fn alive(&self) -> bool;
     fn stop(&self);

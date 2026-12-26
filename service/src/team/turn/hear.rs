@@ -4,7 +4,7 @@ use crate::team::hub::Hub;
 use crate::team::room::Room;
 use crate::team::seat::Ears;
 use crate::team::store::{Ask, Trouble, Wants, now};
-use crate::team::turn::steps::{both_ends, ours, raw_command, seen, text_of, unwrap_shell};
+use crate::team::turn::steps::{both_ends, elsewhere, ours, raw_command, seen, text_of, unwrap_shell};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -146,7 +146,11 @@ impl Room {
             .or(old_path);
         let title = self.step_title(u, u["kind"].as_str().or(old_kind.as_deref()), path.as_deref());
         let runs = u["kind"].as_str().or(old_kind.as_deref()).is_none_or(|k| k == "execute");
+        let away = elsewhere(u, self.chat.place());
         if let Some(d) = self.desks.get_mut(seat) {
+            if away {
+                d.away.insert(id.into());
+            }
             if let Some(c) = raw_command(u).filter(|_| runs) {
                 d.full.insert(id.into(), (true, c));
             } else if let Some(t) = u["title"].as_str()
@@ -275,11 +279,19 @@ impl Room {
                 command = format!("Edit {command}");
             }
         }
+        // Never by a name for it, or when it runs somewhere else than usual.
+        let away = elsewhere(call, self.chat.place()) || call["toolCallId"].as_str().is_some_and(|id| d.away.contains(id));
+        let real = !away && (raw_command(call).is_some() || told.is_some_and(|t| t.0)) && seen(&command) == command;
         let lasting = !p["options"].as_array().is_some_and(|o| o.iter().any(|o| o["kind"] == "allow_once"));
         if lasting {
             command += "\n(From then on without asking: this agent offers no single yes)";
         }
         let command = seen(&command);
+        let always = real && !lasting && !refused;
+        if always && self.always(&command) && !self.desks[seat].stopping {
+            agent.reply(&request, json!({ "outcome": "selected", "optionId": yes }));
+            return;
+        }
         self.open.insert(id.clone(), (Some(agent), request, yes, no));
         self.chat.asks.push(Ask {
             id: id.clone(),
@@ -290,6 +302,7 @@ impl Room {
             allowed: None,
             wants: if runs { Wants::Command } else { Wants::Step },
             lasting,
+            always,
         });
         self.line(seat, "ask", |l| {
             l.id = Some(id.clone());

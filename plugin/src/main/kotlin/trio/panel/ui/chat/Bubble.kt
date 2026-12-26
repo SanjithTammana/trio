@@ -16,17 +16,24 @@ import trio.panel.ui.wear
 import trio.panel.ui.words
 
 /** One message: yours in a box at the right, everyone else's with icon and name. */
-class Bubble(host: Host, from: String?, text: String, to: String? = null, active: Boolean = true, alarm: Boolean = false) :
-    JPanel(BorderLayout()) {
+class Bubble(
+    host: Host,
+    from: String?,
+    text: String,
+    to: String? = null,
+    active: Boolean = true,
+    alarm: Boolean = false,
+    back: Boolean = false,
+) : JPanel(BorderLayout()) {
     init {
         isOpaque = false
         val seat = host.state.seat(from)
         when {
             from == null -> {
-                add(Yours(text))
-                host.state.seat(to)?.let {
+                add(Yours(text, back))
+                (if (back) "taken back, nobody read it" else host.state.seat(to)?.let { "to ${it.name}" })?.let {
                     add(
-                        Plain("to ${it.name}", SwingConstants.RIGHT).apply {
+                        Plain(it, SwingConstants.RIGHT).apply {
                             wear { Look.small }
                             foreground = Look.dim
                             border = JBUI.Borders.empty(0, 0, 2, 4)
@@ -66,9 +73,13 @@ class Bubble(host: Host, from: String?, text: String, to: String? = null, active
 }
 
 /** Your own words: a box as wide as they are, at the right. A very long message shows its start. */
-internal class Yours(text: String) : JPanel(null) {
+internal class Yours(text: String, faint: Boolean = false) : JPanel(null) {
     private val long = text.length > 1500 || text.lines().size > 16
-    private val words = Words(if (long) text.lines().take(12).joinToString("\n").take(1200).trimEnd() + "…" else text)
+    private val words =
+        Words(
+            if (long) text.lines().take(12).joinToString("\n").take(1200).trimEnd() + "…" else text,
+            color = if (faint) Look.dim else Look.ink,
+        )
     internal val box =
         object : JPanel(BorderLayout(0, px(4))) {
             init {

@@ -40,7 +40,6 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
 
     private val needs = NeedsBar(this)
     private val copy = CopyBar(this)
-    private val mode = ModeButton(this, null)
     private val spent =
         Plain().apply {
             foreground = Look.dim
@@ -123,7 +122,6 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
             right.add(tool("Add an agent", "plus") { single.lastOrNull()?.let(::addAgent) }.also { single += it })
             right.add(tool("Stop everybody", "player-stop") { source.stop() }.also { stop = it })
             right.add(spent)
-            right.add(mode)
         }
         right.add(
             choice(LAYOUTS.values.toList(), LAYOUTS[saved.layout] ?: LAYOUTS["all"]!!) { name ->
@@ -206,7 +204,6 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         (source as? Rehearsal)?.let { r -> size?.let { choose(it, r.count.toString()) } }
         needs.show(state)
         copy.show(state)
-        mode.show(state)
         spent.isVisible = state.spent >= .005
         spent.text = "$" + "%.2f".format(java.util.Locale.ROOT, state.spent)
         chat.show(state)

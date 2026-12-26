@@ -106,7 +106,9 @@ impl Hub {
     pub(crate) fn turn(self: &Arc<Self>, chat: &str, seat: &str, notes: Vec<Note>) {
         let marks = Marks::before(self, chat, seat);
         let result = self.agent(chat, seat).and_then(|(a, session)| {
-            let (text, from) = self.with(chat, |r| r.prompt(seat, &notes, a.begun())).ok_or("That chat is gone")?;
+            // Stopped while it was started and the files were looked at: there is nothing yet that an agent could stop.
+            let go = self.with(chat, |r| (!r.desks.get(seat)?.stopping).then(|| r.prompt(seat, &notes, a.begun())));
+            let (text, from) = go.ok_or("That chat is gone")?.ok_or("Stopped")?;
             let why = a.prompt(&session, &text);
             if let Some(now) = a.now_on() {
                 self.with(chat, |r| r.chat.seat_mut(seat).map(|s| s.session = Some(now)));
@@ -207,6 +209,12 @@ impl Room {
             d.talk = if did { 0 } else { d.talk + 1 };
             d.talk
         });
+        if self.desks.get_mut(seat).is_some_and(|d| std::mem::take(&mut d.redirected)) {
+            self.not_fixed(seat, notes, "it was interrupted");
+            self.still_owed(seat, notes);
+            self.desks.get_mut(seat).map(|d| d.seen.take());
+            return old;
+        }
         self.looked(seat, notes, ok, &words);
         self.not_fixed(seat, notes, &words);
         self.pass_on(seat, notes, &Ended { ok, stopped, end: &end, words: &words, talk });

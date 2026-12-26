@@ -52,3 +52,17 @@ fun px(n: Int) = JBUI.scale(n)
 const val READ = 760
 
 fun beside(width: Int, least: Int) = maxOf(px(least), (width - px(READ)) / 2)
+
+/** Keeps a line as wide as the text above it, also when the window changes. */
+fun JComponent.asWideAsText(top: Int, bottom: Int) {
+    val fill = {
+        val s = beside(width, 10)
+        border = javax.swing.border.EmptyBorder(px(top), s, px(bottom), s)
+    }
+    fill()
+    addComponentListener(
+        object : java.awt.event.ComponentAdapter() {
+            override fun componentResized(e: java.awt.event.ComponentEvent) = fill()
+        },
+    )
+}

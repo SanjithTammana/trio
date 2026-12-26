@@ -132,6 +132,16 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
 
     override fun forgive(finding: String, why: String) = send("forgive", "finding" to finding, "why" to why)
 
+    override fun reject(askId: String, why: String) = send("reject", "ask" to askId, "why" to why)
+
+    override fun allowAlways(askId: String) = send("answer", "ask" to askId, "always" to true)
+
+    override fun askAgain() = send("ask_again")
+
+    override fun now(seat: String) = send("now", "seat" to seat)
+
+    override fun takeBack(task: String, then: (String) -> Unit) = send("take_back", "task" to task, then = then)
+
     override fun answer(askId: String, allow: Boolean) = send("answer", "ask" to askId, "allow" to allow)
 
     override fun add(role: String, under: String?, agent: String?, then: (String) -> Unit) =

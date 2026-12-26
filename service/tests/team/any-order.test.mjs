@@ -44,15 +44,21 @@ const DO = {
   remove: (chat, c, n) => op('remove', { chat, seat: pick(c.seats, n).handle }),
   rename: (chat, c, n) => op('rename', { chat, title: 'Name ' + Math.floor(n * 100) }),
   limit: (chat, c, n) => op('limit', { chat, turns: 1 + Math.floor(n * 30) }),
+  now: (chat, c, n) => op('now', { chat, seat: pick(c.seats, n).handle }),
+  back: (chat, c, n) => op('take_back', { chat, task: pick(c.tasks.slice(-3), n)?.id ?? 'none' }),
+  always: (chat, c, n) => op('answer', { chat, ask: pick(c.asks, n)?.id ?? 'none', always: true }),
+  reject: (chat, c, n) => op('reject', { chat, ask: pick(c.asks.slice(-2), n)?.id ?? 'none', why: 'hello instead' }),
+  askAgain: (chat) => op('ask_again', { chat }),
   wait: (chat, c, n) => sleep(n * 900),
 };
-const OFTEN = ['say', 'say', 'say', 'say', 'wait', 'wait', 'answer', 'answer', 'undo', 'undo'];
+const OFTEN = ['say', 'say', 'say', 'say', 'wait', 'wait', 'answer', 'answer', 'undo', 'undo', 'now', 'back'];
 const NAMES = [...OFTEN, ...Object.keys(DO)];
 
 /** What is wrong with a chat, whatever was done to it. */
 function wrong({ chat: c, working, settled }) {
   const seats = c.seats.map((s) => s.handle);
   const twice = (l) => l.map((x) => x.id).find((x, i, all) => all.indexOf(x) !== i);
+  for (const s of c.says) if (s.back && s.from) return 'something an agent said was taken back';
   for (const l of ['says', 'tasks', 'asks', 'changes', 'finishes']) if (twice(c[l])) return `two ${l} are called ${twice(c[l])}`;
   if (new Set(seats).size < seats.length) return 'two agents have one name: ' + seats;
   if (!seats.includes('lead')) return 'nobody leads';

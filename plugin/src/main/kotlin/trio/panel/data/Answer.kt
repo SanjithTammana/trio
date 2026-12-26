@@ -90,6 +90,7 @@ internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
             c["stand_ins"].asJsonArray.map { it.asString },
             lists.finishes,
             lists.findings.filterNotNull().sortedBy { it.level },
+            c.getAsJsonArray("always")?.map { it.asString }.orEmpty(),
             r["settled"].asBoolean,
         )
     return Answer(r["part"]?.asLong ?: 0, r["rev"].asLong, c("title")!!, state, lists, lines, works.isNotEmpty())
@@ -130,6 +131,7 @@ private fun task(t: JsonObject) =
                 false -> "stopped"
                 null -> null
             },
+        t.yes("yours") == true,
     )
 
 private fun ask(a: JsonObject) =
@@ -142,6 +144,7 @@ private fun ask(a: JsonObject) =
         a.yes("allowed"),
         Ask.Wants.entries.firstOrNull { w -> w.name.equals(a("wants"), true) } ?: Ask.Wants.COMMAND,
         a.yes("lasting") == true,
+        a.yes("always") == true,
     )
 
 private fun say(s: JsonObject) =
@@ -157,6 +160,7 @@ private fun say(s: JsonObject) =
                 .firstOrNull { k -> k.name.equals(x("kind"), true) }
                 ?.let { k -> Trouble(k, x("seat"), x("again"), x.yes("open") == true) }
         },
+        s.yes("back") == true,
     )
 
 private fun change(x: JsonObject) =

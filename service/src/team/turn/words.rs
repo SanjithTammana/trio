@@ -94,7 +94,8 @@ impl Room {
         let mut out: Vec<String> = Vec::new();
         let mut room = 6000usize;
         for s in self.chat.says[seen..].iter().rev() {
-            if s.from.as_deref() == Some(seat)
+            if s.back
+                || s.from.as_deref() == Some(seat)
                 || skip.iter().any(|n| n.text == s.text)
                 || (seat != LEAD && s.to.as_deref() != Some(seat) && s.from.is_some())
             {
@@ -197,6 +198,7 @@ impl Hub {
                 .says
                 .iter()
                 .rev()
+                .filter(|s| !s.back)
                 .take(40)
                 .map(|s| format!("{} to {}: {}", who(&s.from, "The person"), who(&s.to, "the person"), short(&s.text, 1500)))
                 .collect(),

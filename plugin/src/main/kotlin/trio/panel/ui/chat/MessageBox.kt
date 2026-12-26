@@ -21,6 +21,7 @@ import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
+import trio.panel.ui.ModeButton
 import trio.panel.ui.Plain
 import trio.panel.ui.beside
 import trio.panel.ui.key
@@ -38,6 +39,8 @@ class MessageBox(
     name: String,
     attach: (String, (String) -> Unit) -> Unit,
     words: () -> List<Word> = { emptyList() },
+    /** Stands before Send: what they may do with what you write. */
+    mode: ModeButton? = null,
     private val send: (String, () -> Unit) -> Unit,
 ) : JPanel(BorderLayout()) {
     val field =
@@ -133,7 +136,10 @@ class MessageBox(
         val speak = tool("Dictate ($KEYS)", "microphone") { voice.turn() }
         val write = JPanel(BorderLayout()).apply { isOpaque = false }
         write.add(around)
-        write.add(Tools(tool("Attach a file", "paperclip") { files.choose() }, speak, go), BorderLayout.EAST)
+        write.add(
+            Tools(*listOfNotNull(mode, tool("Attach a file", "paperclip") { files.choose() }, speak, go).toTypedArray()),
+            BorderLayout.EAST,
+        )
         deck.add(write, "write")
         deck.add(voice, "speak")
         card.add(
@@ -164,6 +170,7 @@ class MessageBox(
             },
         )
         DumbAwareAction.create { voice.turn() }.registerCustomShortcutSet(CustomShortcutSet(SPEAK), card)
+        mode?.let { DumbAwareAction.create { _ -> it.next() }.registerCustomShortcutSet(CustomShortcutSet(ModeButton.NEXT), card) }
         ready()
     }
 
@@ -201,6 +208,13 @@ class MessageBox(
             }
         field.addFocusListener(edge)
         voice.addFocusListener(edge)
+    }
+
+    /** A message you took back stands here again, before what you began since. */
+    fun putBack(text: String) {
+        field.text = listOf(text, field.text.trim()).filter { it.isNotEmpty() }.joinToString("\n\n")
+        field.caretPosition = text.length
+        field.requestFocusInWindow()
     }
 
     /** The button shows whether there is anything to send. */
@@ -297,7 +311,8 @@ private class Tools(vararg all: JComponent) : JPanel(null) {
         var x = 0
         for (c in components) {
             val d = c.preferredSize
-            c.setBounds(x, height - d.height, d.width, d.height)
+            val h = minOf(d.height, px(26))
+            c.setBounds(x, height - h, d.width, h)
             x += d.width + px(2)
         }
     }

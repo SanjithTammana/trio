@@ -6,5 +6,6 @@ pub(crate) mod limits;
 pub(crate) mod prompt;
 pub(crate) mod run;
 pub(crate) mod stand;
+pub(crate) mod steer;
 pub(crate) mod steps;
 pub(crate) mod words;

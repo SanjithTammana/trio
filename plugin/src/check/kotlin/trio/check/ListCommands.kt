@@ -75,6 +75,30 @@ internal object ListCommands : Commands {
                 }
                 "asked"
             }
+            // One line of a menu that opens under a button.
+            "linepick" -> {
+                val l =
+                    JBPopups.all().filter { it.isVisible }.flatMap { UIUtil.findComponentsOfType(it.content, JList::class.java) }.first()
+                val i = (0 until l.model.size).first { l.model.getElementAt(it).toString().startsWith(rest) }
+                l.selectedIndex = i
+                val b = l.getCellBounds(i, i)
+                SwingUtilities.invokeLater {
+                    for (id in listOf(MouseEvent.MOUSE_MOVED, MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED)) l.dispatchEvent(
+                        MouseEvent(
+                            l,
+                            id,
+                            System.currentTimeMillis(),
+                            InputEvent.BUTTON1_DOWN_MASK,
+                            b.x + 20,
+                            b.y + b.height - 6,
+                            1,
+                            false,
+                            1,
+                        ),
+                    )
+                }
+                "asked"
+            }
             "menupick" -> {
                 val m =
                     MenuSelectionManager.defaultManager()

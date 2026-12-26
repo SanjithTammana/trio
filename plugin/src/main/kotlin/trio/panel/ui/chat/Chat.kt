@@ -4,10 +4,12 @@ import com.intellij.util.ui.JBUI
 import java.awt.*
 import javax.swing.*
 import trio.panel.data.*
+import trio.panel.ui.Column
 import trio.panel.ui.Flow
 import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
+import trio.panel.ui.ModeButton
 import trio.panel.ui.Plain
 import trio.panel.ui.Words
 import trio.panel.ui.px
@@ -23,6 +25,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
             else if (it is ChatLine && it.trouble?.open == true) Way(host, it, it.trouble) else line(host, it as ChatLine)
         }
     private val busy = Busy(host)
+    private val waiting = Waiting(host) { box.putBack(it) }
     private val cards = CardLayout()
     private val middle = JPanel(cards).apply { isOpaque = false }
     val typing: JComponent
@@ -38,6 +41,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
             if (among && !host.source.pretend) Marks.first(it.text) else it.text,
             if (among || yours) it.to else null,
             alarm = it.alarm,
+            back = it.back,
         )
     }
 
@@ -48,8 +52,11 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
             aim(host.state)
         }
     private val start = Start(host)
+    private val mode = ModeButton(host, null)
     private val box =
-        MessageBox("Message the lead", "Message to the group", host.source::attach, ::words) { it, back ->
+        MessageBox("Message the lead", "Message to the group", host.source::attach, ::words, mode.takeIf { !host.source.pretend }) {
+            it,
+            back ->
             log.latest()
             host.source.say(it, to.takeUnless { _ -> names(it) }, back)
         }
@@ -113,7 +120,13 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
         add(
             JPanel(BorderLayout()).apply {
                 isOpaque = false
-                add(busy, BorderLayout.NORTH)
+                add(
+                    Column().apply {
+                        add(busy)
+                        add(waiting)
+                    },
+                    BorderLayout.NORTH,
+                )
                 add(box)
             },
             BorderLayout.SOUTH,
@@ -122,6 +135,8 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
 
     fun show(s: RoomState) {
         busy.show(s)
+        waiting.show(s)
+        mode.show(s)
         val new = s.seats.isNotEmpty() && s.changes.isEmpty() && s.tasks.isEmpty() && s.chat.all { it.from == "trio" && !it.alarm }
         if (new) start.note(s.chat.joinToString("\n\n") { it.text }.ifEmpty { null })
         cards.show(middle, if (new) "start" else "log")

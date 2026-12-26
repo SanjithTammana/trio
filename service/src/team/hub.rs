@@ -246,6 +246,9 @@ impl Hub {
                 let wake: Vec<String> = if everyone { r.chat.seats.iter().map(|s| s.handle.clone()).collect() } else { vec![to] };
                 for h in &wake {
                     r.queue(h, None, text, false);
+                    if let Some(n) = r.desks.get_mut(h).and_then(|d| d.queue.back_mut()) {
+                        n.say = Some(id.clone());
+                    }
                     // You wrote to it: try it again even if it was out of usage.
                     if let Some(d) = r.desks.get_mut(h) {
                         d.out = None;
@@ -347,22 +350,33 @@ impl Hub {
 
     /// Stop one seat, or the whole chat.
     pub fn stop(self: &Arc<Self>, chat: &str, seat: Option<&str>) {
-        let stubborn = self
-            .with(chat, |r| {
-                for h in seat.map_or_else(|| r.desks.keys().cloned().collect(), |s| vec![s.to_string()]) {
-                    r.halt(&h);
-                }
-                r.desks.values().filter(|d| d.stopping).filter_map(|d| d.agent.clone()).collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        self.with(chat, |r| {
+            for h in seat.map_or_else(|| r.desks.keys().cloned().collect(), |s| vec![s.to_string()]) {
+                r.halt(&h);
+            }
+        });
         self.settle(chat);
+        let _ = self.insist(chat);
+    }
+
+    /// An agent that does not end its turn when asked is ended.
+    pub(crate) fn insist(self: &Arc<Self>, chat: &str) -> Result<(), String> {
+        let stubborn = self
+            .with(chat, |r| r.desks.values().filter(|d| d.stopping).filter_map(|d| d.agent.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
         if stubborn.is_empty() {
-            return;
+            return Ok(());
         }
-        // An agent that does not end its turn when asked is ended.
         let (hub, chat) = (self.clone(), chat.to_string());
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(8));
+            // Asked in the very moment its turn began, it may not have heard.
+            std::thread::sleep(Duration::from_secs(1));
+            hub.with(&chat, |r| {
+                r.desks.iter().filter(|(_, d)| d.stopping).for_each(|(h, d)| {
+                    r.chat.seat(h).and_then(|s| s.session.as_ref()).zip(d.agent.as_ref()).into_iter().for_each(|(s, a)| a.cancel_again(s))
+                })
+            });
+            std::thread::sleep(Duration::from_secs(7));
             let still = hub.with(&chat, |r| {
                 r.desks
                     .values()
@@ -373,6 +387,7 @@ impl Hub {
             });
             still.iter().flatten().for_each(|a| a.stop());
         });
+        Ok(())
     }
 
     pub fn close(&self) {

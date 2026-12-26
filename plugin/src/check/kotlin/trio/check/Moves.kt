@@ -259,7 +259,7 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
         val r = rooms.all.randomOrNull(rnd) ?: return
         val s = r.source
         val seat = s.state().seats.randomOrNull(rnd)?.handle ?: return
-        when (rnd.nextInt(14)) {
+        when (rnd.nextInt(16)) {
             in 0..5 -> {
                 report.note("say")
                 s.say((if (rnd.nextBoolean()) "@$seat " else "") + Inputs.ASKED.random(rnd))
@@ -301,6 +301,18 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
                 // One that is there, or one that never was.
                 val f = s.state().findings.randomOrNull(rnd)?.id ?: "f0"
                 if (rnd.nextBoolean()) s.fix(listOf(f, "f999")) else s.forgive(f, Inputs.TYPED.random(rnd))
+            }
+            13 -> {
+                report.note("steer")
+                val t = s.state().tasks.filter { it.startedAt == null && it.endedAt == null }.randomOrNull(rnd)?.id ?: "t0"
+                if (rnd.nextBoolean()) s.now(seat) else s.takeBack(t) {}
+            }
+            14 -> {
+                report.note("other answer")
+                s.state().asks.lastOrNull()?.let {
+                    if (rnd.nextBoolean()) s.allowAlways(it.id) else s.reject(it.id, Inputs.TYPED.random(rnd))
+                }
+                if (rnd.nextInt(3) == 0) s.askAgain()
             }
             else -> {
                 report.note("finish")

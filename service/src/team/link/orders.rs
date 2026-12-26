@@ -29,7 +29,12 @@ pub(crate) fn answer(line: &str, out: &Out, hub: &Arc<Hub>) {
     let r = act(&m, hub);
     let ok = r.is_ok();
     // What you started or wrote is on the disk before Trio says it has it.
-    if ok && matches!(m["op"].as_str(), Some("new" | "say" | "answer" | "add" | "limit" | "next" | "fix" | "forgive" | "report")) {
+    if ok
+        && matches!(
+            m["op"].as_str(),
+            Some("new" | "say" | "answer" | "add" | "limit" | "next" | "fix" | "forgive" | "report" | "reject" | "take_back" | "ask_again")
+        )
+    {
         hub.save();
     }
     out.send(&match r {
@@ -77,6 +82,11 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
         "modes" => Ok(modes::ALL.iter().map(|(k, n, w)| json!({ "key": k, "name": n, "what": w })).collect()),
         "get" => look(m, hub).map(|l| shown(&l, json!(l.chat))),
         "say" => hub.say(need("chat")?, need("text")?, get("to")).map(Value::from),
+        "answer" if m["always"] == true => hub.answer_always(need("chat")?, need("ask")?).map(Value::from),
+        "reject" => hub.reject(need("chat")?, need("ask")?, get("why").unwrap_or("")).map(done),
+        "ask_again" => hub.ask_again(need("chat")?).map(done),
+        "now" => hub.now(need("chat")?, need("seat")?).map(done),
+        "take_back" => hub.take_back(need("chat")?, need("task")?).map(Value::from),
         "answer" => Ok(json!(hub.answer(need("chat")?, need("ask")?, m["allow"] == true))),
         "add" => hub.add(need("chat")?, need("role")?, get("agent"), get("under"), get("model"), get("mode")).map(Value::from),
         "remove" => hub.remove(need("chat")?, need("seat")?).map(done),

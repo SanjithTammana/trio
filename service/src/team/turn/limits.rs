@@ -90,7 +90,7 @@ impl Room {
     pub(crate) fn keep_for_later(&mut self, seat: &str, notes: &[Note], stop: &crate::agents::limits::Stop) -> bool {
         let Some(d) = self.desks.get_mut(seat).filter(|d| !d.stopping) else { return false };
         for n in notes.iter().rev() {
-            d.queue.push_front(Note { from: n.from.clone(), text: n.text.clone(), work: n.work, task: n.task.clone() });
+            d.queue.push_front(Note { from: n.from.clone(), text: n.text.clone(), work: n.work, task: n.task.clone(), say: n.say.clone() });
         }
         d.renew = false;
         (d.working, d.out, d.used) = (false, Some(stop.until.max(now() / 1000 + 30)), Some(Instant::now()));

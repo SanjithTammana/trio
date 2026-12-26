@@ -2,10 +2,17 @@ package trio.panel.ui
 
 import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.*
+import com.intellij.openapi.keymap.KeymapUtil
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.ui.JBUI
 import java.awt.Dimension
+import java.awt.Point
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import javax.swing.JButton
+import javax.swing.KeyStroke
 import javax.swing.SwingConstants
 import trio.panel.data.*
 
@@ -139,6 +146,16 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
                     if (seat == null) "The Whole Team" else null,
                     DefaultActionGroup(Modes.actions(now) { host.source.mode(seat, it) }).apply {
                         if (seat == null && !host.source.pretend) {
+                            val always = host.state.always
+                            if (always.isNotEmpty())
+                                add(
+                                    DumbAwareAction.create(
+                                        if (always.size == 1) "Ask Again About the Command You Always Allow"
+                                        else "Ask Again About ${always.size} Commands You Always Allow",
+                                    ) {
+                                        host.source.askAgain()
+                                    },
+                                )
                             addSeparator("Pause the Team")
                             addAll(Limits.actions(host.state.limit, host.source::limit))
                             addSeparator("When One Runs Out")
@@ -149,8 +166,21 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
                     JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
                     false,
                 )
-                .showUnderneathOf(this)
+                .let {
+                    // In the message box there is nothing below it.
+                    if (seat != null) it.showUnderneathOf(this)
+                    else {
+                        val d = it.content.preferredSize
+                        it.show(RelativePoint(this, Point(width - d.width, -d.height - px(4))))
+                    }
+                }
         }
+    }
+
+    /** One step further, from the most careful to the freest and back. */
+    fun next() {
+        val i = Modes.all.indexOfFirst { it.key == mode(host.state) }
+        host.source.mode(seat, if (i < 0) "ask" else Modes.all[(i + 1) % Modes.all.size].key)
     }
 
     private var words = ""
@@ -166,7 +196,8 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
     private var full = 0
 
     override fun getPreferredSize(): Dimension {
-        val d = super.getPreferredSize()
+        // As high as the buttons beside it. Some themes make every button taller.
+        val d = super.getPreferredSize().apply { height = minOf(height, px(26)) }
         if (short) return Dimension(px(26), d.height)
         full = d.width
         return d
@@ -191,8 +222,12 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
         toolTipText =
             if (loose) "This agent has no mode Trio can set, so it decides itself what to ask you."
             else if (seat == null)
-                "What the whole team may do without asking. It pauses ${Limits.name(s.limit).replaceFirstChar { it.lowercase() }}."
+                "What the whole team may do without asking (${KeymapUtil.getKeystrokeText(NEXT)} steps through). It pauses ${Limits.name(s.limit).replaceFirstChar { it.lowercase() }}."
             else "What it may do without asking. A change counts from its next turn."
         getAccessibleContext().accessibleName = "Mode: $words"
+    }
+
+    companion object {
+        val NEXT: KeyStroke = KeyStroke.getKeyStroke(KeyEvent.VK_O, InputEvent.CTRL_DOWN_MASK or InputEvent.SHIFT_DOWN_MASK)
     }
 }
