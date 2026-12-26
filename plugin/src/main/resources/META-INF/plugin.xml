@@ -7,6 +7,7 @@
     <ul>
       <li><b>Your own agents.</b> Any agent that speaks the Agent Client Protocol, with your own sign-in. Claude Code runs unchanged in a terminal tab.</li>
       <li><b>You decide.</b> Read only, Ask, Edit freely or Auto for each agent, and its model. What needs you stands at the top.</li>
+      <li><b>A plan first, if you like.</b> The lead proposes who does what in which order. You change it and start it.</li>
       <li><b>Walk away.</b> Trio tells you when an agent needs you, is stuck or is done. If one runs out of usage, the next one you listed goes on in its place.</li>
       <li><b>Finished work on one card.</b> What changed, which tests ran, who reviewed it. Accept it or take it all back.</li>
       <li><b>Speak instead of typing.</b> Dictation runs on your own computer; nothing you say leaves it.</li>

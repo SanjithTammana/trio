@@ -47,6 +47,27 @@ function connect(server) {
 }
 async function turn(text) {
   const last = text.split('\n\n---\n\n').at(-1);
+  // Hands in a plan, whatever words are in it.
+  const plan = /PROPOSE (\{.*\})/.exec(last);
+  if (plan && last.startsWith('From the person')) {
+    say(await tools('propose_plan', JSON.parse(plan[1])));
+    return 'end_turn';
+  }
+  if (last.startsWith('Result from trio')) {
+    say('Summed up: ' + last);
+    return 'end_turn';
+  }
+  // Its own list of things to do.
+  const far = /FAR (\d+) (\d+)/.exec(last);
+  if (far) {
+    const entries = Array.from({ length: +far[2] }, (_, i) => ({
+      content: 'part ' + (i + 1),
+      priority: 'medium',
+      status: i < far[1] ? 'completed' : i == far[1] ? 'in_progress' : 'pending',
+    }));
+    update({ sessionUpdate: 'plan', entries });
+    await sleep(last.includes('LONG') ? 4000 : 700);
+  }
   if (last.includes('MODEL')) {
     say('On ' + globalThis.model + ' in ' + mode);
     return 'end_turn';

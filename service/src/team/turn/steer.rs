@@ -24,6 +24,8 @@ impl Room {
         for n in notes.iter().rev().filter(|n| n.work) {
             let text = format!("{BEFORE}{}", n.text.trim_start_matches(BEFORE));
             self.queue(seat, n.from.as_deref(), &text, true);
+            let new = self.chat.tasks.last().map(|t| t.id.clone());
+            self.step_goes_on(&n.task, new);
             if let Some(d) = self.desks.get_mut(seat) {
                 d.queue.rotate_right(1);
             }

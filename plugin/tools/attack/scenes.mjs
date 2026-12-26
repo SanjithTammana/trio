@@ -331,6 +331,36 @@ const modes = [
   ['m8-narrow', 'size 760 700', 'wait 1500', 'sweep'],
   ['m9-light', 'size 1400 860', 'theme Light', 'wait 2000'],
 ];
+const step = (to, task, ...after) => ({ to, task, after });
+const steps = [
+  step('builder', 'FAR 2 5 LONG: write the parser in notes.md, with a test for an empty file'),
+  step('tester', 'FAR 1 4 LONG: read the parser and say what breaks when a line has no end'),
+  step('builder', 'WRITE notes.md Mend what the tester found', 1, 2),
+  step('lead', 'Write two lines in the guide about the new files', 3),
+];
+// A plan from the first word to the last: proposed, a step changed, under way, stuck, and done.
+const plan = [
+  ['p0-', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 6000'],
+  ['p0-team-', 'until 30 ok | sub Builder own:Beta', 'sub Tester own:Beta', 'wait 1500', 'mode tester read', 'wait 1000'],
+  ['p1-proposed', `say PROPOSE ${JSON.stringify({ goal: 'Read files of the new kind', steps })}`, 'wait 5000', 'sweep'],
+  ['p2-menu', 'press Change step 2', 'wait 900'],
+  ['p3-out', 'linepick Leave It Out', 'wait 900', 'sweep'],
+  ['p4-back', 'press Change step 2', 'wait 700', 'linepick Put It Back In', 'wait 900'],
+  ['p5-going', 'press Start', 'wait 3000', 'sweep'],
+  ['p6-done', 'press Allow Once', 'wait 6000', 'sweep'],
+  [
+    'p7-held',
+    `say PROPOSE ${JSON.stringify({ goal: 'Read files of the new kind', steps: [step('builder', 'WRITE more.md x'), step('tester', 'SLOW look at it', 1), step('lead', 'Write two lines in the guide', 2)] })}`,
+    'wait 5000',
+    'press Start',
+    'wait 5000',
+    'press Stop',
+    'wait 3000',
+    'sweep',
+  ],
+  ['p8-narrow', 'size 760 700', 'wait 1500', 'sweep'],
+  ['p9-light', 'size 1400 860', 'theme Light', 'wait 2000'],
+];
 /** The real model, downloaded as anybody does it, and the real speech program, with a recording instead of a microphone (TRIO_SOUND). */
 const hears = [
   ['a1-asked', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 3000', 'speech setup', 'press Dictate', 'wait 1500'],
@@ -339,4 +369,4 @@ const hears = [
   ['a4-listening', `speech ${process.env.TRIO_SOUND}`, 'press Dictate', 'wait 1500'],
   ['a5-written', 'press Write it down', 'until 60 false | speaks', 'wait 300', `reads ${process.env.TRIO_SAYS}`],
 ];
-export default { main, crowd, bare, quick, speech, easy, reach, review, steer, modes, hears };
+export default { main, crowd, bare, quick, speech, easy, reach, review, steer, modes, plan, hears };

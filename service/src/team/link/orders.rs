@@ -46,6 +46,10 @@ pub(crate) fn answer(line: &str, out: &Out, hub: &Arc<Hub>) {
                     | "take_back"
                     | "ask_again"
                     | "model"
+                    | "propose_plan"
+                    | "go"
+                    | "drop_plan"
+                    | "step"
             )
         )
     {
@@ -102,6 +106,12 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
         "reject" => hub.reject(need("chat")?, need("ask")?, get("why").unwrap_or("")).map(done),
         "ask_again" => hub.ask_again(need("chat")?).map(done),
         "now" => hub.now(need("chat")?, need("seat")?).map(done),
+        "go" => hub.go(need("chat")?, get("plan")).map(done),
+        "drop_plan" => hub.drop_plan(need("chat")?, need("plan")?, get("why").unwrap_or("")).map(done),
+        "step" => {
+            let at = m["step"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("step is missing")?;
+            hub.step(need("chat")?, need("plan")?, at, m).map(done)
+        }
         "take_back" => hub.take_back(need("chat")?, need("task")?).map(Value::from),
         "answer" => Ok(json!(hub.answer(need("chat")?, need("ask")?, m["allow"] == true))),
         "add" => hub.add(need("chat")?, need("role")?, get("agent"), get("under"), get("model"), get("mode")).map(Value::from),
@@ -125,6 +135,7 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
         "quit" => Ok(json!(true)),
         "hook" => Ok(hub.hook(need("chat")?, need("seat")?, &m["event"])),
         // The agents' own tools (`tools`).
+        "propose_plan" => hub.propose_plan(need("chat")?, need("from")?, need("goal")?, &m["steps"]).map(Value::from),
         "team" => hub.team(need("chat")?).map(Value::from),
         "read" => hub.read(need("chat")?, get("seat")).map(Value::from),
         "give" => hub.give(need("chat")?, need("from")?, need("to")?, need("text")?).map(Value::from),

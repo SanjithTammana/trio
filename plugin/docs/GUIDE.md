@@ -34,6 +34,7 @@ flowchart LR
 | Attach files or pictures | Paper clip, drop them on the message box, or paste a picture |
 | Decide what agents may do | **Ask ▾** in the message box: Read only, Ask, Edit freely (changes files, asks before commands), Auto. Ctrl+Shift+O steps through |
 | Choose the model of an agent | The model's name beside the mode, in a message box that is wide enough. It is about whoever that box writes to. The list is there once the agent has run |
+| Agree on who does what first | Type `/plan` and what you want. The lead proposes steps; nothing begins before you press **Start** (or type `/go`) |
 | Say no and why | **⌄** beside **Reject**, *Reject and Say Why…*. The agent goes on with what you wrote |
 | Stop being asked about one command | **⌄** beside **Reject**, *Always Allow This Command in This Chat*. Take it back in **Ask ▾** |
 | Have a waiting message read at once | **Send Now** over the message box. It interrupts the agent, which still finishes what a teammate gave it |
@@ -45,7 +46,21 @@ flowchart LR
 | Have the work reviewed | **Review** on the card, or type `/review`. Without a reviewer in the team one joins that only reads, on another agent if you have one |
 | Have a problem fixed | **Fix It** on the card for the worst, or click one problem: **Fix**, **Show**, **Not a Problem…** |
 | Keep your files out of it | **New Chat**, tick **Work in Its Own Copy**. Then **Review** and **Put into Project** |
-| Use your phone | Say yes to Air at the first new chat. In Air you can type `/changes`, `/review`, `/undo`, `/apply` |
+| Use your phone | Say yes to Air at the first new chat. In Air you can type `/plan`, `/go`, `/changes`, `/review`, `/undo`, `/apply` |
+
+## Plans
+```mermaid
+flowchart LR
+  Goal["/plan and what you want"] --> Card[The lead's steps, on a card] -- Start --> Steps[Each agent does its step] --> Sum[The lead sums up]
+  Card -- Change It --> Goal
+  Steps -- one did not work --> Wait[What builds on it waits for you] -- Go On --> Steps
+```
+
+- **⋯** on a step: change what to do, give it to somebody else, or leave it out. That works as long as nobody has begun it.
+- Steps that do not need each other can go at the same time, but only one agent at a time changes files. What comes later gets the results of what it builds on.
+- **2 of 5** on a step is the agent's own list of what it has to do. Claude Code in its terminal gives none.
+- **Stop** holds the plan. **Go On** tries what did not work again and keeps what is done.
+- You still answer for each agent as its mode says; saying yes to a plan allows nothing else.
 
 ## Review
 ```mermaid

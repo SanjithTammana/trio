@@ -59,6 +59,7 @@ impl Hub {
             stand_ins: crate::team::teams::usual(),
             always: Vec::new(),
             finishes: Vec::new(),
+            plans: Vec::new(),
             findings: Vec::new(),
             reviewed: None,
         };
@@ -153,6 +154,7 @@ impl Hub {
                 Ok::<_, String>(ended)
             })
             .ok_or("That chat is gone")??;
+        self.go_on(chat);
         self.settle(chat);
         ended.iter().for_each(|a| a.stop());
         Ok(())

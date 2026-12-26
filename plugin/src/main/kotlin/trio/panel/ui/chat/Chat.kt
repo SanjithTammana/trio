@@ -23,6 +23,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
         Log<Any> {
             if (it is Change) ChangeCard(host, it)
             else if (it is Done) FinishCard(host, it)
+            else if (it is Planned) PlanCard(host, it)
             else if (it is ChatLine && it.trouble?.open == true) Way(host, it, it.trouble) else line(host, it as ChatLine)
         }
     private val busy = Busy(host)
@@ -113,6 +114,8 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
             if (host.source.pretend) emptyList()
             else
                 listOfNotNull(
+                    Word("/plan", "Then what you want: the lead proposes who does what"),
+                    Word("/go", "Starts the plan, or goes on with it").takeIf { host.state.plan?.waits == true },
                     Word("/changes", "What the last change did"),
                     Word("/review", "Has the work reviewed"),
                     Word("/undo", "Takes back the last change"),
@@ -153,10 +156,12 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
         val changes = s.changes.associateBy { it.id }
         // Reviewed after it was done, the card comes again under the review. Above it nobody would see what was found.
         val looked = s.tasks.filter { s.seat(it.seat)?.role == "review" }.mapNotNull { it.endedAt }.maxOrNull()
+        val lines = s.chat.mapNotNull { PlanCard.place(s, it) }
+        val at = s.chat.associate { it.id to it.at }
         val all: List<Any> =
-            if (s.changes.isEmpty()) s.chat
+            if (s.changes.isEmpty()) lines
             else
-                (s.chat.map { it.at to it } +
+                (lines.map { (if (it is Planned) at.getValue(it.plan.says.last()) else (it as ChatLine).at) to it } +
                         s.changes.map { it.at to it } +
                         s.finishes.map {
                             (if (it.id == last && looked != null) maxOf(it.at, looked) else it.at) to

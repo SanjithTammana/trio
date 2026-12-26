@@ -80,7 +80,9 @@ class NeedsBar(internal val host: Host) : JPanel(BorderLayout()) {
         val seat = s.seat(first?.seat)
         val look = s.seats.firstOrNull { it.look }
         val name = if (s.seats.size > 1) "Group chat" else "Chat"
-        val now = listOf(name, first?.id, open.map { it.id }, seat?.name, look?.name, look?.handle)
+        // Not while they still work: the card is in the chat, and there is nothing to hurry for.
+        val plan = s.plan?.takeIf { it.waits && s.settled }
+        val now = listOf(name, plan?.id, plan?.state, first?.id, open.map { it.id }, seat?.name, look?.name, look?.handle)
         if (now == drawn) return
         // What was answered elsewhere cannot be answered here any more.
         if (open.none { it.id == whole?.first }) closeWhole()
@@ -90,7 +92,7 @@ class NeedsBar(internal val host: Host) : JPanel(BorderLayout()) {
         row.removeAll()
         row.gives = null
         var next: JComponent? = null
-        hot = first != null || look != null
+        hot = first != null || look != null || plan != null
         border = JBUI.Borders.empty(3, 12)
         fun add(c: JComponent) = row.add(c)
         fun needs() =
@@ -107,6 +109,24 @@ class NeedsBar(internal val host: Host) : JPanel(BorderLayout()) {
                 JButton("Open Terminal").apply {
                     isOpaque = false
                     addActionListener { host.ownTab(look.handle + TERMINAL) }
+                },
+            )
+        } else if (first == null && plan != null) {
+            val new = plan.state == Plan.State.PROPOSED
+            needs()
+            add(
+                Plain((if (new) "A plan of ${plan.steps.size} steps: " else "The plan waits: ") + plan.goal).apply {
+                    tellsAll()
+                    row.gives = this
+                },
+            )
+            add(
+                JButton(if (new) "Start" else "Go On").apply {
+                    isOpaque = false
+                    addActionListener {
+                        isEnabled = false
+                        host.source.go(plan.id) { isEnabled = true }
+                    }
                 },
             )
         } else if (first == null) add(Plain(name).apply { wear { Look.bold } })

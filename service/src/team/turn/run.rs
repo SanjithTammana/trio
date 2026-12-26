@@ -200,6 +200,7 @@ impl Room {
                 End::Failed
             },
         );
+        self.step_results(notes, ok, &end, &words);
         self.wrapping += 1;
         let old = self.desks.get_mut(seat).and_then(|d| {
             (d.working, d.writes, d.stopping, d.stands, d.used) = (false, false, false, false, Some(Instant::now()));
@@ -246,8 +247,16 @@ impl Room {
                 );
             }
         }
-        let givers: BTreeSet<String> =
-            notes.iter().filter(|n| n.work).filter_map(|n| n.from.clone()).filter(|g| self.chat.seat(g).is_some()).collect();
+        // A plan has the results of its steps, and goes on with them.
+        if ok && notes.iter().any(|n| self.planned(&n.task)) && seat != LEAD && !words.is_empty() {
+            self.say(Some(seat), Some(LEAD), &(words.to_string() + &self.found_now(seat)));
+        }
+        let givers: BTreeSet<String> = notes
+            .iter()
+            .filter(|n| n.work && !self.planned(&n.task))
+            .filter_map(|n| n.from.clone())
+            .filter(|g| self.chat.seat(g).is_some())
+            .collect();
         for g in givers.into_iter().filter(|_| !stopped) {
             let text = if ok && !words.is_empty() { words.to_string() } else { format!("{end}. {words}").trim().to_string() };
             let text = text + &self.found_now(seat);

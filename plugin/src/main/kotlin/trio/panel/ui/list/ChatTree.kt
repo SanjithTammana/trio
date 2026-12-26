@@ -167,7 +167,7 @@ class ChatTree(private val icons: IconStore) : Tree(DefaultTreeModel(DefaultMuta
     }
 
     private fun line(r: Room, s: RoomState): Item {
-        return Item(r, null, r.title, s.word(), s.asks.any { it.answeredAt == null }, r.fresh)
+        return Item(r, null, r.title, s.word(), s.needsYou, r.fresh)
     }
 
     private fun <T> sync(at: DefaultMutableTreeNode, want: List<T>, make: (T) -> Item) {

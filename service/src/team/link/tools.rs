@@ -24,6 +24,24 @@ fn list() -> Value {
             false
         ),
         tool(
+            "propose_plan",
+            "For work with parts for several of you: show the person who does what, in which order. They can change it and start it. Trio then hands out the steps, and gives each the results it builds on. Ends in one message to you with everything that came out.",
+            json!({
+                "goal": text("What it is for, in one short sentence"),
+                "steps": { "type": "array", "minItems": 1, "maxItems": 12, "description": "In order", "items": {
+                    "type": "object",
+                    "properties": {
+                        "to": text("Whose it is: a handle, or lead for yourself"),
+                        "task": text("What to do, which files are theirs, and what done looks like"),
+                        "after": { "type": "array", "items": { "type": "integer" }, "description": "The numbers of the steps before it that must be done first, from 1. Empty: it can begin at once" },
+                    },
+                    "required": ["to", "task"], "additionalProperties": false,
+                } },
+            }),
+            json!(["goal", "steps"]),
+            false
+        ),
+        tool(
             "read_chat",
             "The latest messages of the chat, or the latest steps of one teammate.",
             json!({ "seat": text("A handle. Leave out for the chat itself") }),
@@ -92,6 +110,7 @@ fn call(chat: &str, seat: &str, p: &Value) -> Result<String, String> {
         "give_task" => {
             json!({ "op": "give", "chat": chat, "from": seat, "to": a["to"].as_str().map(|t| t.trim_start_matches('@').to_lowercase()), "text": a["task"] })
         }
+        "propose_plan" => json!({ "op": "propose_plan", "chat": chat, "goal": a["goal"], "steps": a["steps"] }),
         "add_teammate" => {
             json!({ "op": "propose", "chat": chat, "from": seat, "role": a["role"], "why": a["why"], "mode": if a["only_reads"] == true { "read" } else { "" } })
         }

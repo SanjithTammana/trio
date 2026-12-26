@@ -234,6 +234,7 @@ impl Room {
             ok: None,
             how: None,
             yours: from.is_none(),
+            far: None,
         });
         if let Some(d) = self.desks.get_mut(seat) {
             d.queue.push_back(Note { from: from.map(str::to_string), text: text.into(), work, task, say: None });
@@ -285,6 +286,7 @@ impl Room {
             t.ended = Some(now());
             (t.ok, t.how) = (Some(how == End::Done), Some(how));
         }
+        self.steps_ended(ids, how);
         self.rev += 1;
         self.touch();
     }

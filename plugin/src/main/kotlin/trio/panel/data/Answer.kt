@@ -12,6 +12,7 @@ internal data class Lists(
     val finishes: List<Finish> = emptyList(),
     /** With the settled ones as null, so that each keeps its place in the list. */
     val findings: List<Finding?> = emptyList(),
+    val plans: List<Plan> = emptyList(),
 )
 
 /** What the service said about a chat. [part] is its number: with it the next answer has only what is different. */
@@ -54,6 +55,7 @@ internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
             kept(before.changes, r, "changes", ::change),
             kept(before.finishes, r, "finishes", ::finish),
             kept(before.findings, r, "findings", ::finding),
+            kept(before.plans, r, "plans", ::plan),
         )
     val seats = c.list("seats").map { seat(id, it) }
     val works = r["working"].asJsonArray.map { it.asString }.toSet()
@@ -91,6 +93,7 @@ internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
             lists.finishes,
             lists.findings.filterNotNull().sortedBy { it.level },
             c.getAsJsonArray("always")?.map { it.asString }.orEmpty(),
+            lists.plans,
             r["settled"].asBoolean,
         )
     return Answer(r["part"]?.asLong ?: 0, r["rev"].asLong, c("title")!!, state, lists, lines, works.isNotEmpty())
@@ -137,6 +140,7 @@ private fun task(t: JsonObject) =
                 null -> null
             },
         t.yes("yours") == true,
+        t.at("far")?.let { Far(it["done"].asInt, it["of"].asInt, it("at").orEmpty()) },
     )
 
 private fun ask(a: JsonObject) =
@@ -180,6 +184,24 @@ private fun finish(f: JsonObject) =
         f.list("tests").map { Tested(it("command")!!, it("seat")!!, it.yes("ok"), it.yes("old") == true) },
         f.at("review")?.let { Reviewed(it("seat")!!, it("words")!!, it.yes("same") == true) },
         f.yes("accepted") == true,
+    )
+
+private fun plan(p: JsonObject) =
+    Plan(
+        p("id")!!,
+        p("goal")!!,
+        p.list("steps").map { s ->
+            Step(
+                s("seat")!!,
+                s("text")!!,
+                s["after"].asJsonArray.map { it.asInt },
+                Step.State.entries.first { it.name.equals(s("state"), true) },
+                s("task"),
+                s("result").orEmpty(),
+            )
+        },
+        Plan.State.entries.first { it.name.equals(p("state"), true) },
+        p["says"].asJsonArray.map { it.asString },
     )
 
 private fun finding(f: JsonObject): Finding? {

@@ -264,11 +264,11 @@ impl Hub {
         Ok(json!({ "before": text(snap.file(&from, path)?)?, "after": text(snap.file(&to, path)?)? }))
     }
 
-    /// What the person can type instead of clicking, e.g. on a phone: `/changes`, `/undo`, `/review` and `/apply`.
+    /// What the person can type instead of clicking, e.g. on a phone: `/changes`, `/undo`, `/review`, `/go` and `/apply`.
     /// `/apply` only asks; the project changes when they answer yes.
     pub(crate) fn order(self: &Arc<Self>, chat: &str, text: &str) -> Option<Result<String, String>> {
         let what = match text {
-            "/changes" | "/undo" | "/apply" | "/review" => text,
+            "/changes" | "/undo" | "/apply" | "/review" | "/go" | "/plan" => text,
             _ => return None,
         };
         let said = self.with(chat, |r| r.say(None, None, what))?;
@@ -293,6 +293,8 @@ impl Hub {
         let answer = match what {
             // It says itself whom it asked.
             "/review" => self.have_reviewed(chat).err().unwrap_or_default(),
+            "/go" => self.go(chat, None).err().unwrap_or_default(),
+            "/plan" => "Write what should be planned after `/plan`.".into(),
             "/undo" => {
                 let last = self.chat(chat)?.changes.iter().rev().find(|c| c.stands()).map(|c| c.id.clone());
                 match last {

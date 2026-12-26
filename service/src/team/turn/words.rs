@@ -52,6 +52,8 @@ impl Room {
              say what to do, which files are theirs and what done looks like. Then end your turn: their result comes to you as a new message. \
              Only one of you edits at a time: Trio lets the next one start when the one before is done. Those who only read can work beside them. \
              Never let someone review their own work. \
+             When work has parts for several of you, or the person asks for a plan, propose it with `propose_plan` and end your turn: \
+             the person starts it, and Trio hands out the steps in order. \
              When a review finds something that must be fixed, give it to who wrote it, then have it reviewed again; after two rounds ask the person. \
              If a role is missing you can propose one with `add_teammate`."
         } else if crate::team::review::reviews(&role) {
@@ -96,7 +98,7 @@ impl Room {
         for s in self.chat.says[seen..].iter().rev() {
             if s.back
                 || s.from.as_deref() == Some(seat)
-                || skip.iter().any(|n| n.text == s.text)
+                || skip.iter().any(|n| n.text == s.text || n.say.as_ref() == Some(&s.id))
                 || (seat != LEAD && s.to.as_deref() != Some(seat) && s.from.is_some())
             {
                 continue;
@@ -184,7 +186,10 @@ impl Room {
 
 impl Hub {
     pub fn team(&self, chat: &str) -> Result<String, String> {
-        self.lock().rooms.get(chat).map(Room::team).ok_or_else(|| "That chat is gone".into())
+        let i = self.lock();
+        let r = i.rooms.get(chat).ok_or("That chat is gone")?;
+        let plan = r.chat.plans.last().filter(|p| p.runs()).map(|p| format!("\nThe plan under way: {}", p.words(&r.chat)));
+        Ok(r.team() + &plan.unwrap_or_default())
     }
 
     /// The last things said, or the last steps of one seat, as an agent reads them.

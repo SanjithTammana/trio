@@ -57,6 +57,7 @@ class Alerts(private val project: Project, private val rooms: TrioRooms) {
         k.state = now
         k.clear { key ->
             key.startsWith("ask") && now.asks.none { it.answeredAt == null && "ask" + it.id == key } ||
+                key.startsWith("plan") && now.plans.none { "plan" + it.id == key && it.state == Plan.State.PROPOSED } ||
                 key.startsWith("look") && now.seats.none { it.look && "look" + it.handle == key }
         }
         val active = WindowManager.getInstance().getFrame(project)?.isActive == true
@@ -128,12 +129,16 @@ class Alerts(private val project: Project, private val rooms: TrioRooms) {
                             when (it.trouble?.kind) {
                                 trio.panel.data.Trouble.Kind.PAUSED -> "Paused"
                                 trio.panel.data.Trouble.Kind.WROTE -> "Changed files in Read only"
+                                null -> if (now.plan?.state == Plan.State.HELD) "The plan waits" else "Stuck"
                                 else -> "Stuck"
                             },
                             Marks.first(it.text, 200),
                             true,
                         )
                 }
+            val plan = now.plan?.takeIf { it.state == Plan.State.PROPOSED && was.plan?.id != it.id }
+            if (plan != null)
+                out += Alert("plan" + plan.id, "A plan for you", "${plan.steps.size} steps: ${Marks.first(plan.goal, 120)}", true)
             if (out.isEmpty() && now.settled && (!was.settled || new.isNotEmpty())) {
                 val had = was.finishes.map { it.id }.toSet()
                 val f = now.finishes.lastOrNull { it.id !in had }

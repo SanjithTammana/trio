@@ -3,7 +3,7 @@
 use crate::team::hub::Hub;
 use crate::team::room::Room;
 use crate::team::seat::Ears;
-use crate::team::store::{Ask, Trouble, Wants, now};
+use crate::team::store::{Ask, Far, Trouble, Wants, now};
 use crate::team::turn::free::files_of;
 use crate::team::turn::steps::{both_ends, elsewhere, ours, raw_command, seen, text_of, unwrap_shell};
 use serde_json::{Value, json};
@@ -100,6 +100,7 @@ impl Room {
         }
         match u["sessionUpdate"].as_str().unwrap_or("") {
             "agent_message_chunk" => self.heard_words(seat, u),
+            "plan" => self.heard_far(seat, u),
             "tool_call" | "tool_call_update" => {
                 if let Some(id) = u["toolCallId"].as_str() {
                     self.heard_step(seat, id, u);
@@ -107,6 +108,23 @@ impl Room {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The agent's own list of what it has to do.
+    fn heard_far(&mut self, seat: &str, u: &Value) {
+        let all = u["entries"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let is = |state: &'static str| all.iter().filter(move |e| e["status"] == state);
+        let at = is("in_progress").next().and_then(|e| e["content"].as_str()).unwrap_or("");
+        let far = (!all.is_empty()).then(|| Far { done: is("completed").count(), of: all.len(), at: crate::team::store::short(at, 90) });
+        let mut new = false;
+        for t in self.chat.tasks.iter_mut().filter(|t| t.seat == seat && t.started.is_some() && t.ended.is_none() && t.far != far) {
+            t.far = far.clone();
+            new = true;
+        }
+        if new {
+            self.rev += 1;
+            self.touch();
         }
     }
 

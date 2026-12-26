@@ -74,6 +74,7 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
                     (sec?.let { if (it < 60) ", $it s" else if (it < 3600) ", ${it / 60} min" else ", ${it / 3600} h ${it / 60 % 60} min" }
                         ?: "")
             }
+        s.plan?.takeIf { it.state == Plan.State.GOING }?.far?.let { (done, of) -> words.text += "  ·  plan: $done of $of done" }
         words.toolTipText = tip(words.text)
     }
 

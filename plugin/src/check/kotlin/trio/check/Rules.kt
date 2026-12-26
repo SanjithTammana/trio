@@ -20,6 +20,7 @@ import kotlin.math.pow
 import trio.panel.data.Mood
 import trio.panel.data.RoomState
 import trio.panel.data.Trouble
+import trio.panel.data.plan
 import trio.panel.data.status
 import trio.panel.data.troubles
 import trio.panel.ui.TrioPanel
@@ -134,6 +135,7 @@ class Rules(private val frame: JFrame) {
         return listOfNotNull(
             if (s.asks.any { it.answeredAt == null }) needs("an agent asks", "Allow Once", "Allow From Now On") else null,
             if (busy(s)) needs("agents work", "Stop") else null,
+            if (s.settled && s.plan?.waits == true) needs("a plan waits", "Start", "Go On") else null,
         ) +
             s.troubles.mapNotNull {
                 when (it.kind) {

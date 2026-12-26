@@ -10,6 +10,7 @@ import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.Plain
+import trio.panel.ui.Raised
 import trio.panel.ui.main
 import trio.panel.ui.px
 import trio.panel.ui.tip
@@ -38,25 +39,12 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
         isOpaque = false
         getAccessibleContext().accessibleName = "Finished work"
         val box =
-            object : JPanel(BorderLayout(0, px(6))) {
-                init {
+            if (over)
+                JPanel(BorderLayout()).apply {
                     isOpaque = false
-                    border = if (over) JBUI.Borders.emptyLeft(2) else JBUI.Borders.empty(10, 14, 10, 12)
+                    border = JBUI.Borders.emptyLeft(2)
                 }
-
-                override fun paintComponent(g: Graphics) {
-                    val q = Look.smooth(g)
-                    if (!over) {
-                        q.color = Look.raised
-                        q.fillRoundRect(0, 0, width - 1, height - 1, px(12), px(12))
-                    }
-                    if (!over) {
-                        q.color = Look.edge
-                        q.drawRoundRect(0, 0, width - 1, height - 1, px(12), px(12))
-                    }
-                    q.dispose()
-                }
-            }
+            else Raised()
         val files = if (f.files.size == 1) "1 file" else "${f.files.size} files"
         if (over)
             box.add(

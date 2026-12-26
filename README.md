@@ -12,6 +12,7 @@ flowchart LR
 
 - **Your own agents:** Codex, OpenCode, Antigravity and others over the [Agent Client Protocol](https://agentclientprotocol.com), and Claude Code unchanged in a terminal tab. Everybody signs in to each agent with their own account, in that agent's own way; Trio never sees a sign-in.
 - **You decide:** Read only, Ask, Edit freely or Auto for each agent, and its model.
+- **A plan first, if you like:** the lead proposes who does what in which order. You change it, start it, and see how far each step is.
 - **Walk away:** Trio tells you when an agent needs you, is stuck or is done.
 - **No dead stops:** when an agent runs out of usage, the next one you listed goes on in its place.
 - **One card at the end:** what changed, which tests ran, who reviewed it and what they found. Have it fixed, accept it or take it all back, by turn or by file.

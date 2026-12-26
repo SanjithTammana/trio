@@ -37,6 +37,7 @@ const SAY = [
   'LOUD',
   'SNEAK d.txt x',
 ];
+const PART = ['WRITE p.txt x', 'FAILS', 'SLOW', 'hello', 'ASK', 'FAR 1 3', 'LIMIT'];
 /** Works, is out of usage, or does not start at all. */
 const KINDS = ['', ' fresh', ' spent', ' broken'];
 const DO = {
@@ -61,10 +62,27 @@ const DO = {
   reject: (chat, c, n) => op('reject', { chat, ask: pick(c.asks.slice(-2), n)?.id ?? 'none', why: 'hello instead' }),
   model: (chat, c, n) =>
     op('model', { chat, seat: pick(c.seats, n).handle, model: pick(['cheap-1', 'better-2', undefined], (n * 31) % 1) }),
+  propose: (chat, c, n) => {
+    const steps = Array.from({ length: 1 + Math.floor(n * 4) }, (_, i) => ({
+      to: pick(c.seats, (n * (7 + i)) % 1).handle,
+      task: pick(PART, (n * (11 + i)) % 1),
+      after: i && (n * (5 + i)) % 1 < 0.6 ? [i] : [],
+    }));
+    return op('say', { chat, text: '@lead PROPOSE ' + JSON.stringify({ goal: 'Any order', steps }) });
+  },
+  go: (chat) => op('go', { chat }),
+  dropPlan: (chat, c, n) => op('drop_plan', { chat, plan: c.plans.at(-1)?.id ?? 'none', why: n < 0.5 ? '' : 'hello' }),
+  step: (chat, c, n) =>
+    op('step', {
+      chat,
+      plan: c.plans.at(-1)?.id ?? 'none',
+      step: Math.floor(n * 4),
+      ...pick([{ skip: true }, { skip: false }, { to: pick(c.seats, n).handle }, { text: 'hello' }], (n * 31) % 1),
+    }),
   askAgain: (chat) => op('ask_again', { chat }),
   wait: (chat, c, n) => sleep(n * 900),
 };
-const OFTEN = ['say', 'say', 'say', 'say', 'wait', 'wait', 'answer', 'answer', 'undo', 'undo', 'now', 'back'];
+const OFTEN = ['say', 'say', 'say', 'say', 'wait', 'wait', 'answer', 'answer', 'undo', 'undo', 'now', 'back', 'propose', 'go', 'go'];
 const NAMES = [...OFTEN, ...Object.keys(DO)];
 
 /** What is wrong with a chat, whatever was done to it. */
@@ -72,7 +90,7 @@ function wrong({ chat: c, working, settled }) {
   const seats = c.seats.map((s) => s.handle);
   const twice = (l) => l.map((x) => x.id).find((x, i, all) => all.indexOf(x) !== i);
   for (const s of c.says) if (s.back && s.from) return 'something an agent said was taken back';
-  for (const l of ['says', 'tasks', 'asks', 'changes', 'finishes']) if (twice(c[l])) return `two ${l} are called ${twice(c[l])}`;
+  for (const l of ['says', 'tasks', 'asks', 'changes', 'finishes', 'plans']) if (twice(c[l])) return `two ${l} are called ${twice(c[l])}`;
   if (new Set(seats).size < seats.length) return 'two agents have one name: ' + seats;
   if (!seats.includes('lead')) return 'nobody leads';
   for (const w of working) if (!seats.includes(w)) return w + ' works but is not on the team';
@@ -85,6 +103,21 @@ function wrong({ chat: c, working, settled }) {
   const runs = [...new Set(c.tasks.filter((t) => t.started && !t.ended).map((t) => t.seat + ' ' + t.started))].map((t) => t.split(' ')[0]);
   if (new Set(runs).size < runs.length) return 'one agent has two turns at once: ' + runs;
   for (const a of c.asks) if (!a.answered && !working.includes(a.seat)) return `a question of ${a.seat}, who does not work, still waits`;
+  if (c.plans.filter((p) => p.state === 'proposed').length > 1) return 'two plans wait for a yes';
+  if (c.plans.filter((p) => p.state === 'going').length > 1) return 'two plans are under way';
+  for (const p of c.plans) {
+    for (const [i, s] of p.steps.entries()) {
+      const t = c.tasks.find((t) => t.id === s.task);
+      if (s.state === 'works' && (!t || t.ended)) return `step ${i} of ${p.id} works, but not its task`;
+      if (s.state === 'waits' && t && !t.ended) return `step ${i} of ${p.id} waits, but its task works`;
+      if (p.state === 'proposed' && s.task) return 'a step began before the yes';
+      if (s.state === 'works' && !s.after.every((n) => ['done', 'skipped'].includes(p.steps[n].state)))
+        return `step ${i} of ${p.id} began too early`;
+    }
+    if (p.state === 'done' && p.steps.some((s) => !['done', 'skipped'].includes(s.state))) return p.id + ' is done, but not its steps';
+    if (p.state === 'going' && settled && !p.steps.some((s) => s.state === 'works')) return p.id + ' is under way, and nobody works on it';
+    if (!p.says.length || !p.says.every((id) => c.says.some((s) => s.id === id))) return p.id + ' stands nowhere in the chat';
+  }
   const changes = c.changes.map((x) => x.id);
   for (const f of c.finishes) {
     if (!f.files.length) return 'an empty card: ' + f.id;

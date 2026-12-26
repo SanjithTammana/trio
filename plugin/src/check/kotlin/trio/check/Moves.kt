@@ -259,7 +259,7 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
         val r = rooms.all.randomOrNull(rnd) ?: return
         val s = r.source
         val seat = s.state().seats.randomOrNull(rnd)?.handle ?: return
-        when (rnd.nextInt(17)) {
+        when (rnd.nextInt(19)) {
             in 0..5 -> {
                 report.note("say")
                 s.say((if (rnd.nextBoolean()) "@$seat " else "") + Inputs.ASKED.random(rnd))
@@ -302,6 +302,27 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
                 val f = s.state().findings.randomOrNull(rnd)?.id ?: "f0"
                 if (rnd.nextBoolean()) s.fix(listOf(f, "f999")) else s.forgive(f, Inputs.TYPED.random(rnd))
             }
+            16,
+            17 -> {
+                report.note("plan")
+                val seats = s.state().seats.map { it.handle }
+                val p = s.state().plans.lastOrNull()
+                when (rnd.nextInt(6)) {
+                    0,
+                    1 -> s.say("PROPOSE " + proposal(seats), "lead")
+                    2,
+                    3 -> s.go(p?.id ?: "p0")
+                    4 -> s.dropPlan(p?.id ?: "p0", if (rnd.nextBoolean()) "" else Inputs.TYPED.random(rnd))
+                    else ->
+                        s.step(
+                            p?.id ?: "p0",
+                            rnd.nextInt(5),
+                            Inputs.TYPED.random(rnd).takeIf { rnd.nextBoolean() },
+                            seats.random(rnd).takeIf { rnd.nextBoolean() },
+                            rnd.nextBoolean().takeIf { rnd.nextBoolean() },
+                        )
+                }
+            }
             15 -> {
                 report.note("model")
                 s.models(seat) { all -> s.model(seat, all.randomOrNull(rnd)?.key?.takeIf { rnd.nextInt(3) > 0 }) }
@@ -325,6 +346,13 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
             }
         }
     }
+
+    private fun proposal(seats: List<String>) =
+        List(1 + rnd.nextInt(4)) { i ->
+                val task = listOf("WRITE p.txt x", "SLOW", "FAR 1 3", "hello", "FAILS").random(rnd)
+                """{"to":"${seats.random(rnd)}","task":"$task","after":[${if (i > 0 && rnd.nextBoolean()) i else ""}]}"""
+            }
+            .joinToString(",", """{"goal":"Any order","steps":[""", "]}")
 
     private fun home() = File(System.getenv("TRIO_HOME"), "team")
 

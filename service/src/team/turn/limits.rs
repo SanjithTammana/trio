@@ -63,6 +63,7 @@ impl Room {
     /// The person wrote: the team may go on from here.
     pub(crate) fn afresh(&mut self) {
         self.alone = 0;
+        self.plans_afresh();
         self.clear_trouble(|t| t.kind == Kind::Paused);
         self.chat.cost.before = self.chat.cost.spent;
         self.desks.values_mut().for_each(|d| d.talk = 0);

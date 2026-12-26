@@ -104,9 +104,13 @@ fun RoomState.status(seat: Seat): Status {
 val RoomState.troubles: List<Trouble>
     get() = chat.mapNotNull { it.trouble }.filter { it.open }
 
+/** An agent asks, or a plan waits for your word while nobody works. */
+val RoomState.needsYou
+    get() = asks.any { it.answeredAt == null } || settled && plan?.waits == true
+
 /** The whole chat in a word or two. */
 fun RoomState.word(): String {
-    if (asks.any { it.answeredAt == null }) return "needs you"
+    if (needsYou) return "needs you"
     val busy = seats.count { status(it).mood in setOf(Mood.WORKING, Mood.TALKING) }
     return when {
         busy > 0 -> "$busy working"

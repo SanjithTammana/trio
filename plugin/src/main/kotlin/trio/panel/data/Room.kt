@@ -53,6 +53,15 @@ interface RoomSource {
     /** Asks again about everything you allowed for good. */
     fun askAgain() {}
 
+    /** Starts a plan, or goes on with one that waits. */
+    fun go(plan: String, failed: () -> Unit = {}) {}
+
+    /** Not this plan. With [why] the lead makes another one. */
+    fun dropPlan(plan: String, why: String) {}
+
+    /** Changes one step that nobody works on: what to do, who does it, or whether it is done at all. */
+    fun step(plan: String, at: Int, text: String? = null, to: String? = null, skip: Boolean? = null) {}
+
     /** Has [seat] read what waits for it at once, and not when its turn is over. */
     fun now(seat: String) {}
 
@@ -187,6 +196,7 @@ data class RoomState(
     val findings: List<Finding> = emptyList(),
     /** Commands that run without asking in this chat, because you said so. */
     val always: List<String> = emptyList(),
+    val plans: List<Plan> = emptyList(),
     /** Nobody works, nothing waits, and a finish is there if there is one. */
     val settled: Boolean = true,
 ) {
@@ -243,6 +253,7 @@ data class Task(
     val how: String? = null,
     /** You wrote it, and not a teammate. */
     val yours: Boolean = false,
+    val far: Far? = null,
 ) {
     val name
         get() = Marks.first(goal, 60)

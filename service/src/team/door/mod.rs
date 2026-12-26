@@ -76,6 +76,8 @@ impl Door {
     /// What can be typed instead of clicked in Trio's own window.
     fn commands(&self, chat: &str) {
         let all: Vec<Value> = [
+            ("plan", "Write what you want after it: the lead proposes who does what"),
+            ("go", "Start the plan, or go on with it"),
             ("changes", "Files changed"),
             ("undo", "Take the last turn's changes back"),
             ("apply", "Put this chat's copy into your project (asks first)"),

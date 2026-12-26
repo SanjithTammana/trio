@@ -7,7 +7,7 @@
 use crate::team::place::{overlap, same_folder};
 use crate::team::room::{Note, Room};
 use crate::team::seat::Agent;
-use crate::team::store::{self, Chat, End, LEAD, Line, Trouble, now};
+use crate::team::store::{self, Chat, End, Line, Trouble, now};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -62,6 +62,7 @@ impl Hub {
                 .filter(|t| t.ended.is_none())
                 .for_each(|t| (t.ended, t.ok, t.how) = (Some(at), Some(false), Some(End::Stopped)));
             chat.asks.iter_mut().filter(|a| a.answered.is_none()).for_each(|a| (a.answered, a.allowed) = (Some(at), Some(false)));
+            chat.cut_plans();
             let mut room = Room::new(chat, lines);
             if !cut.is_empty() {
                 let who: BTreeSet<String> = cut.iter().map(|h| room.chat.name(h)).collect();
@@ -224,70 +225,6 @@ impl Hub {
         Some(Look { chat: r.chat.clone(), lines, rev: r.rev, settled: r.settled(), working })
     }
 
-    /// Say something as the person. `to` is a handle; without one a leading `@handle` counts, else the lead.
-    pub fn say(self: &Arc<Self>, chat: &str, text: &str, to: Option<&str>) -> Result<String, String> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err("Nothing to send".into());
-        }
-        if let Some(done) = self.order(chat, text) {
-            return done;
-        }
-        let (id, wake) = self
-            .with(chat, |r| {
-                let named = text.strip_prefix('@').and_then(|t| t.split(|c: char| !c.is_alphanumeric()).next()).map(str::to_lowercase);
-                let everyone = to.is_none() && named.as_deref() == Some("all");
-                let to = to.map(str::to_string).or(named).filter(|h| r.chat.seat(h).is_some()).unwrap_or_else(|| LEAD.into());
-                if to == LEAD {
-                    r.request(text);
-                }
-                r.afresh();
-                let id = r.say(None, if everyone { None } else { Some(&to) }, text);
-                let wake: Vec<String> = if everyone { r.chat.seats.iter().map(|s| s.handle.clone()).collect() } else { vec![to] };
-                for h in &wake {
-                    r.queue(h, None, text, false);
-                    if let Some(n) = r.desks.get_mut(h).and_then(|d| d.queue.back_mut()) {
-                        n.say = Some(id.clone());
-                    }
-                    // You wrote to it: try it again even if it was out of usage.
-                    if let Some(d) = r.desks.get_mut(h) {
-                        d.out = None;
-                    }
-                }
-                (id, wake)
-            })
-            .ok_or("That chat is gone")?;
-        wake.iter().for_each(|h| self.pump(chat, h));
-        Ok(id)
-    }
-
-    /// A teammate gives another one work.
-    pub fn give(self: &Arc<Self>, chat: &str, from: &str, to: &str, text: &str) -> Result<String, String> {
-        // Who may only read cannot have somebody else write for it, unless the person says so.
-        let around = |r: &Room| {
-            let reads = |h: &str| r.chat.seat(h).is_some_and(|s| s.mode == crate::team::modes::READ);
-            reads(from) && !reads(to)
-        };
-        let asks = self.with(chat, |r| r.may_give(from, to).map(|_| around(r))).ok_or("That chat is gone")??;
-        if asks && !self.ask_person(chat, from, &format!("Give {to} work that can change files: {}", store::short(text, 300)))? {
-            return Err("The person said no.".into());
-        }
-        let r = self
-            .with(chat, |r| {
-                // Again: the team may have changed while the person thought about it.
-                let name = r.may_give(from, to)?;
-                if !asks && around(r) {
-                    return Err("You may only read now. Ask again.".to_string());
-                }
-                r.say(Some(from), Some(to), text);
-                r.queue(to, Some(from), text, true);
-                Ok(format!("{name} has it. End your turn when you have nothing else to do; the result comes to you as a new message."))
-            })
-            .ok_or("That chat is gone")??;
-        self.pump(chat, to);
-        Ok(r)
-    }
-
     /// Start the seat's next turn if it is free and something waits for it.
     pub(crate) fn pump(self: &Arc<Self>, chat: &str, seat: &str) {
         let notes = self
@@ -328,7 +265,11 @@ impl Hub {
 
     /// Somebody finished: whoever waits can go on.
     pub(crate) fn go_on(self: &Arc<Self>, chat: &str) {
-        for h in self.with(chat, |r| r.waiting()).unwrap_or_default() {
+        let next = self.with(chat, |r| {
+            r.plans_on();
+            r.waiting()
+        });
+        for h in next.unwrap_or_default() {
             self.pump(chat, &h);
         }
         // Another chat may have waited for this folder.
@@ -354,7 +295,14 @@ impl Hub {
             for h in seat.map_or_else(|| r.desks.keys().cloned().collect(), |s| vec![s.to_string()]) {
                 r.halt(&h);
             }
+            if seat.is_none() {
+                r.hold_plans();
+            }
         });
+        // What does not build on it goes on.
+        if seat.is_some() {
+            self.go_on(chat);
+        }
         self.settle(chat);
         let _ = self.insist(chat);
     }

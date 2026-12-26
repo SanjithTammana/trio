@@ -47,6 +47,9 @@ pub struct Chat {
     /// Problems that were found in the work.
     #[serde(default)]
     pub findings: Vec<crate::team::review::find::Finding>,
+    /// What the lead proposed to do, in order.
+    #[serde(default)]
+    pub plans: Vec<crate::team::plan::Plan>,
     /// The last change a reviewer has seen.
     #[serde(default)]
     pub reviewed: Option<String>,
@@ -160,6 +163,17 @@ pub struct Task {
     /// From the person, and not from a teammate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub yours: bool,
+    /// How far it is, by the agent's own list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far: Option<Far>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct Far {
+    pub done: usize,
+    pub of: usize,
+    /// What it is at.
+    pub at: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]

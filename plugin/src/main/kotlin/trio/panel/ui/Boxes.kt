@@ -114,6 +114,23 @@ class Flow(private val fromRight: Boolean = false, private val gap: Int = 8, pri
     override fun getMinimumSize() = Dimension(0, px(line))
 }
 
+/** A box that stands out from the page: something of the team's that you have a word on. */
+class Raised : JPanel(BorderLayout(0, px(6))) {
+    init {
+        isOpaque = false
+        border = JBUI.Borders.empty(10, 14, 10, 12)
+    }
+
+    override fun paintComponent(g: Graphics) {
+        val q = Look.smooth(g)
+        q.color = Look.raised
+        q.fillRoundRect(0, 0, width - 1, height - 1, px(12), px(12))
+        q.color = Look.edge
+        q.drawRoundRect(0, 0, width - 1, height - 1, px(12), px(12))
+        q.dispose()
+    }
+}
+
 /** Controls in a line, centred top to bottom whatever the height. */
 fun centred(vararg c: JComponent): JPanel =
     object : JPanel(null) {

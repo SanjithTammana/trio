@@ -30,7 +30,7 @@ pub(crate) fn ours(call: &Value) -> Option<(&'static str, &Value)> {
     let server = raw["server"].as_str().or_else(|| raw["ServerName"].as_str())?;
     let tool = raw["tool"].as_str().or_else(|| raw["ToolName"].as_str())?;
     let args = if raw["arguments"].is_object() { &raw["arguments"] } else { &raw["Arguments"] };
-    let name = ["team", "give_task", "read_chat", "add_teammate", "what_changed", "report_finding", "judge_finding"]
+    let name = ["team", "give_task", "read_chat", "add_teammate", "propose_plan", "what_changed", "report_finding", "judge_finding"]
         .into_iter()
         .find(|t| *t == tool)?;
     (server == "trio").then_some((name, args))
@@ -86,6 +86,7 @@ impl Room {
                 ("give_task", Some(w)) => format!("Give {w} work"),
                 ("read_chat", Some(w)) => format!("Read what {w} did"),
                 ("read_chat", None) => "Read the chat".into(),
+                ("propose_plan", _) => "Propose a plan".into(),
                 ("add_teammate", _) => "Propose a teammate".into(),
                 _ => "Look at the team".into(),
             });
