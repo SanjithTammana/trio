@@ -91,8 +91,9 @@ function noticed() {
 
 const all = places();
 console.log(`${all.length} places, ${Math.min(most, all.length)} of them tried`);
-if (!build() || noticed()) {
-  console.log('FAIL the tests do not pass as it is');
+const why = build() ? noticed() : 'it does not build';
+if (why) {
+  console.log('FAIL the tests do not pass as it is: ' + why);
   process.exit(1);
 }
 let [tried, missed] = [0, 0];

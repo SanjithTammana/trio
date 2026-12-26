@@ -22,7 +22,6 @@ impl Claude {
             "UserPromptSubmit" => {
                 let prompt = &unwrapped(text("prompt"));
                 s.draft = false;
-                s.wrote = false;
                 let ours = s.sent.as_ref().is_some_and(|t| bare(prompt).starts_with(&t.chars().take(60).collect::<String>()));
                 if ours && std::mem::take(&mut s.refuse) {
                     s.sent = None;
@@ -51,14 +50,13 @@ impl Claude {
             // It works: the message was taken, whatever became of the report about it.
             "MessageDisplay" => {
                 s.taken();
-                let more = text("delta");
-                s.wrote |= !more.trim().is_empty();
+                let id = text("message_id");
+                let more = s.talk.hear(id, e["index"].as_u64(), text("delta"));
                 drop(s);
-                self.ears.update(&json!({ "sessionUpdate": "agent_message_chunk", "messageId": e["message_id"], "content": { "type": "text", "text": more } }));
+                self.say(id, &more);
             }
             "PreToolUse" => {
                 s.taken();
-                s.wrote = false;
                 drop(s);
                 let mut u = step(e);
                 u["sessionUpdate"] = json!("tool_call");
@@ -76,15 +74,13 @@ impl Claude {
             }
             "PermissionRequest" => return self.question(s, e),
             "Stop" => {
-                let last = text("last_assistant_message").to_string();
-                let missing = !s.wrote && !last.trim().is_empty();
+                let missing = s.talk.end(text("last_assistant_message"));
                 self.settle(s, None, false);
-                if missing {
-                    self.ears.update(&json!({ "sessionUpdate": "agent_message_chunk", "messageId": "last", "content": { "type": "text", "text": last } }));
-                }
+                missing.iter().for_each(|(id, more)| self.say(id, more));
                 self.end(Ok("end_turn".into()));
             }
             "StopFailure" => {
+                s.talk.end("");
                 self.settle(s, None, false);
                 let why = [text("last_assistant_message"), text("error_details"), text("error")]
                     .into_iter()
@@ -100,6 +96,7 @@ impl Claude {
                 self.end(Err(format!("{NAME}: {why}")));
             }
             "Interrupt" => {
+                s.talk.end("");
                 self.settle(s, None, false);
                 self.end(Ok("cancelled".into()));
             }
@@ -107,6 +104,13 @@ impl Claude {
         }
         self.turned.notify_all();
         json!({})
+    }
+
+    fn say(&self, id: &str, more: &str) {
+        if !more.is_empty() {
+            self.ears
+                .update(&json!({ "sessionUpdate": "agent_message_chunk", "messageId": id, "content": { "type": "text", "text": more } }));
+        }
     }
 
     fn end(&self, how: Result<String, String>) {

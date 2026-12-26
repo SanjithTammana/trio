@@ -11,6 +11,7 @@ import trio.panel.ui.beside
 import trio.panel.ui.px
 import trio.panel.ui.quiet
 import trio.panel.ui.shown
+import trio.panel.ui.wear
 
 /**
  * Keeps the entries it already shows and only redraws from the first one that changed. Stays at the end if it was there; if you read
@@ -205,7 +206,7 @@ private class Pill : JButton(Mark("arrow-down", 14)) {
         putClientProperty(FLOATS, true)
         toolTipText = "To the latest message"
         getAccessibleContext().accessibleName = toolTipText
-        font = Look.small
+        wear { Look.small }
         iconTextGap = px(4)
     }
 

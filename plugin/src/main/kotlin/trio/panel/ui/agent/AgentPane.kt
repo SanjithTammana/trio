@@ -25,6 +25,7 @@ import trio.panel.ui.px
 import trio.panel.ui.team.SeatIcon
 import trio.panel.ui.team.standsFor
 import trio.panel.ui.tool
+import trio.panel.ui.wear
 
 /** One agent's whole chat, with a box to write to it. */
 class AgentPane(private val host: Host, private val handle: String, closable: Boolean) : JPanel(BorderLayout()), Disposable {
@@ -32,7 +33,7 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
     private val log = Log<Entry> { view(it) }
     private val icon =
         Plain().apply {
-            font = Look.bold
+            wear { Look.bold }
             iconTextGap = px(7)
         }
     private val mood =
@@ -108,7 +109,7 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
     fun show(s: RoomState) {
         val a = s.seat(handle) ?: return
         val st = s.status(a)
-        box.field.emptyText.text = "Message ${a.name}"
+        box.hint = "Message ${a.name}"
         mode.show(s)
         term.isVisible = a.terminal
         stop.isVisible = st.mood in setOf(Mood.WORKING, Mood.TALKING, Mood.ASKING) && !host.source.pretend
@@ -132,12 +133,12 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
                     isOpaque = false
                     add(
                         Plain("Task").apply {
-                            font = Look.small
+                            wear { Look.small }
                             foreground = Look.dim
                         },
                         BorderLayout.NORTH,
                     )
-                    add(Words(e.text, Look.bold))
+                    add(Words(e.text, { Look.bold }))
                 }
             is Entry.Message -> if (e.from == handle) Rich(host.project, e.text) else Bubble(host, e.from, e.text)
             is Entry.Step ->

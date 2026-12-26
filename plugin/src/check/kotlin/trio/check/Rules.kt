@@ -41,13 +41,21 @@ class Rules(private val frame: JFrame) {
         // Below this size nobody can work, and things may be cut.
         if (frame.width < 560 || frame.height < 480) return emptyList()
         frame.validate()
+        AliveCommands.saw(find(frame, TrioPanel::class.java))
         val all = showing(frame.rootPane).filter { ours(it) && fair(it) }.toList()
         return missing(all) +
+            answers() +
             all.filterIsInstance<AbstractButton>().flatMap(::button) +
             all.filterIsInstance<JLabel>().flatMap(::label) +
             all.filterIsInstance<JTextArea>().filter(::squeezed).map { "\"${it.text.take(40)}\" has no room in ${path(it)}" } +
             overlaps(all) +
             UIUtil.findComponentsOfType(frame.rootPane, ChatView::class.java).filter { it.isShowing && fair(it) }.flatMap(::wayOn)
+    }
+
+    /** Nobody here moves the keyboard. If it still gets onto "Allow", the next key a person presses would allow something. */
+    private fun answers(): List<String> {
+        val on = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner as? AbstractButton ?: return emptyList()
+        return if (on.text.orEmpty().startsWith("Allow")) listOf("the keyboard went onto \"${on.text}\" by itself") else emptyList()
     }
 
     /** The parts that have to be there. Without this, an empty window would pass every other rule. */

@@ -145,7 +145,7 @@ class Title(text: String, vararg right: JComponent) : JPanel(BorderLayout(px(8),
     init {
         isOpaque = false
         border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(Look.line), JBUI.Borders.empty(0, 10, 0, 6))
-        add(Plain(text).apply { font = Look.bold }, BorderLayout.WEST)
+        add(Plain(text).apply { wear { Look.bold } }, BorderLayout.WEST)
         add(centred(*right), BorderLayout.EAST)
     }
 

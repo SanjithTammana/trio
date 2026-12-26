@@ -6,6 +6,7 @@ import com.intellij.openapi.wm.WindowManager
 import com.intellij.util.ui.UIUtil
 import java.awt.Component
 import java.awt.Container
+import java.awt.KeyboardFocusManager
 import javax.swing.AbstractButton
 import javax.swing.JTree
 import javax.swing.text.JTextComponent
@@ -30,6 +31,12 @@ internal object ReachCommands : Commands {
                     UIUtil.findComponentsOfType(root, TrioPanel::class.java) + UIUtil.findComponentsOfType(root, Sidebar::class.java)
                 parts.filter { it.isShowing }.joinToString("\n") { way(it) }
             }
+            // Where the keyboard is.
+            "focused" -> {
+                val on = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+                val n = on?.let(::name) ?: "nothing"
+                if (n.startsWith(rest)) "ok" else "FAILED the keyboard is on $n, not on $rest"
+            }
             else -> null
         }
 
@@ -42,7 +49,7 @@ internal object ReachCommands : Commands {
 
     private fun way(part: Container): String {
         val all = inside(part).filter { used(it) && it.isEnabled }.toList()
-        val root = part.focusCycleRootAncestor ?: return "FAILED nothing leads here"
+        val root = part.takeIf { it.isFocusCycleRoot } ?: part.focusCycleRootAncestor ?: return "FAILED nothing leads here"
         val on = LinkedHashSet<Component>()
         var c: Component? = all.firstOrNull { it.isFocusable }
         while (c != null && on.size < 500 && on.add(c)) c = root.focusTraversalPolicy.getComponentAfter(root, c)

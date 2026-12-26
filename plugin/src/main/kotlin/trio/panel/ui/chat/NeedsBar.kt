@@ -18,6 +18,7 @@ import trio.panel.ui.px
 import trio.panel.ui.shown
 import trio.panel.ui.tip
 import trio.panel.ui.tool
+import trio.panel.ui.wear
 import trio.panel.ui.words
 
 /** The top line: what needs you, or the title of the chat. Always there, so nothing moves when an agent asks. */
@@ -92,7 +93,7 @@ class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
         fun needs() =
             add(
                 Plain("Needs you", Mark("alert-circle", 16), SwingConstants.LEFT).apply {
-                    font = Look.bold
+                    wear { Look.bold }
                     foreground = Look.ask
                 },
             )
@@ -105,7 +106,7 @@ class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
                     addActionListener { host.ownTab(look.handle + TERMINAL) }
                 },
             )
-        } else if (first == null) add(Plain(name).apply { font = Look.bold })
+        } else if (first == null) add(Plain(name).apply { wear { Look.bold } })
         else {
             needs()
             add(Plain("${seat?.name ?: first.seat} " + first.wants.words))
@@ -184,7 +185,7 @@ private fun all(at: JComponent, ask: Ask, answer: (String, Boolean) -> Unit): JB
         JTextArea(shown(ask.command)).apply {
             isEditable = false
             lineWrap = true
-            font = Look.mono
+            wear { Look.mono }
             border = JBUI.Borders.empty(8)
             caretPosition = 0
         }
@@ -221,7 +222,7 @@ private fun all(at: JComponent, ask: Ask, answer: (String, Boolean) -> Unit): JB
 
 class Code(text: String) : Plain(text) {
     init {
-        font = Look.mono
+        wear { Look.mono }
         border = JBUI.Borders.empty(2, 6)
     }
 

@@ -3,6 +3,7 @@ package trio.panel.ui.chat
 import com.intellij.openapi.actionSystem.CustomShortcutSet
 import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
 import com.intellij.util.ui.JBUI
@@ -26,6 +27,7 @@ import trio.panel.ui.key
 import trio.panel.ui.px
 import trio.panel.ui.quiet
 import trio.panel.ui.tool
+import trio.panel.ui.wear
 
 /**
  * One box with everything a message needs in it: the files that go with it, what you write, and attach, dictate and send. While you
@@ -40,11 +42,10 @@ class MessageBox(
 ) : JPanel(BorderLayout()) {
     val field =
         JBTextArea().apply {
-            emptyText.text = hint
             accessibleContext.accessibleName = name
             lineWrap = true
             wrapStyleWord = true
-            font = Look.text
+            wear { Look.text }
             isOpaque = false
             border = JBUI.Borders.empty(4, 10, 4, 4)
             // The hint stays until you type, also while the cursor is here.
@@ -53,6 +54,13 @@ class MessageBox(
             setFocusTraversalKeys(KeyboardFocusManager.FORWARD_TRAVERSAL_KEYS, null)
             setFocusTraversalKeys(KeyboardFocusManager.BACKWARD_TRAVERSAL_KEYS, null)
         }
+    /** Stands there until you write. In the text's own colour, also where the theme gives hints another one. */
+    var hint = ""
+        set(v) {
+            field = v
+            this.field.emptyText.setText(v, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, Look.dim))
+        }
+
     /** Grows with what you write, up to eight lines. */
     private val around =
         object : JBScrollPane(field) {
@@ -85,7 +93,7 @@ class MessageBox(
     private val deck = JPanel(cards).apply { isOpaque = false }
     private val said =
         Plain().apply {
-            font = Look.small
+            wear { Look.small }
             foreground = Look.dim
             border = JBUI.Borders.empty(2, 10, 5, 10)
             minimumSize = Dimension(0, 0)
@@ -104,6 +112,7 @@ class MessageBox(
         get() = voice.isVisible
 
     init {
+        this.hint = hint
         isOpaque = false
         val fill = {
             val s = beside(width, 8)

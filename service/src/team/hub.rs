@@ -4,6 +4,7 @@
 //! a teammate; when that teammate's turn ends, its last message goes back to whoever gave the work.
 //! A chat has settled when nobody works and nothing is queued.
 
+use crate::team::place::{overlap, same_folder};
 use crate::team::room::{Note, Room};
 use crate::team::seat::Agent;
 use crate::team::store::{self, Chat, End, LEAD, Line, Trouble, now};
@@ -45,24 +46,6 @@ pub struct Look {
     pub rev: u64,
     pub settled: bool,
     pub working: Vec<String>,
-}
-
-pub fn same_folder(a: &str, b: &str) -> bool {
-    let f = |s: &str| {
-        let s = s.trim_start_matches(r"\\?\").replace('\\', "/");
-        let s = s.trim_end_matches('/').to_string();
-        if cfg!(windows) { s.to_lowercase() } else { s }
-    };
-    f(a) == f(b)
-}
-
-/// Whether work in one folder can touch the other: the same one, also through a link, or one inside the other.
-pub(crate) fn overlap(a: &str, b: &str) -> bool {
-    let real = |s: &str| std::fs::canonicalize(s).ok();
-    match (real(a), real(b)) {
-        (Some(a), Some(b)) => a.starts_with(&b) || b.starts_with(&a),
-        _ => same_folder(a, b),
-    }
 }
 
 impl Hub {

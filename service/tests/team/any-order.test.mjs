@@ -2,7 +2,7 @@
 // should give. A failure is cut down to the few steps that lead to it. Another order: TRIO_SEED=7 node tests/run.mjs <trio.exe> any-order
 import fs from 'node:fs';
 import path from 'node:path';
-import { settled } from './lib/chat.mjs';
+import { rests } from './lib/chat.mjs';
 import { FAKE, check, fails, folder, get, op, sleep, test } from './lib/world.mjs';
 import { smallest } from './lib/smallest.mjs';
 import { Window } from './lib/window.mjs';
@@ -90,7 +90,7 @@ async function run(steps) {
   }
   // Then it is stopped, and has to be as good as new.
   await op('stop', { chat });
-  if (!(await settled(chat, 20_000))) return 'it does not come to rest';
+  if (!(await rests(chat))) return 'it does not come to rest';
   const d = await w.differs();
   if (d) return 'the window shows something else: ' + JSON.stringify(d).slice(0, 300);
   const c = (await get(chat)).chat;
@@ -104,7 +104,7 @@ async function run(steps) {
   await op('mode', { chat, mode: 'auto' });
   await op('switch', { chat, seat: 'lead', agent: FAKE });
   await op('say', { chat, text: '@lead WRITE end.txt fine' });
-  const g = (await settled(chat, 40_000)) || (await get(chat));
+  const g = (await rests(chat)) || (await get(chat));
   if (!g.settled || !fs.existsSync(path.join(cwd, 'end.txt')))
     return 'afterwards the lead does nothing: ' + JSON.stringify([g.settled, g.working, fs.readdirSync(cwd), g.chat.tasks.at(-1)]);
   await op('delete', { chat }).catch(() => {});

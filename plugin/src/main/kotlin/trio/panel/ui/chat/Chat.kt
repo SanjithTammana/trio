@@ -72,7 +72,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
         val seat = s.seat(to)
         if (seat == null) to = null
         val other = s.seats.firstOrNull { !it.lead }?.let { ", or @${it.handle}" }.orEmpty()
-        box.field.emptyText.text = if (seat == null) "Message the lead$other" else "Message ${seat.name}"
+        box.hint = if (seat == null) "Message the lead$other" else "Message ${seat.name}"
         val now = listOf(seat?.handle, seat?.name, seat?.provider)
         if (now == drawn) return
         drawn = now
@@ -144,7 +144,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
 
 /** What a chat shows before the first message. It places its parts itself: where it is too low for all, what you can press stays. */
 private class Start(host: Host) : JPanel(null) {
-    private val title = Words("What should the team do?", Look.bold)
+    private val title = Words("What should the team do?", { Look.bold })
     private val more =
         Words(
             "Write it below. The lead does it, or gives parts of it to the agents you add. Every step and every change shows up here, and you can undo each one.",

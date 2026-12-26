@@ -229,12 +229,16 @@ const reach = [
     'wait 1200',
     'tabs',
   ],
-  ['r3-big', 'zoom 150', 'wait 2500', 'tabs', 'sweep'],
+  ['r3-big', 'focused Message', 'zoom 150', 'wait 2500', 'focused Message', 'tabs', 'sweep'],
   ['r4-bigger', 'zoom 200', 'wait 2500', 'sweep'],
   ['r5-contrast', 'zoom 100', 'theme High contrast', 'wait 2500', 'sweep'],
-  ['r6-contrast-big', 'zoom 150', 'wait 2500', 'layout chat', 'wait 900', 'sweep'],
+  ['r6-contrast-big', 'zoom 150', 'wait 2500', 'layout chat', 'wait 900', 'focused Message', 'sweep'],
   ['r7-setup-big', 'layout all', 'setup on', 'wait 2000', 'tabs'],
-  ['r8-back', 'setup off', 'zoom 100', 'theme Dark', 'wait 2500'],
+  ['r8-back', 'setup off', 'zoom 100', 'theme Dark', 'wait 2500', 'focused Message'],
+  // Answered: the button that had the keyboard is gone. The next key must not answer the next question.
+  ['r9-answered', 'press Reject', 'wait 2500', 'focused Message', 'click builder', 'wait 900', 'focused Message'],
+  ['r9a-closed', 'layout agents', 'click lead', 'wait 900', 'focused Message', 'click lead', 'wait 900', 'focused Message'],
+  ['r9b-one-again', 'layout agents', 'new own:Alpha', 'wait 3000', 'boxes', 'reads What should', 'tabs'],
 ];
 /** The real model, downloaded as anybody does it, and the real speech program, with a recording instead of a microphone (TRIO_SOUND). */
 const hears = [

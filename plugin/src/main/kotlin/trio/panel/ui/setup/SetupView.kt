@@ -20,6 +20,7 @@ import trio.panel.ui.Plain
 import trio.panel.ui.Title
 import trio.panel.ui.Words
 import trio.panel.ui.px
+import trio.panel.ui.wear
 import trio.panel.whenFree
 
 /** What Trio finds on this computer and whether it works. Shown while there is no chat yet, and from the gear later. */
@@ -85,8 +86,8 @@ class SetupView(private val project: Project, private val back: () -> Unit) : JP
             SetupRow(
                 Plain(icon?.let { Mark(it, 16, color) }).apply { verticalAlignment = SwingConstants.TOP },
                 Column(1).apply {
-                    add(Words(name, Look.bold))
-                    if (note.isNotEmpty()) add(Words(note, Look.small, color ?: Look.dim))
+                    add(Words(name, { Look.bold }))
+                    if (note.isNotEmpty()) add(Words(note, { Look.small }, color ?: Look.dim))
                 },
                 button,
             ),
@@ -177,14 +178,14 @@ class SetupView(private val project: Project, private val back: () -> Unit) : JP
     private fun tools(t: JsonObject) {
         list.add(
             Plain("Tools for the Team").tellsAll().apply {
-                font = Look.bold
+                wear { Look.bold }
                 border = JBUI.Borders.emptyTop(10)
             },
         )
         list.add(
             Words(
                 "MCP servers every agent may use, except one that only reads. What an agent has in its own settings, and the connectors of its own account, stay with it.",
-                Look.small,
+                { Look.small },
                 Look.dim,
             ),
         )

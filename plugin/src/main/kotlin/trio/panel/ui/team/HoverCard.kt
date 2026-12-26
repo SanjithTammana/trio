@@ -16,6 +16,7 @@ import trio.panel.ui.Words
 import trio.panel.ui.chat.brief
 import trio.panel.ui.px
 import trio.panel.ui.shown
+import trio.panel.ui.wear
 import trio.panel.ui.words
 
 /** The small card shown while you point at an agent. It never takes the keyboard. */
@@ -130,7 +131,7 @@ class HoverCard(private val host: Host) {
                 isOpaque = false
                 add(
                     Plain(a.name, SeatIcon(host, a, 18), SwingConstants.LEFT).apply {
-                        font = Look.bold
+                        wear { Look.bold }
                         iconTextGap = px(7)
                     },
                     BorderLayout.WEST,
@@ -140,7 +141,7 @@ class HoverCard(private val host: Host) {
                     Plain(usageText(a)).apply {
                         foreground = Look.dim
                         if ((a.usageLeft ?: 100) < 15) {
-                            font = Look.bold
+                            wear { Look.bold }
                             foreground = Look.ink
                         }
                     },
@@ -152,7 +153,7 @@ class HoverCard(private val host: Host) {
         fun part(name: String, text: String, color: Color = Look.ink) {
             b.add(
                 Plain(name).apply {
-                    font = Look.small
+                    wear { Look.small }
                     foreground = Look.dim
                     border = JBUI.Borders.emptyTop(5)
                 },
@@ -180,7 +181,7 @@ class HoverCard(private val host: Host) {
         if (steps.isNotEmpty()) {
             b.add(
                 Plain("Last steps").apply {
-                    font = Look.small
+                    wear { Look.small }
                     foreground = Look.dim
                     border = JBUI.Borders.emptyTop(5)
                 },

@@ -30,6 +30,7 @@ mod hub;
 mod link;
 mod mcp;
 mod modes;
+mod place;
 mod room;
 mod roster;
 mod saved;

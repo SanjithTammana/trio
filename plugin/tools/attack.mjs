@@ -79,6 +79,14 @@ async function plain() {
   );
 }
 
+/** Closes every chat. None of them may stay in memory. */
+async function gone() {
+  const said = await drive(['closeall', 'wait 3000', 'show Trio Chats', 'wait 500', 'alive', 'wait 1500', 'alive'], 60000);
+  const last = said?.trim().split('\n').at(-1) ?? 'no answer';
+  console.log(last);
+  if (/FAILED|no answer/.test(last)) no(last);
+}
+
 /** How much more work the window may have with a long chat than with a new one. */
 const MORE = 1.6;
 
@@ -143,6 +151,7 @@ async function attack() {
     const [w, t] = [/worst=(\d+)/, / trio=(\d+)/].map((r) => Number(r.exec(said)?.[1] ?? Infinity));
     if (t > 4000) no(`the window stood still for ${t} ms in Trio's code`);
     else if (w > 4000) console.log(`note: the window stood still for ${w} ms, not in Trio's code`);
+    await gone();
   }
 }
 

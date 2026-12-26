@@ -9,6 +9,7 @@
 //! which are given to this one session only (`--settings`): no settings file is changed.
 
 mod hooks;
+mod talk;
 mod terminal;
 mod words;
 
@@ -66,8 +67,7 @@ pub(crate) struct State {
     pub(crate) ended: Option<Result<String, String>>,
     /// Something the person typed stands in the input line.
     pub(crate) draft: bool,
-    /// Whether it wrote anything since its last step.
-    pub(crate) wrote: bool,
+    pub(crate) talk: talk::Talk,
     /// Its open questions: tool, input, answer.
     pub(crate) asks: HashMap<u64, (String, Value, Option<Option<bool>>)>,
     pub(crate) next: u64,

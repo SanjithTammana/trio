@@ -13,6 +13,7 @@ import trio.panel.ui.list.act
 import trio.panel.ui.px
 import trio.panel.ui.tip
 import trio.panel.ui.tool
+import trio.panel.ui.wear
 
 /** What one turn changed. Click a file to see it; Undo takes it back, also after later work elsewhere in the same file. */
 class ChangeCard(private val host: Host, private val c: Change) : JPanel(BorderLayout()) {
@@ -40,7 +41,7 @@ class ChangeCard(private val host: Host, private val c: Change) : JPanel(BorderL
                 isOpaque = false
                 add(
                     Plain(if (c.seat == "you") "$who: ${files(c.files.size)}" else "$who changed ${files(c.files.size)}").apply {
-                        font = Look.bold
+                        wear { Look.bold }
                         if (all) foreground = Look.dim
                         tellsAll()
                     },
@@ -95,7 +96,7 @@ class ChangeCard(private val host: Host, private val c: Change) : JPanel(BorderL
             add(
                 centred(
                     Plain(if (f.add == null) "" else "+${f.add}  −${f.del}").apply {
-                        font = Look.mono
+                        wear { Look.mono }
                         foreground = Look.dim
                     },
                     tool(if (off) "Do ${f.path} again" else "Undo ${f.path}", if (off) "arrow-forward-up" else "arrow-back-up") {

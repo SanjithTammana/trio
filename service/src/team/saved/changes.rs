@@ -145,7 +145,7 @@ impl Hub {
     pub(crate) fn hold(self: &Arc<Self>, place: &str) -> Result<Held, String> {
         let mut i = self.lock();
         if let Some(r) =
-            i.rooms.values().find(|r| r.desks.values().any(|d| d.working && d.writes) && crate::team::hub::overlap(r.chat.place(), place))
+            i.rooms.values().find(|r| r.desks.values().any(|d| d.working && d.writes) && crate::team::place::overlap(r.chat.place(), place))
         {
             return Err(format!("The chat \"{}\" is changing files in the same folder. Wait for it or stop it first.", r.chat.title));
         }

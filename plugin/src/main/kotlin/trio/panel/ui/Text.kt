@@ -37,9 +37,9 @@ open class Plain(text: String? = "", icon: Icon? = null, align: Int = SwingConst
 }
 
 /** Text that wraps and can be selected. */
-class Words(text: String, font: Font = Look.text, color: Color = Look.ink) : JTextArea(text) {
+class Words(text: String, font: () -> Font = { Look.text }, color: Color = Look.ink) : JTextArea(text) {
     init {
-        this.font = font
+        wear(font)
         foreground = color
         isOpaque = false
         isEditable = false
@@ -61,6 +61,12 @@ class Words(text: String, font: Font = Look.text, color: Color = Look.ink) : JTe
 
     /** Java scrolls to the cursor of every text it is given, also where nobody can see or use one. */
     override fun scrollRectToVisible(r: Rectangle) {}
+}
+
+/** Its font, asked for again whenever the look or the size of the IDE changes. One that is only set once stays small when you zoom in. */
+fun JComponent.wear(which: () -> Font) {
+    font = which()
+    addPropertyChangeListener("UI") { font = which() }
 }
 
 fun JComponent.noHtml() = putClientProperty("html.disable", true)

@@ -12,6 +12,7 @@ import trio.panel.ui.Words
 import trio.panel.ui.px
 import trio.panel.ui.team.SeatIcon
 import trio.panel.ui.team.standsFor
+import trio.panel.ui.wear
 import trio.panel.ui.words
 
 /** One message: yours in a box at the right, everyone else's with icon and name. */
@@ -26,7 +27,7 @@ class Bubble(host: Host, from: String?, text: String, to: String? = null, active
                 host.state.seat(to)?.let {
                     add(
                         Plain("to ${it.name}", SwingConstants.RIGHT).apply {
-                            font = Look.small
+                            wear { Look.small }
                             foreground = Look.dim
                             border = JBUI.Borders.empty(0, 0, 2, 4)
                         },
@@ -39,7 +40,7 @@ class Bubble(host: Host, from: String?, text: String, to: String? = null, active
                 add(Plain(Mark("alert-circle", 16, Look.ask)).apply { verticalAlignment = SwingConstants.TOP }, BorderLayout.WEST)
                 add(Words(text))
             }
-            seat == null -> add(Words(text, Look.small, Look.dim))
+            seat == null -> add(Words(text, { Look.small }, Look.dim))
             else -> {
                 add(
                     JPanel(BorderLayout()).apply {
@@ -119,7 +120,7 @@ internal class Yours(text: String) : JPanel(null) {
 
 class Name(host: Host, seat: Seat) : Plain(seat.name, SeatIcon(host, seat), LEFT) {
     init {
-        font = Look.bold
+        wear { Look.bold }
         iconTextGap = px(7)
     }
 }

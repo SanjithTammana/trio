@@ -72,6 +72,15 @@ jobs:
         run: |
           exe="target/${{ matrix.target }}/release/trio"; [[ "$RUNNER_OS" == Windows ]] && exe="$exe.exe"
           node tests/run.mjs "$exe"
+      # The IDE updates Trio while its service runs: the new one has to take over the chats of the one people have now.
+      - name: Update from the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          end=""; [[ "$RUNNER_OS" == Windows ]] && end=".exe"
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern 'trio-panel-*.zip' --output old.zip
+          unzip -qjo old.zip "*/bin/${{ matrix.kind }}/trio$end" -d old && chmod +x "old/trio$end"
+          TRIO_OLD="$PWD/old/trio$end" node tests/run.mjs "target/${{ matrix.target }}/release/trio$end" update
       # Speech to text, a small program around whisper.cpp. Its C++ part is built here too.
       - name: What the speech program needs to be built
         if: runner.os == 'Linux'
@@ -161,6 +170,11 @@ jobs:
         run: |
           ide=$(tail -1 where.txt); screen=""; [[ "$RUNNER_OS" == Linux ]] && screen="xvfb-run -a -s '-screen 0 1920x1200x24'"
           bad=0; for seed in 101 102; do eval $screen node tools/attack.mjs --ide '"$ide"' --seed $seed --seconds 60 || bad=1; done; exit $bad
+      # A chat with 1600 messages may cost at most twice as much work as a new one.
+      - name: A very long chat
+        if: runner.os == 'Linux'
+        working-directory: plugin
+        run: xvfb-run -a -s '-screen 0 1920x1200x24' node tools/attack.mjs --ide "$(tail -1 where.txt)" --long 1600
       - uses: actions/upload-artifact@v7
         if: always()
         with:

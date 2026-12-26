@@ -9,6 +9,7 @@ mod lists;
 
 use crate::team::hub::Hub;
 use crate::team::mcp::lists::{antigravity, claude_file, codex, read};
+use crate::team::place::same_folder;
 use crate::team::store;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -46,15 +47,6 @@ fn itself(agent: &str) -> &'static str {
         "cursor" => "cursor",
         _ => "",
     }
-}
-
-fn same_folder(a: &str, b: &str) -> bool {
-    let f = |s: &str| {
-        let s = s.replace('\\', "/");
-        let s = s.trim_end_matches('/');
-        if cfg!(windows) { s.to_lowercase() } else { s.to_string() }
-    };
-    f(a) == f(b)
 }
 
 /// `${NAME}` and `${NAME:-else}`, from the environment. Err: the name that is not set.

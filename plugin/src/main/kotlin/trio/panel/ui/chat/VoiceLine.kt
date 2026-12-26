@@ -16,6 +16,7 @@ import trio.panel.ui.centred
 import trio.panel.ui.key
 import trio.panel.ui.px
 import trio.panel.ui.tool
+import trio.panel.ui.wear
 import trio.panel.voice.Dictation
 import trio.panel.voice.Model
 import trio.panel.voice.Stage
@@ -29,7 +30,7 @@ internal class VoiceLine(private val shows: (Boolean) -> Unit, wrote: (String) -
     JPanel(BorderLayout(px(6), 0)) {
     private val time =
         Plain().apply {
-            font = Look.small
+            wear { Look.small }
             foreground = Look.dim
         }
     private val wave = Wave()

@@ -23,6 +23,7 @@ const BIG_FILE: u64 = 10 << 20;
 /// More new files than this, or more bytes, and the folder is left alone.
 const MOST_FILES: usize = 30_000;
 const MOST_BYTES: u64 = 500 << 20;
+const BIG: &str = "this folder is too big to save";
 const SLOW: Duration = Duration::from_secs(90);
 /// Never worth saving, also where nothing says so.
 pub(crate) const NEVER: &str = "\nnode_modules/\n.venv/\nvenv/\n__pycache__/\n.gradle/\n.idea/\n.trio/\n.DS_Store\n";
@@ -90,7 +91,7 @@ impl Snap {
             return Err(format!("{dir} is not there any more"));
         }
         if s.dir.parent().is_none() || crate::base::paths::home().is_some_and(|h| key(&h.to_string_lossy()) == key(dir)) {
-            return Err("this folder is too big to save".into());
+            return Err(BIG.into());
         }
         if !s.store.join("HEAD").is_file() {
             // Two chats can begin in a new project at once.
@@ -181,7 +182,7 @@ impl Snap {
                 None if Instant::now() > until => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("this folder is too big to save".into());
+                    return Err(BIG.into());
                 }
                 None => std::thread::sleep(Duration::from_millis(4)),
             }
@@ -194,7 +195,7 @@ impl Snap {
         if code == 0 { Ok(out) } else { Err(format!("Git: {}", store::short(&err, 200))) }
     }
 
-    /// Save the folder as it is now. A folder that cannot be saved is not tried again until Trio starts anew.
+    /// Save the folder as it is now. One that is too big is not tried again until Trio starts anew: finding out takes long.
     pub fn save(&self) -> Result<String, String> {
         let store = store_at(&self.store);
         let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
@@ -204,7 +205,9 @@ impl Snap {
         // Unknown until it is saved: it can break off in the middle.
         let last = store.last.remove(&self.dir).filter(|_| self.index.is_file());
         let state = self.save_now(last).inspect_err(|e| {
-            store.why.insert(self.dir.clone(), e.clone());
+            if e == BIG {
+                store.why.insert(self.dir.clone(), e.clone());
+            }
         })?;
         store.last.insert(self.dir.clone(), state.clone());
         store.recent.retain(|r| r.0 != state);
@@ -238,7 +241,7 @@ impl Snap {
                 count += 1;
             }
             if count > MOST_FILES || bytes > MOST_BYTES {
-                return Err("this folder is too big to save".into());
+                return Err(BIG.into());
             }
         }
         if count > 0 {
@@ -333,7 +336,7 @@ mod tests {
 
     #[test]
     fn what_did_not_change_costs_one_look_and_what_did_is_never_missed() {
-        let root = std::env::temp_dir().join(format!("trio-snap-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("trio-look-{}", std::process::id()));
         let (dir, store) = (root.join("work"), root.join("store"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(store.join("info")).unwrap();
@@ -352,6 +355,10 @@ mod tests {
             assert_ne!(before, after, "{t}");
             assert_eq!(s.file(&after, "a.txt").unwrap().unwrap(), t.as_bytes());
         }
+        // Something was wrong for a moment: the next turn can be undone again.
+        crate::base::sys::replace(&s.store.join("HEAD"), &s.store.join("away")).unwrap();
+        assert!(s.save().is_err());
+        crate::base::sys::replace(&s.store.join("away"), &s.store.join("HEAD")).unwrap();
         let before = s.save().unwrap();
         std::fs::remove_file(dir.join("b.txt")).unwrap();
         put("new one.txt", "x\ny\n");

@@ -180,7 +180,7 @@ impl Hub {
         let Some(mut room) = ({
             let mut i = self.lock();
             if let Some(r) = i.rooms.get(chat)
-                && i.held.iter().any(|h| crate::team::hub::overlap(h, r.chat.place()))
+                && i.held.iter().any(|h| crate::team::place::overlap(h, r.chat.place()))
             {
                 return Err("Its files are being changed right now. Try again in a moment.".into());
             }

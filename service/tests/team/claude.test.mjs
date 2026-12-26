@@ -21,6 +21,15 @@ await test(async () => {
       g.lines.some((l) => l.kind === 'tool' && l.tool === 'edit'),
     g.chat.asks,
   );
+  await op('say', { chat, text: 'PIECES' });
+  g = await idle(chat);
+  await sleep(600);
+  g = await get(chat);
+  check(
+    'its words stand in their order, and the last ones are not lost or said twice',
+    last(g) === 'First this.\n\nThen that.\n\nAt last the end.' && g.lines.filter((l) => l.text.includes('the end')).length <= 2,
+    g.chat.says.at(-1),
+  );
   // Another agent's result, which has many lines: it is pasted, and the next message must come through as well.
   await op('add', { chat, role: 'Reader', agent: FAKE, mode: 'read' });
   for (const n of [1, 2]) {

@@ -14,6 +14,7 @@ import trio.panel.ui.Flow
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.noHtml
+import trio.panel.ui.wear
 
 /**
  * The files that go with the next message: chosen, dropped on the box or pasted into it. [send] gets a path and answers with the line that
@@ -122,7 +123,7 @@ class Attached(
                 isOpaque = false
                 horizontalTextPosition = SwingConstants.LEFT
                 toolTipText = "Leave it out"
-                font = Look.small
+                wear { Look.small }
                 addActionListener {
                     lines -= l
                     draw()

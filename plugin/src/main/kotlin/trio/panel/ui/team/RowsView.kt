@@ -21,6 +21,8 @@ class RowsView(private val host: Host) : JPanel(null), Scrollable {
 
     private val head =
         object : JComponent() {
+            override fun getPreferredSize() = Dimension(1, px(24))
+
             override fun paintComponent(g: Graphics) {
                 val q = Look.smooth(g)
                 q.color = Look.back
@@ -51,7 +53,6 @@ class RowsView(private val host: Host) : JPanel(null), Scrollable {
     override fun addNotify() {
         super.addNotify()
         (SwingUtilities.getAncestorOfClass(JScrollPane::class.java, this) as? JScrollPane)?.let {
-            head.preferredSize = Dimension(1, px(24))
             it.setColumnHeaderView(head)
             it.columnHeader.isOpaque = false
         }

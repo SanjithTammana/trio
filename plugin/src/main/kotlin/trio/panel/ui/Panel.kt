@@ -82,6 +82,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
 
     init {
         Disposer.register(parent, this)
+        leadsTab { typing }
         background = Look.back
         add(
             JPanel(BorderLayout()).apply {

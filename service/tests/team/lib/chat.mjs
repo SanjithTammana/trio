@@ -1,5 +1,5 @@
 // Waiting for a chat to be somewhere, by what the service says about it and never by a time that is hoped to be enough.
-import { get, wait } from './world.mjs';
+import { get, sleep, wait } from './world.mjs';
 
 /** Waits until `f` holds for the chat, and gives the chat. */
 export const until = (chat, f, ms) =>
@@ -11,6 +11,18 @@ export const until = (chat, f, ms) =>
 export const idle = (chat, ms) => until(chat, (g) => !g.working.length && g.chat.tasks.every((t) => t.ended), ms);
 /** Nobody works, though a message may still be kept for somebody who is out. */
 export const settled = (chat, ms) => until(chat, (g) => g.settled && !g.working.length, ms);
+/** As [settled], on a computer of any speed: it only gives up when nothing has moved for 20 seconds. */
+export async function rests(chat) {
+  let [last, at] = ['', Date.now()];
+  for (const end = Date.now() + 90_000; Date.now() < end; await sleep(100)) {
+    const g = await get(chat);
+    if (g.settled && !g.working.length) return g;
+    const now = JSON.stringify([g.rev, g.working, g.chat.tasks.length]);
+    if (now !== last) [last, at] = [now, Date.now()];
+    else if (Date.now() - at > 20_000) return null;
+  }
+  return null;
+}
 export const working = (chat, seat = 'lead') => until(chat, (g) => g.working.includes(seat));
 export const finish = (chat, n) => until(chat, (g) => g.chat.finishes.length >= n);
 /** The question that waits for an answer. */

@@ -25,7 +25,9 @@ abstract class Handle(protected val host: Host, val seat: String) : JComponent()
 
                     override fun getAccessibleName() = current?.let { a ->
                         val st = host.state.status(a)
-                        "${a.name}, ${a.provider}, ${if (st.mood == Mood.ASKING) "needs you" else st.text}, ${usageText(a)}"
+                        listOf(a.name, a.provider, if (st.mood == Mood.ASKING) "needs you" else st.text, usageText(a))
+                            .filter { it.isNotEmpty() }
+                            .joinToString()
                     }
 
                     override fun getAccessibleStateSet(): AccessibleStateSet =

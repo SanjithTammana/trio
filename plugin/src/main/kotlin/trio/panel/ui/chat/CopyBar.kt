@@ -11,6 +11,7 @@ import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.Plain
 import trio.panel.ui.tip
+import trio.panel.ui.wear
 import trio.panel.ui.words
 
 /** The line over a chat that works in its own copy: what is new there, and the one button that brings it into the project. */
@@ -36,7 +37,7 @@ class CopyBar(private val host: Host) : JPanel(BorderLayout()) {
         border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(Look.line), JBUI.Borders.empty(1, 12))
         add(
             Flow().apply {
-                add(Plain("Own copy", Mark("git-branch", 16), SwingConstants.LEFT).apply { font = Look.bold })
+                add(Plain("Own copy", Mark("git-branch", 16), SwingConstants.LEFT).apply { wear { Look.bold } })
                 add(words)
                 add(show)
                 add(put)

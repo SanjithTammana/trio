@@ -13,6 +13,7 @@ import trio.panel.ui.Plain
 import trio.panel.ui.main
 import trio.panel.ui.px
 import trio.panel.ui.tip
+import trio.panel.ui.wear
 import trio.panel.ui.words
 
 /** A finish as the chat shows it. [undone] when all of its turns were taken back. */
@@ -69,7 +70,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                 ),
             )
         else {
-            box.add(Plain("Ready for you").apply { font = Look.bold }, BorderLayout.NORTH)
+            box.add(Plain("Ready for you").apply { wear { Look.bold } }, BorderLayout.NORTH)
             box.add(
                 Column(3).apply {
                     val add = f.files.sumOf { it.add ?: 0 }
@@ -161,7 +162,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
             )
             add(
                 Plain(Marks.first(detail, 160)).apply {
-                    if (mono) font = Look.mono
+                    if (mono) wear { Look.mono }
                     foreground = Look.dim
                     minimumSize = Dimension(0, 0)
                     toolTipText = tip(detail)

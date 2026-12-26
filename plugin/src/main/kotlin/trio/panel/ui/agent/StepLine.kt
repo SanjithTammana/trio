@@ -33,7 +33,7 @@ internal class StepLine(
                         init {
                             isOpaque = false
                             border = JBUI.Borders.empty(5, 8)
-                            add(Words(detail, Look.mono))
+                            add(Words(detail, { Look.mono }))
                         }
 
                         override fun paintComponent(g: Graphics) {

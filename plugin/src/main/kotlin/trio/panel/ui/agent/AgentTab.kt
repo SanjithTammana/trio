@@ -12,6 +12,7 @@ import trio.panel.data.*
 import trio.panel.icons.IconStore
 import trio.panel.ui.Host
 import trio.panel.ui.Look
+import trio.panel.ui.leadsTab
 import trio.panel.ui.team.HoverCard
 
 /** One agent in its own IDE tab. Only ever opened by the user. */
@@ -30,6 +31,7 @@ class AgentTab(override val project: Project, private val room: Room, private va
         Disposer.register(parent, this)
         background = Look.back
         add(pane)
+        leadsTab { typing }
         pane.show(state)
         val draw = {
             state = source.state()
