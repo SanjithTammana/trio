@@ -140,6 +140,11 @@ class Alerts(private val project: Project, private val rooms: TrioRooms) {
             return out
         }
 
+        private fun found(s: RoomState) =
+            s.findings
+                .count { it.level == Finding.Level.MUST }
+                .let { if (it == 0) "" else if (it == 1) ", 1 problem to fix" else ", $it problems to fix" }
+
         /** A finish in one line. */
         fun sum(f: Finish, s: RoomState): String {
             val files = if (f.files.size == 1) "1 file changed" else "${f.files.size} files changed"
@@ -151,7 +156,10 @@ class Alerts(private val project: Project, private val rooms: TrioRooms) {
                     f.tests.any { it.old } -> "tests passed before the last edit"
                     else -> "tests passed"
                 }
-            return "$files, $tests, " + (f.review?.let { "reviewed by ${s.seat(it.seat)?.name ?: it.seat}" } ?: "nobody reviewed it") + "."
+            return "$files, $tests, " +
+                (f.review?.let { "reviewed by ${s.seat(it.seat)?.name ?: it.seat}" } ?: "nobody reviewed it") +
+                found(s) +
+                "."
         }
     }
 }

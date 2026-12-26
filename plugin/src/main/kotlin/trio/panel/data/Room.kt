@@ -44,6 +44,30 @@ interface RoomSource {
     /** Takes back every turn a finish stands for. */
     fun undoFinish(finish: String) {}
 
+    /** No, and [why]. The agent goes on with that instead. */
+    fun reject(askId: String, why: String) = answer(askId, false)
+
+    /** Yes, also to the very same command from now on in this chat. */
+    fun allowAlways(askId: String) = answer(askId, true)
+
+    /** Asks again about everything you allowed for good. */
+    fun askAgain() {}
+
+    /** Has [seat] read what waits for it at once, and not when its turn is over. */
+    fun now(seat: String) {}
+
+    /** Takes back a message nobody has read yet; [then] gets what it said. */
+    fun takeBack(task: String, then: (String) -> Unit) {}
+
+    /** Has the work reviewed, by a new teammate when nobody in the team can. */
+    fun haveReviewed(failed: () -> Unit = {}) {}
+
+    /** Has these findings fixed by who wrote the files. */
+    fun fix(findings: List<String>) {}
+
+    /** This finding is not a problem, and will not be reported here again. */
+    fun forgive(finding: String, why: String) {}
+
     /** `POST /api/ask`. */
     fun answer(askId: String, allow: Boolean)
 
@@ -94,6 +118,29 @@ data class Tested(val command: String, val seat: String, val ok: Boolean?, val o
 /** What a reviewer said first. [same]: its agent wrote some of it too. */
 data class Reviewed(val seat: String, val words: String, val same: Boolean)
 
+/** A problem somebody found in the work, still open. [line] 0 is the whole file. [sent]: somebody was told to fix it. */
+data class Finding(
+    val id: String,
+    val seat: String,
+    val path: String,
+    val line: Int,
+    val level: Level,
+    val title: String,
+    val why: String,
+    val fix: String,
+    val note: String,
+    val sent: Boolean,
+) {
+    enum class Level(val words: String) {
+        MUST("Must fix"),
+        SHOULD("Should fix"),
+        SMALL("Small"),
+    }
+
+    val place
+        get() = path.substringAfterLast('/') + if (line > 0) ":$line" else ""
+}
+
 /** What a team hands over when it is done, from what Trio recorded. */
 data class Finish(
     val id: String,
@@ -130,6 +177,10 @@ data class RoomState(
     val spent: Double = 0.0,
     val standIns: List<String> = emptyList(),
     val finishes: List<Finish> = emptyList(),
+    /** What is open, the worst first. */
+    val findings: List<Finding> = emptyList(),
+    /** Commands that run without asking in this chat, because you said so. */
+    val always: List<String> = emptyList(),
     /** Nobody works, nothing waits, and a finish is there if there is one. */
     val settled: Boolean = true,
 ) {
@@ -178,6 +229,8 @@ data class Task(
     val endedAt: Instant?,
     /** How it ended: "done", "stopped", "failed" or "paused" before it began; null while it runs. */
     val how: String? = null,
+    /** You wrote it, and not a teammate. */
+    val yours: Boolean = false,
 ) {
     val name
         get() = Marks.first(goal, 60)
@@ -195,6 +248,8 @@ data class Ask(
     val wants: Wants = Wants.COMMAND,
     /** There is no yes for just this once. */
     val lasting: Boolean = false,
+    /** The very command it runs, so it can be allowed from now on. */
+    val always: Boolean = false,
 ) {
     enum class Wants(
         /** Goes between the agent's name and [command]. */
@@ -216,6 +271,8 @@ data class ChatLine(
     /** The team is stuck or paused. */
     val alarm: Boolean = false,
     val trouble: Trouble? = null,
+    /** You took it back before anybody read it. */
+    val back: Boolean = false,
 )
 
 /**

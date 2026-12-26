@@ -2,12 +2,10 @@ package trio.check
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
-import java.awt.*
-import java.awt.event.*
 import java.util.concurrent.TimeUnit
-import javax.swing.*
 import kotlinx.coroutines.withContext
 import trio.panel.data.*
+import trio.panel.ui.key
 
 /**
  * Notices when the window stops answering, and whose work it was doing. The IDE has standstills of its own, above all where it has to draw

@@ -12,6 +12,9 @@ pub struct Chat {
     /// The person's latest request to the lead, and when it came.
     pub request: String,
     pub started: i64,
+    /// Changes from here on are owed a finish card. Earlier than `started` when you wrote again before the last card was made.
+    #[serde(default)]
+    pub since: i64,
     pub seats: Vec<Seat>,
     #[serde(default)]
     pub tasks: Vec<Task>,
@@ -29,15 +32,24 @@ pub struct Chat {
     #[serde(default)]
     pub changes: Vec<Change>,
     #[serde(default)]
-    pub limit: super::limits::Limit,
+    pub limit: crate::team::turn::limits::Limit,
     #[serde(default)]
-    pub cost: super::limits::Cost,
+    pub cost: crate::team::turn::limits::Cost,
     /// Agents that may take over a seat whose agent runs out of usage, in this order.
     #[serde(default)]
     pub stand_ins: Vec<String>,
+    /// Commands the person allowed for good in this chat.
+    #[serde(default)]
+    pub always: Vec<String>,
     /// What the team handed over each time it was done.
     #[serde(default)]
-    pub finishes: Vec<super::finish::Finish>,
+    pub finishes: Vec<crate::team::turn::finish::Finish>,
+    /// Problems that were found in the work.
+    #[serde(default)]
+    pub findings: Vec<crate::team::review::find::Finding>,
+    /// The last change a reviewer has seen.
+    #[serde(default)]
+    pub reviewed: Option<String>,
 }
 
 /// A Git worktree of the project that belongs to one chat.
@@ -62,7 +74,7 @@ pub struct Change {
     pub project: bool,
     pub before: String,
     pub after: String,
-    pub files: Vec<super::snap::File>,
+    pub files: Vec<crate::team::saved::snap::File>,
     /// Paths that were taken back.
     #[serde(default)]
     pub undone: Vec<String>,
@@ -108,7 +120,7 @@ pub struct Seat {
     #[serde(default)]
     pub switches: Vec<Switch>,
     /// What it may do without asking (`modes`).
-    #[serde(default = "super::modes::ask")]
+    #[serde(default = "crate::team::modes::ask")]
     pub mode: String,
     /// The agent's own name for that mode, once it runs. None then: it has no such setting.
     #[serde(default)]
@@ -145,6 +157,9 @@ pub struct Task {
     /// How it ended. Older chats only have `ok`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how: Option<End>,
+    /// From the person, and not from a teammate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yours: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
@@ -211,6 +226,9 @@ pub struct Ask {
     /// The agent offers no yes for just this once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lasting: bool,
+    /// The very command it will run, so it can be allowed for good.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always: bool,
 }
 
 /// What `Ask::command` is.
@@ -239,6 +257,9 @@ pub struct Say {
     pub alarm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<Trouble>,
+    /// Taken back before anybody read it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub back: bool,
 }
 
 /// One line of an agent's work. Kinds: start, text, tool, tool_end, ask, answer, end.

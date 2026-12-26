@@ -4,9 +4,7 @@ import com.intellij.openapi.actionSystem.*
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.MessageDialogBuilder
 import com.intellij.openapi.ui.Messages
-import java.awt.*
 import java.awt.event.*
-import javax.swing.*
 import trio.panel.Room
 import trio.panel.TERMINAL
 import trio.panel.TrioRooms
@@ -25,7 +23,8 @@ class ChatMenu(private val project: Project, private val rooms: TrioRooms, priva
         at.room.source.add(role, at.seat?.handle, agent) { handle ->
             tree.show(rooms.all)
             tree.mark(at.room, handle)
-            rooms.reveal(at.room, handle)
+            // Its own chat is still empty. What it does next is said in the group.
+            rooms.open(at.room)
         }
 
     fun keep(room: Room, name: String) = room.source.keepTeam(name) { rooms.refreshTeams() }
