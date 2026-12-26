@@ -237,6 +237,9 @@ impl Room {
             self.chat.title = short(text, 48);
         }
         self.chat.request = short(text, 300);
+        // Without this, work that ended a moment ago would never be summed up.
+        let owed = !self.loose_changes().is_empty();
+        self.chat.since = if owed { self.chat.owed_since() } else { now() };
         self.chat.started = now();
     }
 

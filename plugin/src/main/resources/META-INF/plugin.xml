@@ -18,7 +18,7 @@
     <p>Trio collects nothing: chats stay on your computer. The agents you pick talk to their own providers under your accounts. Undo and copies need Git.</p>
   ]]></description>
   <change-notes><![CDATA[
-    <ul><li>Dictation: click the microphone and speak</li><li>A new look, with names and orders offered while you type @ or /</li><li>Alerts when a chat needs you, is stuck or is done</li><li>When an agent runs out of usage, the next one you listed takes over</li><li>Keep a team and start chats with it</li><li>Finished work on one card: changes, tests, review, Accept or Undo All</li><li>Shared MCP tool servers for the whole team</li></ul>
+    <ul><li>One message box that says who it goes to, and more room for the chat</li><li>Dictation: click the microphone and speak</li><li>A new look, with names and orders offered while you type @ or /</li><li>Alerts when a chat needs you, is stuck or is done</li><li>When an agent runs out of usage, the next one you listed takes over</li><li>Keep a team and start chats with it</li><li>Finished work on one card: changes, tests, review, Accept or Undo All</li><li>Shared MCP tool servers for the whole team</li></ul>
   ]]></change-notes>
   <depends>com.intellij.modules.platform</depends>
   <extensions defaultExtensionNs="com.intellij">

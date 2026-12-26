@@ -117,7 +117,10 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         mood.text = if (st.mood == Mood.ASKING) "! needs you" else st.text
         mood.foreground = if (st.mood == Mood.ASKING) Look.ask else Look.dim
         val all = entries()
-        none.says(if (a.lead) "Nothing yet. Write to the lead below." else "Nothing yet. Write to it below.")
+        none.says(
+            if (a.lead) "The lead has nothing to do yet. Tell it what you want."
+            else "${a.name} has no work yet. The lead can give it some, or you write to it.",
+        )
         cards.show(middle, if (all.isEmpty()) "none" else "log")
         log.show(all)
     }

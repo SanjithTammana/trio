@@ -44,7 +44,8 @@ impl Room {
     fn may_stand(&self, seat: &str) -> Vec<String> {
         let Some(s) = self.chat.seat(seat) else { return Vec::new() };
         let reviews = s.role.to_lowercase().contains("review");
-        let wrote = |agent: &str| self.chat.changes.iter().filter(|c| c.at >= self.chat.started).any(|c| self.wrote_by(c) == Some(agent));
+        let wrote =
+            |agent: &str| self.chat.changes.iter().filter(|c| c.at >= self.chat.owed_since()).any(|c| self.wrote_by(c) == Some(agent));
         self.chat.stand_ins.iter().filter(|a| **a != s.agent && !(reviews && wrote(a))).cloned().collect()
     }
 }

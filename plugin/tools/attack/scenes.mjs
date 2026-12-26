@@ -198,6 +198,23 @@ const speech = [
   ['99h-narrow', 'size 760 700', 'press Dictate', 'wait 1500'],
   ['99i-light', 'size 1400 860', 'theme Light', 'wait 2500'],
 ];
+// One box for everybody: to whom it goes, what waits, and a chat with one agent and with a team.
+const easy = [
+  ['e1-alone', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 3000', 'reads What should'],
+  ['e2-alone-works', 'mode all auto', 'say SLOW look through the project', 'wait 2500', 'say and then this', 'wait 1200'],
+  ['e3-its-steps', 'press Show its steps', 'wait 1200', 'sweep'],
+  ['e4-team', 'press Stop everybody', 'wait 2500', 'press Show its steps', 'wait 500', 'sub Builder own:Beta', 'wait 2500', 'opened'],
+  ['e5-to-builder', 'click builder', 'wait 1200', 'boxes', 'reads Builder has no work'],
+  ['e6-sent', 'typed WRITE src/b.py b = 1', 'press Send', told('YOU -> builder: WRITE src/b.py'), 'wait 5000'],
+  // What is written stays with whom it was for.
+  ['e7-draft', 'typed only for the builder', 'click lead', 'wait 1200', 'boxes'],
+  ['e8-back', 'press Write to the lead instead', 'wait 700', 'boxes'],
+  ['e9-agents-only', 'typed ', 'layout agents', 'wait 1200', 'boxes', 'sweep'],
+  ['e9a-last-closed', 'click lead', 'wait 1200', 'boxes', 'reads WRITE src/b.py'],
+  ['e9b-agents-again', 'layout agents', 'wait 1200', 'opened', 'boxes'],
+  ['e10-low', 'layout all', 'sidewidth 230', 'size 800 560', 'wait 1500', 'boxes'],
+  ['e11-light', 'size 1400 860', 'theme Light', 'click builder', 'wait 400', 'click builder', 'wait 1500', 'boxes'],
+];
 /** The real model, downloaded as anybody does it, and the real speech program, with a recording instead of a microphone (TRIO_SOUND). */
 const hears = [
   ['a1-asked', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 3000', 'speech setup', 'press Dictate', 'wait 1500'],
@@ -206,4 +223,4 @@ const hears = [
   ['a4-listening', `speech ${process.env.TRIO_SOUND}`, 'press Dictate', 'wait 1500'],
   ['a5-written', 'press Write it down', 'until 60 false | speaks', 'wait 300', `reads ${process.env.TRIO_SAYS}`],
 ];
-export default { main, crowd, bare, quick, speech, hears };
+export default { main, crowd, bare, quick, speech, easy, hears };

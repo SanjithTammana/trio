@@ -28,7 +28,7 @@ class TeamView(private val host: Host, start: Boolean, private val changed: (Boo
             viewport.isOpaque = false
             horizontalScrollBarPolicy = JBScrollPane.HORIZONTAL_SCROLLBAR_NEVER
         }
-    private val hint = Hint("Click an agent to see its chat here.")
+    private val hint = Hint("Click an agent to see its steps and write to it.")
     private val switch = choice(listOf("Rows", "Tree"), if (tree) "Tree" else "Rows") { pick(it == "Tree") }
 
     init {

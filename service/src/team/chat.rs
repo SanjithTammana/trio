@@ -12,6 +12,9 @@ pub struct Chat {
     /// The person's latest request to the lead, and when it came.
     pub request: String,
     pub started: i64,
+    /// Changes from here on are owed a finish card. Earlier than `started` when you wrote again before the last card was made.
+    #[serde(default)]
+    pub since: i64,
     pub seats: Vec<Seat>,
     #[serde(default)]
     pub tasks: Vec<Task>,

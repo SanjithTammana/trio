@@ -37,11 +37,24 @@ class OpenAgents(private val host: TrioPanel) : JPanel(null) {
             revalidate()
             repaint()
         }
-        panes.values.forEach { it.show(s) }
+        panes.values.forEach {
+            it.box.isVisible = boxes
+            it.show(s)
+        }
     }
+
+    /** Whether each has a box to write in. Beside the group chat the one there writes to all of them. */
+    var boxes = false
+        set(on) {
+            if (field == on) return
+            field = on
+            panes.values.forEach { it.box.isVisible = on }
+            revalidate()
+        }
 
     private var rooms = 0
 
+    /** Puts the keyboard into the box of [seat], if it has one. */
     fun focus(seat: String) {
         panes[seat]?.box?.field?.requestFocusInWindow()
     }

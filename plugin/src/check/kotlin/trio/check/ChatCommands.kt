@@ -52,6 +52,11 @@ internal object ChatCommands : Commands {
                 UIUtil.findComponentsOfType(panel(p), MessageBox::class.java).first { it.isShowing }.field.text = rest.replace("|", "\n")
                 "ok"
             }
+            // Every box you can write in, and to whom it says it goes.
+            "boxes" ->
+                UIUtil.findComponentsOfType(panel(p), MessageBox::class.java)
+                    .filter { it.isShowing }
+                    .joinToString { "${it.field.emptyText.text} [${it.field.text}]" }
             // Three questions at once. Real ones come so only when agents work side by side.
             "questions" -> {
                 val s = live.state()

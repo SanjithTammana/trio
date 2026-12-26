@@ -8,7 +8,7 @@ use crate::team::store::{Chat, Line, now};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// Commands listed; the ones that failed come first.
+/// Commands listed: the ones that failed first, and of those the latest.
 const TESTS: usize = 4;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -103,6 +103,7 @@ fn tests(lines: &[&Line], from: i64, changed: i64) -> Vec<Test> {
         out.retain(|t| t.command != l.text);
         out.push(Test { command: l.text.clone(), seat: l.seat.clone(), ok, old: l.at < changed });
     }
+    out.reverse();
     out.sort_by_key(|t| t.ok != Some(false));
     out.truncate(TESTS);
     out
@@ -112,6 +113,13 @@ fn reviews(role: &str) -> bool {
     role.to_lowercase().contains("review")
 }
 
+impl Chat {
+    /// Chats from before `since` was kept go by the last request.
+    pub(crate) fn owed_since(&self) -> i64 {
+        if self.since == 0 { self.started } else { self.since }
+    }
+}
+
 impl Room {
     /// Nobody works and nothing waits, not even for an agent's usage to come back.
     fn over(&self) -> bool {
@@ -119,9 +127,9 @@ impl Room {
     }
 
     /// The changes since the person's last request that no finish stands for yet.
-    fn loose_changes(&self) -> Vec<&crate::team::store::Change> {
+    pub(crate) fn loose_changes(&self) -> Vec<&crate::team::store::Change> {
         let had = |id: &str| self.chat.finishes.iter().any(|f| f.changes.iter().any(|c| c == id));
-        self.chat.changes.iter().filter(|c| c.seat != "you" && c.at >= self.chat.started && !had(&c.id)).collect()
+        self.chat.changes.iter().filter(|c| c.seat != "you" && c.at >= self.chat.owed_since() && !had(&c.id)).collect()
     }
 
     fn finish(&self, files: Vec<File>) -> Option<Finish> {
@@ -234,6 +242,11 @@ impl Hub {
             let files: Vec<File> = files.into_iter().filter(|f| cut || paths.contains(&f.path)).collect();
             self.with(chat, |r| {
                 // Somebody may have begun again meanwhile: the end of that turn comes here too.
+                let same = r.over() && r.loose_changes().last().is_some_and(|l| l.id == last.id);
+                // It all came out even: nothing to show, now or later.
+                if files.is_empty() && same {
+                    r.chat.since = last.at + 1;
+                }
                 if files.is_empty() || !r.over() || r.loose_changes().last().is_none_or(|l| l.id != last.id) {
                     return;
                 }
@@ -344,7 +357,7 @@ mod tests {
         let t = tests(&all.iter().collect::<Vec<_>>(), 0, 4);
         assert_eq!(
             t.iter().map(|t| (t.command.as_str(), t.ok, t.old)).collect::<Vec<_>>(),
-            [("cargo test | tail -1", Some(false), false), ("pytest -q", Some(true), true), ("go test", None, false)]
+            [("cargo test | tail -1", Some(false), false), ("go test", None, false), ("pytest -q", Some(true), true)]
         );
     }
 }

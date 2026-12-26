@@ -8,11 +8,13 @@ import trio.panel.ui.Flow
 import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
+import trio.panel.ui.Plain
 import trio.panel.ui.Title
 import trio.panel.ui.Words
 import trio.panel.ui.px
 import trio.panel.ui.team.SeatIcon
 import trio.panel.ui.tip
+import trio.panel.ui.tool
 
 class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     // What agents tell each other shows its first line here; all of it is in the chat of the one it went to.
@@ -30,22 +32,76 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
 
     private fun line(host: Host, it: ChatLine): JComponent {
         val among = it.from != null && host.state.seat(it.to) != null && it.to != it.from
+        // What you wrote to one agent says so, unless its name already starts it.
+        val yours = it.from == null && host.state.seat(it.to)?.lead == false && !it.text.startsWith("@")
         return Bubble(
             host,
             it.from,
             if (among && !host.source.pretend) Marks.first(it.text) else it.text,
-            if (among) it.to else null,
+            if (among || yours) it.to else null,
             alarm = it.alarm,
         )
     }
 
-    private val names = host.icons.onChange(host) { log.clear() }
+    private val icons =
+        host.icons.onChange(host) {
+            log.clear()
+            drawn = null
+            aim(host.state)
+        }
     private val start = Start(host)
     private val box =
         MessageBox("Message the lead", "Message to the group", host.source::attach, ::words) { it, back ->
             log.latest()
-            host.source.say(it, null, back)
+            host.source.say(it, to.takeUnless { _ -> names(it) }, back)
         }
+    /** The agent the next message goes to; null is the lead. */
+    private var to: String? = null
+    private var drawn: Any? = null
+    private val title: Title = Title("Group chat", tool("Show its steps", "list-details", ::steps), tool("Add an agent", "plus", ::more))
+
+    private fun steps() {
+        host.state.seats.firstOrNull()?.let { host.toggle(it.handle) }
+    }
+
+    private fun more() {
+        host.addAgent(title)
+    }
+
+    /** Whether a message says itself whom it is for. */
+    private fun names(text: String) =
+        text.startsWith("@") && text.drop(1).takeWhile(Char::isLetterOrDigit).lowercase().let { it == "all" || host.state.seat(it) != null }
+
+    /** Writes to [seat] from now on. Never while something is written: that was meant for somebody. */
+    fun toward(seat: String?) {
+        if (!box.empty) return
+        to = seat.takeIf { host.state.seat(it)?.lead == false }
+        aim(host.state)
+    }
+
+    private fun aim(s: RoomState) {
+        val seat = s.seat(to)
+        if (seat == null) to = null
+        val other = s.seats.firstOrNull { !it.lead }?.let { ", or @${it.handle}" }.orEmpty()
+        box.field.emptyText.text = if (seat == null) "Message the lead$other" else "Message ${seat.name}"
+        val now = listOf(seat?.handle, seat?.name, seat?.provider)
+        if (now == drawn) return
+        drawn = now
+        if (seat == null) box.toward(null)
+        else
+            box.toward(
+                Plain("To ${seat.name}", SeatIcon(host, seat), SwingConstants.LEFT).apply {
+                    iconTextGap = px(7)
+                    minimumSize = Dimension(0, 0)
+                    tellsAll()
+                },
+                "Write to the lead instead",
+            ) {
+                to = null
+                aim(host.state)
+                box.field.requestFocusInWindow()
+            }
+    }
 
     /** Who can be written to, and what can be asked of the chat itself. */
     private fun words() =
@@ -61,7 +117,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     init {
         isOpaque = false
         minimumSize = Dimension(px(120), px(80))
-        add(Title("Group chat"), BorderLayout.NORTH)
+        add(title, BorderLayout.NORTH)
         middle.add(log, "log")
         middle.add(start, "start")
         add(middle)
@@ -83,7 +139,9 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
             if (s.seats.isNotEmpty() && s.chat.all { it.from == "trio" && !it.alarm } && s.changes.isEmpty() && s.tasks.isEmpty()) "start"
             else "log",
         )
-        box.field.emptyText.text = "Message the lead" + (s.seats.firstOrNull { !it.lead }?.let { ", or @${it.handle}" } ?: "")
+        aim(s)
+        // With a team, all of this is beside the chat.
+        title.says(if (s.seats.size > 1) "Group chat" else "Chat", s.seats.size == 1)
         val last = s.finishes.lastOrNull()?.id
         val all: List<Any> =
             if (s.changes.isEmpty()) s.chat

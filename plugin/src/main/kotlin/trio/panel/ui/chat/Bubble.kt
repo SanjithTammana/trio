@@ -21,7 +21,19 @@ class Bubble(host: Host, from: String?, text: String, to: String? = null, active
         isOpaque = false
         val seat = host.state.seat(from)
         when {
-            from == null -> add(Yours(text))
+            from == null -> {
+                add(Yours(text))
+                host.state.seat(to)?.let {
+                    add(
+                        Plain("to ${it.name}", SwingConstants.RIGHT).apply {
+                            font = Look.small
+                            foreground = Look.dim
+                            border = JBUI.Borders.empty(0, 0, 2, 4)
+                        },
+                        BorderLayout.NORTH,
+                    )
+                }
+            }
             seat == null && alarm -> {
                 (layout as BorderLayout).hgap = px(7)
                 add(Plain(Mark("alert-circle", 16, Look.ask)).apply { verticalAlignment = SwingConstants.TOP }, BorderLayout.WEST)

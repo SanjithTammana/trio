@@ -75,6 +75,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
     private val soon = Soon(::redraw)
     private var size: JComponent? = null
     private var stop: JComponent? = null
+    private var shapes: JComponent? = null
     private val narrow
         get() = width in 1 until px(700)
 
@@ -121,14 +122,18 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         }
         right.add(
             choice(LAYOUTS.values.toList(), LAYOUTS[saved.layout] ?: LAYOUTS["all"]!!) { name ->
-                layout(LAYOUTS.entries.first { it.value == name }.key)
-            },
+                    layout(LAYOUTS.entries.first { it.value == name }.key)
+                }
+                .also { shapes = it },
         )
         return right
     }
 
     fun layout(name: String) {
         saved.layout = name
+        shapes?.let { choose(it, LAYOUTS[name] ?: LAYOUTS["all"]!!) }
+        // Without an agent there would be nothing to write in.
+        if (name == "agents" && opened.isEmpty()) state.seats.firstOrNull()?.let { toggle(it.handle) }
         fit()
         main.revalidate()
         revalidate()
@@ -137,7 +142,8 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
 
     /**
      * Rows take the height they need, up to about half. The tree takes more. A divider moved by hand stays where it is. With no agent open,
-     * the empty part goes away and the group chat gets most of the room. A panel too low for both shows the one you use.
+     * the empty part goes away and the group chat gets most of the room. An agent on its own is no team, so the chat has all of it. A panel
+     * too low for both shows the one you use.
      */
     private fun fit() {
         val none = opened.isEmpty()
@@ -148,14 +154,19 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
             chatByHand = false
         }
         agents.isVisible = !none
+        team.isVisible = !one
+        shapes?.isVisible = !one
+        val shape = if (one) "all" else saved.layout
         val low = narrow && height in 1 until px(if (none) 420 else 620)
-        chat.isVisible = saved.layout != "agents" && !(low && !none && saved.layout == "all")
-        lower.isVisible = saved.layout != "chat" && !(low && none && saved.layout == "all")
+        chat.isVisible = (shape != "agents" || none) && !(low && !none && shape == "all")
+        lower.isVisible = shape != "chat" && !(low && none && shape == "all") && !(one && none)
+        agents.boxes = !chat.isVisible
+        stops()
         fitting = true
         try {
             if (!chatByHand && main.height > 0)
                 main.proportion =
-                    if (!narrow) (if (!none) maxOf(.42f, px(380).toFloat() / main.width).coerceAtMost(.5f) else if (one) .68f else .5f)
+                    if (!narrow) (if (!none) maxOf(.42f, px(380).toFloat() / main.width).coerceAtMost(.5f) else .5f)
                     else if (!none) .36f else if (team.tree) .5f else (1 - team.rowsHeight().toFloat() / main.height).coerceIn(.4f, .8f)
             if (byHand && !team.tree || lower.height <= 0) return
             lower.proportion =
@@ -182,7 +193,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         state = source.state()
         numbers = icons.numbers(state.seats)
         wanted = wanted.filter { state.seat(it) != null }
-        stop?.isVisible = state.seats.any { state.status(it).mood in setOf(Mood.WORKING, Mood.TALKING, Mood.ASKING) }
+        stops()
         (source as? Rehearsal)?.let { r -> size?.let { choose(it, r.count.toString()) } }
         needs.show(state)
         copy.show(state)
@@ -196,27 +207,40 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         if (before != state.seats.size || opened.isEmpty() != bare) fit()
     }
 
+    /** Beside the chat there is one already, right over the message box. */
+    private fun stops() {
+        stop?.isVisible = !chat.isVisible && state.seats.any { state.status(it).mood in setOf(Mood.WORKING, Mood.TALKING, Mood.ASKING) }
+    }
+
     override fun bring() = copy.bring()
 
     override fun addAgent(at: JComponent) =
-        Adding.popup(room, null, at) { role, agent -> source.add(role, null, agent) { reveal(it) } }.showUnderneathOf(at)
+        Adding.popup(room, null, at) { role, agent -> source.add(role, null, agent) }.showUnderneathOf(at)
 
     override fun change(seat: String, at: JComponent) = Adding.other(room, seat, at).showUnderneathOf(at)
 
     val typing: JComponent
-        get() = chat.typing
+        get() = opened.lastOrNull()?.takeIf { agents.boxes }?.let { agents.pane(it) }?.box?.field ?: chat.typing
 
     override fun number(seat: Seat) = numbers[seat.handle] ?: 0
 
     override fun toggle(seat: String, focus: Boolean) {
         hover.hide()
-        if (seat in opened) wanted = opened - seat
-        else {
+        val wrote =
+            KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner?.let { SwingUtilities.isDescendingFrom(it, chat) } == true
+        if (seat in opened) {
+            wanted = opened - seat
+            chat.toward(opened.lastOrNull())
+            if (saved.layout == "agents" && opened.isEmpty()) layout("all")
+        } else {
             wanted = (opened - seat + seat).takeLast(agents.room())
             if (saved.layout == "chat") layout("all")
+            chat.toward(seat)
         }
         redraw()
-        if (focus && seat in opened) SwingUtilities.invokeLater { agents.focus(seat) }
+        // A box that is hidden now does not keep the keyboard.
+        if ((focus || wrote && !chat.isVisible) && seat in opened)
+            SwingUtilities.invokeLater { if (agents.boxes) agents.focus(seat) else chat.typing.requestFocusInWindow() }
     }
 
     fun reveal(seat: String) {

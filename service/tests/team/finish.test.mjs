@@ -1,7 +1,7 @@
 // The card that says what is ready, and what was tested.
 import fs from 'node:fs';
 import path from 'node:path';
-import { finish, idle } from './lib/chat.mjs';
+import { finish, idle, settled } from './lib/chat.mjs';
 import { FAKE, check, fails, folder, get, op, read, sleep, test } from './lib/world.mjs';
 
 await test(async () => {
@@ -43,6 +43,20 @@ await test(async () => {
     read(d, 'b.txt'),
   ]);
   check('its files can be looked at', (await op('sides', { chat, change: g.chat.finishes[1].id, path: 'c.txt' })).after.includes('three'));
+  // The next message comes before the card of the last turn is made.
+  const names = ['q1', 'q2', 'q3', 'q4'];
+  for (const n of names) {
+    await op('say', { chat, text: `WRITE ${n}.txt x TEST bad pytest -q ${n}` });
+    await idle(chat);
+  }
+  g = await settled(chat);
+  const cards = g.chat.finishes.slice(2);
+  const on = (n) => cards.find((c) => c.files.some((x) => x.path === `${n}.txt`));
+  check(
+    'work is on a card however soon you write again, and so is its failed test',
+    names.every((n) => on(n)?.tests.some((t) => t.command.endsWith(n) && t.ok === false)),
+    cards.map((c) => [c.files.map((x) => x.path), c.tests]),
+  );
   fs.writeFileSync(path.join(d, 'b.txt'), 'mine\n');
   check(
     'undo never overwrites what you edited',

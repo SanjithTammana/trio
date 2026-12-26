@@ -45,6 +45,7 @@ impl Hub {
             updated: at,
             request: String::new(),
             started: at,
+            since: at,
             seats: vec![lead],
             tasks: Vec::new(),
             asks: Vec::new(),

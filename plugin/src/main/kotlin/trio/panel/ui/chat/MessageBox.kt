@@ -12,6 +12,7 @@ import java.awt.event.ComponentEvent
 import java.awt.event.FocusEvent
 import java.awt.event.FocusListener
 import java.awt.event.InputEvent
+import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import javax.swing.*
 import javax.swing.border.EmptyBorder
@@ -86,13 +87,19 @@ class MessageBox(
         Plain().apply {
             font = Look.small
             foreground = Look.dim
-            border = JBUI.Borders.empty(2, 10, 0, 10)
+            border = JBUI.Borders.empty(2, 10, 5, 10)
             minimumSize = Dimension(0, 0)
             isVisible = false
             tellsAll()
         }
     private val quiet = Timer(8000) { say("") }.apply { isRepeats = false }
     private val voice = VoiceLine(::speaking, ::put, ::say)
+    private var last = ""
+    /** Whom it goes to, said inside the box. Nothing is said where there is only one it can go to. */
+    private val toward = JPanel(BorderLayout()).apply { isOpaque = false }
+    val empty
+        get() = field.text.isBlank() && !files.any && !speaks
+
     val speaks
         get() = voice.isVisible
 
@@ -120,16 +127,33 @@ class MessageBox(
         write.add(Tools(tool("Attach a file", "paperclip") { files.choose() }, speak, go), BorderLayout.EAST)
         deck.add(write, "write")
         deck.add(voice, "speak")
-        card.add(files, BorderLayout.NORTH)
+        card.add(
+            JPanel(BorderLayout()).apply {
+                isOpaque = false
+                add(toward, BorderLayout.NORTH)
+                add(files)
+            },
+            BorderLayout.NORTH,
+        )
         card.add(deck)
         add(said, BorderLayout.NORTH)
         add(card)
-        field.toolTipText = "Enter sends. Shift+Enter starts a new line."
+        field.toolTipText = "Enter sends. Shift+Enter starts a new line. Up brings back what you sent last."
         field.key(KeyEvent.VK_ENTER) {
             suggest.hide()
             submit()
         }
         field.key(KeyEvent.VK_ENTER, InputEvent.SHIFT_DOWN_MASK) { field.replaceSelection("\n") }
+        field.addKeyListener(
+            object : KeyAdapter() {
+                override fun keyPressed(e: KeyEvent) {
+                    if (e.isConsumed || e.keyCode != KeyEvent.VK_UP || e.modifiersEx != 0 || field.text.isNotEmpty() || last.isEmpty())
+                        return
+                    field.text = last
+                    e.consume()
+                }
+            },
+        )
         DumbAwareAction.create { voice.turn() }.registerCustomShortcutSet(CustomShortcutSet(SPEAK), card)
         ready()
     }
@@ -175,6 +199,18 @@ class MessageBox(
         go.isEnabled = field.text.isNotBlank() || files.any
     }
 
+    /** [who] stands in the box, with a way [back] to whom it goes otherwise. */
+    fun toward(who: JComponent?, name: String = "", back: () -> Unit = {}) {
+        toward.removeAll()
+        if (who != null) {
+            toward.border = JBUI.Borders.empty(3, 10, 0, 3)
+            toward.add(who)
+            toward.add(tool(name, "x", back), BorderLayout.EAST)
+        } else toward.border = null
+        revalidate()
+        repaint()
+    }
+
     private fun submit() {
         files.ready {
             val typed = field.text
@@ -183,6 +219,7 @@ class MessageBox(
             // What did not arrive comes back, unless you wrote something else by then.
             if (all.isNotEmpty()) {
                 field.text = ""
+                if (typed.isNotBlank()) last = typed.trim()
                 send(all) {
                     if (field.text.isEmpty()) field.text = typed
                     files.give(with)

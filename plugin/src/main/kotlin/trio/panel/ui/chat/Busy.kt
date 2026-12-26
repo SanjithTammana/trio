@@ -44,7 +44,7 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
         add(
             JButton("Stop").apply {
                 isOpaque = false
-                toolTipText = "Stops everybody in this chat"
+                toolTipText = "Stop everybody"
                 addActionListener { host.source.stop() }
             },
             BorderLayout.EAST,
@@ -83,7 +83,10 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
                 (if (work.size == 1) "${work[0].name}: ${s.status(work[0]).text}"
                 else "${work.size} agents work: ${work.joinToString { it.name }}") +
                     (sec?.let { if (it < 60) ", $it s" else if (it < 3600) ", ${it / 60} min" else ", ${it / 3600} h ${it / 60 % 60} min" }
-                        ?: "")
+                        ?: "") +
+                    s.tasks
+                        .count { t -> t.startedAt == null && t.endedAt == null && work.any { it.handle == t.seat } }
+                        .let { if (it == 0) "" else if (it == 1) ". 1 message waits its turn" else ". $it messages wait their turn" }
             }
         words.toolTipText = tip(words.text)
     }

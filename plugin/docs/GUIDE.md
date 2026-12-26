@@ -28,7 +28,9 @@ flowchart LR
 | Write several lines | Shift+Enter. Enter sends |
 | Stop | **Stop** over the message box ends everybody's turn; □ on an agent only its own |
 | Speak instead of typing | The microphone in the message box, or Ctrl+Shift+M. ✓ or Enter writes it down, Esc forgets it. You read it before you send it |
-| Write to one agent | Click it, or type `@` and pick one. `@all` reaches everybody |
+| Write to one agent | Click it: the message box then says **To Builder**, and ✕ goes back to the lead. Or type `@` and pick one. `@all` reaches everybody |
+| See what an agent does | Click it. In a chat with one agent: the list button at the top right |
+| Send something again | Up, in the empty message box |
 | Attach files or pictures | Paper clip, drop them on the message box, or paste a picture |
 | Decide what agents may do | **Ask ▾** at the top: Read only, Ask, Auto |
 | Make the team pause | **Ask ▾**, *Pause the Team*: after so many turns of its own, or so many dollars |
