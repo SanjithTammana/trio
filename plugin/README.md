@@ -12,7 +12,7 @@ That shows pretend data. For real agents, build Trio first (`cargo build --relea
 |---|---|
 | Pick agents | **New Chat** and **Add Agent** list your own agents and the ones in the ACP registry. "~" means it is downloaded on first use |
 | Remove, rename, stop, change agent | Right-click in the list. Delete removes too; a removed chat is kept in `~/.trio/team/removed` |
-| Choose what agents may do | **Ask ▾** at the top, or right-click an agent, Mode: Read only, Ask, Auto |
+| Choose what agents may do | **Ask ▾** at the top, or right-click an agent, Mode: Read only, Ask, Edit freely, Auto |
 | Take a turn back | ↶ on its change card, for all files or one. ↷ does it again. Click a file to compare |
 | Keep a chat away from your files | **New Chat**, tick **Work in Its Own Copy** first. Then **Review** and **Put into Project** |
 | Use Claude Code | New Chat, **Claude Code (in a terminal)**. The first time in a folder, answer its questions in the terminal tab |

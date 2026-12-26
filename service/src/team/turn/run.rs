@@ -32,7 +32,12 @@ impl Hub {
             return Err(format!("The folder is gone: {cwd}"));
         }
         let ears = Arc::new(SeatEars { hub: self.clone(), chat: chat.into(), seat: seat.into() });
-        let a = seat::start(&s.agent, &Place { chat, seat, cwd: &cwd, mode: &s.mode }, ears)?;
+        // The one before is still there, on the settings it had. It must not go on with them.
+        let not_yet = |e: String| {
+            self.with(chat, |r| r.desks.get_mut(seat).map(|d| d.renew |= d.agent.is_some()));
+            e
+        };
+        let a = seat::start(&s.agent, &Place { chat, seat, cwd: &cwd, mode: &s.mode }, ears).map_err(not_yet)?;
         // Now, so that Stop reaches it while it starts, and so that a terminal can be opened: it may be
         // waiting for the person.
         let Some(old) = self
@@ -44,7 +49,7 @@ impl Hub {
             .flatten()
         else {
             a.stop();
-            return Err("Stopped".into());
+            return Err(not_yet("Stopped".into()));
         };
         if let Some(old) = old {
             old.stop();
@@ -70,6 +75,7 @@ impl Hub {
             tools.as_array_mut().into_iter().for_each(|t| t.extend(more.clone()));
         }
         let got = a.clone().session(s.session.as_deref(), tools, s.model.as_deref()).map_err(failed)?;
+        crate::team::models::keep(&s.agent, &got.offers);
         let kept = self
             .with(chat, |r| {
                 if let Some(m) = &got.moved {
@@ -83,7 +89,7 @@ impl Hub {
                 me.on = got.model.clone();
                 me.own = got.own.clone();
                 me.look = false;
-                let changed = me.mode != s.mode;
+                let changed = me.mode != s.mode || me.model != s.model;
                 if !got.continued {
                     (me.full, me.bill) = (None, 0.0);
                     me.seen = 0;

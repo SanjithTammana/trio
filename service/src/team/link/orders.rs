@@ -32,7 +32,21 @@ pub(crate) fn answer(line: &str, out: &Out, hub: &Arc<Hub>) {
     if ok
         && matches!(
             m["op"].as_str(),
-            Some("new" | "say" | "answer" | "add" | "limit" | "next" | "fix" | "forgive" | "report" | "reject" | "take_back" | "ask_again")
+            Some(
+                "new"
+                    | "say"
+                    | "answer"
+                    | "add"
+                    | "limit"
+                    | "next"
+                    | "fix"
+                    | "forgive"
+                    | "report"
+                    | "reject"
+                    | "take_back"
+                    | "ask_again"
+                    | "model"
+            )
         )
     {
         hub.save();
@@ -53,6 +67,8 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
     let done = |()| json!(true);
     match m["op"].as_str().unwrap_or("") {
         "agents" => Ok(json!(choose::agents())),
+        "models" => hub.models(need("chat")?, need("seat")?),
+        "model" => hub.model(need("chat")?, need("seat")?, get("model")).map(done),
         "setup" => Ok(setup::look()),
         "check" => seat::check(need("agent")?).map(done),
         "attach" => hub.attach(need("chat")?, need("path")?).map(Value::from),

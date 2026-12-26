@@ -201,6 +201,7 @@ impl Agent for Claude {
     fn session(self: Arc<Self>, earlier: Option<&str>, tools: Value, wanted: Option<&str>) -> Result<Session, String> {
         let mode = match self.mode.as_str() {
             modes::READ => "plan",
+            modes::EDIT => "acceptEdits",
             modes::AUTO => "auto",
             _ => "default",
         };
@@ -248,7 +249,7 @@ impl Agent for Claude {
                 self.close();
                 continue;
             }
-            return Ok(Session { id, continued: from.is_some(), model: on, moved, own: Some(mode.into()) });
+            return Ok(Session { id, continued: from.is_some(), model: on, moved, own: Some(mode.into()), offers: Vec::new() });
         }
         Err(format!("{NAME} did not start"))
     }

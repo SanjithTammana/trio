@@ -4,6 +4,7 @@ import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.*
 import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.ui.JBUI
@@ -12,6 +13,7 @@ import java.awt.Point
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.KeyStroke
 import javax.swing.SwingConstants
 import trio.panel.data.*
@@ -24,6 +26,7 @@ object Modes {
         listOf(
             Mode("read", "Read only", "changes nothing"),
             Mode("ask", "Ask", "asks before it changes files or runs commands"),
+            Mode("edit", "Edit freely", "changes files, asks before commands"),
             Mode("auto", "Auto", "asks only for risky steps"),
         )
 
@@ -128,6 +131,12 @@ object StandIns {
     }
 }
 
+/** In the message box there is nothing below a button. */
+internal fun JBPopup.showAbove(at: JComponent) {
+    val d = content.preferredSize
+    show(RelativePoint(at, Point(at.width - d.width, -d.height - px(4))))
+}
+
 /** Shows the mode of one agent, or of the whole team, and changes it. */
 class ModeButton(private val host: Host, private val seat: String?) : JButton() {
     override fun updateUI() {
@@ -166,14 +175,7 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
                     JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
                     false,
                 )
-                .let {
-                    // In the message box there is nothing below it.
-                    if (seat != null) it.showUnderneathOf(this)
-                    else {
-                        val d = it.content.preferredSize
-                        it.show(RelativePoint(this, Point(width - d.width, -d.height - px(4))))
-                    }
-                }
+                .let { if (seat != null) it.showUnderneathOf(this) else it.showAbove(this) }
         }
     }
 

@@ -10,6 +10,7 @@ import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.ModeButton
+import trio.panel.ui.ModelButton
 import trio.panel.ui.Plain
 import trio.panel.ui.Words
 import trio.panel.ui.px
@@ -53,10 +54,16 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
         }
     private val start = Start(host)
     private val mode = ModeButton(host, null)
+    private val model = ModelButton(host)
     private val box =
-        MessageBox("Message the lead", "Message to the group", host.source::attach, ::words, mode.takeIf { !host.source.pretend }) {
-            it,
-            back ->
+        MessageBox(
+            "Message the lead",
+            "Message to the group",
+            host.source::attach,
+            ::words,
+            mode.takeIf { !host.source.pretend },
+            model.takeIf { !host.source.pretend },
+        ) { it, back ->
             log.latest()
             host.source.say(it, to.takeUnless { _ -> names(it) }, back)
         }
@@ -78,6 +85,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     private fun aim(s: RoomState) {
         val seat = s.seat(to)
         if (seat == null) to = null
+        model.show(seat ?: s.seats.firstOrNull())
         val other = s.seats.firstOrNull { !it.lead }?.let { ", or @${it.handle}" }.orEmpty()
         box.hint = if (seat == null) "Message the lead$other" else "Message ${seat.name}"
         val now = listOf(seat?.handle, seat?.name, seat?.provider)

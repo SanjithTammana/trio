@@ -1,6 +1,8 @@
 //! One turn of one agent: what it is told, what it reports, how it ends, and who goes on.
 
 pub(crate) mod finish;
+pub(crate) mod free;
+pub(crate) mod guard;
 pub(crate) mod hear;
 pub(crate) mod limits;
 pub(crate) mod prompt;

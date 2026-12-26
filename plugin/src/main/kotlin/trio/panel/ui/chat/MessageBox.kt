@@ -22,6 +22,7 @@ import javax.swing.event.DocumentListener
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.ModeButton
+import trio.panel.ui.ModelButton
 import trio.panel.ui.Plain
 import trio.panel.ui.beside
 import trio.panel.ui.key
@@ -40,7 +41,8 @@ class MessageBox(
     attach: (String, (String) -> Unit) -> Unit,
     words: () -> List<Word> = { emptyList() },
     /** Stands before Send: what they may do with what you write. */
-    mode: ModeButton? = null,
+    private val mode: ModeButton? = null,
+    private val model: ModelButton? = null,
     private val send: (String, () -> Unit) -> Unit,
 ) : JPanel(BorderLayout()) {
     val field =
@@ -137,7 +139,7 @@ class MessageBox(
         val write = JPanel(BorderLayout()).apply { isOpaque = false }
         write.add(around)
         write.add(
-            Tools(*listOfNotNull(mode, tool("Attach a file", "paperclip") { files.choose() }, speak, go).toTypedArray()),
+            Tools(*listOfNotNull(model, mode, tool("Attach a file", "paperclip") { files.choose() }, speak, go).toTypedArray()),
             BorderLayout.EAST,
         )
         deck.add(write, "write")
@@ -215,6 +217,14 @@ class MessageBox(
         field.text = listOf(text, field.text.trim()).filter { it.isNotEmpty() }.joinToString("\n\n")
         field.caretPosition = text.length
         field.requestFocusInWindow()
+    }
+
+    /** What you write needs the room more: first the model goes, then the words of the mode. */
+    override fun doLayout() {
+        val room = width - insets.left - insets.right
+        model?.isVisible = room >= px(430)
+        mode?.short = room < px(300)
+        super.doLayout()
     }
 
     /** The button shows whether there is anything to send. */
@@ -305,11 +315,14 @@ private class Tools(vararg all: JComponent) : JPanel(null) {
         all.forEach(::add)
     }
 
-    override fun getPreferredSize() = Dimension(components.sumOf { it.preferredSize.width + px(2) }, px(26))
+    private val shown
+        get() = components.filter { it.isVisible }
+
+    override fun getPreferredSize() = Dimension(shown.sumOf { it.preferredSize.width + px(2) }, px(26))
 
     override fun doLayout() {
         var x = 0
-        for (c in components) {
+        for (c in shown) {
             val d = c.preferredSize
             val h = minOf(d.height, px(26))
             c.setBounds(x, height - h, d.width, h)

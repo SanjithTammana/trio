@@ -43,6 +43,8 @@ pub(crate) struct Desk {
     pub(crate) full: HashMap<String, (bool, String)>,
     /// Steps of this turn that run in another folder than the team's.
     pub(crate) away: BTreeSet<String>,
+    /// The files steps of this turn name, by id.
+    pub(crate) files: HashMap<String, BTreeSet<String>>,
     pub(crate) told: bool,
     /// Results in a row it gave without having done anything.
     pub(crate) talk: u32,
@@ -52,6 +54,17 @@ pub(crate) struct Desk {
     pub(crate) mark: Option<String>,
     /// What it was shown to review in this turn.
     pub(crate) seen: Option<crate::team::review::scope::Seen>,
+}
+
+impl Desk {
+    /// Its agent starts again before its next turn. The answer is one to end now.
+    pub(crate) fn start_anew(&mut self) -> Option<Arc<dyn Agent>> {
+        if self.working {
+            self.renew = true;
+            return None;
+        }
+        self.agent.take()
+    }
 }
 
 type Open = (Option<Arc<dyn Agent>>, Value, Value, Value);
@@ -236,7 +249,7 @@ impl Room {
         d.writes = writes;
         d.seen = None;
         (d.working, d.stopping, d.redirected, d.out, d.told) = (true, false, false, None, false);
-        (d.trouble, d.full, d.away) = Default::default();
+        (d.trouble, d.full, d.away, d.files) = Default::default();
         // What it reads in one turn has one beginning.
         let at = now();
         for t in self.chat.tasks.iter_mut().filter(|t| notes.iter().any(|n| n.task == t.id)) {

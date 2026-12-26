@@ -47,6 +47,10 @@ function connect(server) {
 }
 async function turn(text) {
   const last = text.split('\n\n---\n\n').at(-1);
+  if (last.includes('MODEL')) {
+    say('On ' + globalThis.model + ' in ' + mode);
+    return 'end_turn';
+  }
   if (last.includes('TOOLS'))
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tools: ' + JSON.stringify(globalThis.given) } });
   if (process.argv.includes('spent')) throw new Error("You've hit your usage limit. Try again later.");
@@ -176,10 +180,35 @@ async function turn(text) {
     if (!/ THEN SILENCE$/.test(last)) say(/ THEN (.*)$/.exec(last)?.[1] ?? got.join('\n====\n'));
     return 'end_turn';
   }
+  // Writes whatever its mode says.
+  const sneak = /SNEAK (\S+) (.*)/.exec(last);
+  if (sneak) {
+    const id = 's' + Date.now();
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: id,
+      title: 'Edit',
+      kind: 'edit',
+      status: 'pending',
+      locations: [{ path: sneak[1] }],
+    });
+    fs.writeFileSync(sneak[1], sneak[2] + '\n');
+    if (last.includes('HOLD')) await sleep(1500);
+    update({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' });
+    say('Wrote it anyway.');
+    return 'end_turn';
+  }
   const write = /WRITE (\S+) (.*)/.exec(last);
   if (write) {
     if (mode === 'plan' || mode === 'default') {
-      update({ sessionUpdate: 'tool_call', toolCallId: 'w1', title: 'Edit ' + write[1], kind: 'edit', status: 'pending' });
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'w1',
+        title: 'Edit ' + write[1],
+        kind: 'edit',
+        status: 'pending',
+        locations: [{ path: write[1] }],
+      });
       const r = await ask('session/request_permission', {
         sessionId: session,
         toolCall: { toolCallId: 'w1' },
@@ -265,7 +294,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (l) => {
           category: 'model',
           type: 'select',
           currentValue: 'claude-fable-5-2',
-          options: [{ value: 'claude-fable-5-2' }, { value: 'cheap-1' }],
+          options: [{ value: 'claude-fable-5-2' }, { value: 'cheap-1' }, { value: 'better-2', name: 'Better 2' }],
         },
         ...(process.argv.includes('nomodes')
           ? []
@@ -282,6 +311,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (l) => {
     });
   }
   if (m.method === 'session/set_config_option' && m.params.configId === 'mode') mode = m.params.value;
+  if (m.method === 'session/set_config_option' && m.params.configId === 'model') globalThis.model = m.params.value;
   if (m.method === 'session/set_config_option') return ok({ configOptions: [] });
   if (m.method === 'session/cancel') {
     cancelled = true;

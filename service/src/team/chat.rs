@@ -196,6 +196,8 @@ pub enum Kind {
     Out,
     /// It gets nowhere, but it goes on.
     Looping,
+    /// It changed files though it may only read.
+    Wrote,
 }
 
 impl Trouble {
@@ -207,6 +209,9 @@ impl Trouble {
     }
     pub fn out(seat: &str) -> Self {
         Self { kind: Kind::Out, seat: Some(seat.into()), again: None, open: true }
+    }
+    pub fn wrote(seat: &str) -> Self {
+        Self { kind: Kind::Wrote, seat: Some(seat.into()), again: None, open: false }
     }
     pub fn looping(seat: &str) -> Self {
         Self { kind: Kind::Looping, seat: Some(seat.into()), again: None, open: false }

@@ -90,8 +90,14 @@ interface RoomSource {
 
     fun rename(title: String)
 
-    /** What an agent may do without asking, or everybody: read, ask or auto. */
+    /** What an agent may do without asking, or everybody: read, ask, edit or auto. */
     fun mode(seat: String?, mode: String) {}
+
+    /** The models the agent in [seat] offers. None until it ran once. */
+    fun models(seat: String, then: (List<Model>) -> Unit) {}
+
+    /** Gives [seat] a model, from its next turn on; null is the agent's own choice. */
+    fun model(seat: String, key: String?) {}
 
     /** Takes a change back, or does it again. Without [paths], all of it. */
     fun undo(change: String, paths: List<String>?, again: Boolean) {}
@@ -214,7 +220,13 @@ data class Seat(
     val look: Boolean = false,
     /** How full its memory is, in percent, if it says so. */
     val full: Int? = null,
+    /** The model you picked for it, and the one it said it runs on. */
+    val model: String? = null,
+    val on: String? = null,
 )
+
+/** [metered] costs credits, or uses up a plan far faster than others. */
+data class Model(val key: String, val name: String, val metered: Boolean)
 
 data class Switch(val at: Instant, val from: String, val to: String)
 
@@ -285,6 +297,8 @@ data class Trouble(val kind: Kind, val seat: String?, val again: String?, val op
         FAILED,
         OUT,
         LOOPING,
+        /** It changed files though it may only read. */
+        WROTE,
     }
 }
 

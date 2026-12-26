@@ -8,6 +8,7 @@ use crate::team::modes;
 use crate::team::room::Room;
 use crate::team::saved::snap::{File, Snap};
 use crate::team::store::{Change, Chat, LEAD, now};
+use crate::team::turn::guard::Guard;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use std::sync::Arc;
 pub(crate) static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Files listed for one change. Undo still takes all of them back.
-const LISTED: usize = 400;
+pub(crate) const LISTED: usize = 400;
 
 pub(crate) fn count(n: usize) -> String {
     if n == 1 { "1 file".into() } else { format!("{n} files") }
@@ -43,25 +44,36 @@ fn off(hub: &Hub, chat: &str, why: &str) {
 }
 
 /// The folder as it was when a turn began.
-pub(crate) struct Marks(Option<(Snap, String)>);
+pub(crate) enum Marks {
+    Writes(Snap, String),
+    Reads(Guard),
+    None,
+}
 
 impl Marks {
     pub(crate) fn before(hub: &Hub, chat: &str, seat: &str) -> Self {
-        let Some(c) = hub.chat(chat).filter(|c| c.seat(seat).is_some_and(|s| s.mode != modes::READ)) else { return Self(None) };
+        let Some(c) = hub.chat(chat) else { return Self::None };
+        if c.seat(seat).is_none_or(|s| s.mode == modes::READ) {
+            return Guard::before(&c.cwd, c.place()).map_or(Self::None, Self::Reads);
+        }
         match Snap::of(&c.cwd, c.place()).and_then(|s| s.save().map(|t| (s, t))) {
             Ok(m) => {
                 hub.with(chat, |r| r.desks.get_mut(seat).map(|d| d.mark = Some(m.1.clone())));
-                Self(Some(m))
+                Self::Writes(m.0, m.1)
             }
             Err(why) => {
                 off(hub, chat, &why);
-                Self(None)
+                Self::None
             }
         }
     }
 
     pub(crate) fn after(self, hub: &Hub, chat: &str, seat: &str) {
-        let Some((snap, before)) = self.0 else { return };
+        let (snap, before) = match self {
+            Self::Writes(s, b) => (s, b),
+            Self::Reads(g) => return g.after(hub, chat, seat),
+            Self::None => return,
+        };
         let found = snap.save().and_then(|t| snap.changed(&before, &t).map(|f| (t, f)));
         // The mark goes as the change comes: a review in between misses neither.
         hub.with(chat, |r| {
@@ -186,7 +198,11 @@ impl Hub {
         let snap = Snap::of(&c.cwd, place)?;
         let paths: Vec<String> = match paths {
             Some(p) => p,
-            None => all(&snap.changed(&ch.before, &ch.after)?).into_iter().filter(|p| ch.undone.contains(p) == again).collect(),
+            // What the change lists, and nothing else that lies between the two states. Only a list that was cut is looked up again.
+            None => (if ch.cut() { all(&snap.changed(&ch.before, &ch.after)?) } else { all(&ch.files) })
+                .into_iter()
+                .filter(|p| ch.undone.contains(p) == again)
+                .collect(),
         };
         let (from, to) = if again { (&ch.before, &ch.after) } else { (&ch.after, &ch.before) };
         let stuck = snap.carry(from, to, &paths)?;

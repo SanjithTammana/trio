@@ -140,7 +140,8 @@ class Rules(private val frame: JFrame) {
                     Trouble.Kind.PAUSED -> needs("the team is paused", "Go On")
                     Trouble.Kind.FAILED -> needs("a turn failed", "Try Again")
                     Trouble.Kind.OUT -> needs("an agent is out", "Change Agent")
-                    Trouble.Kind.LOOPING -> null
+                    Trouble.Kind.LOOPING,
+                    Trouble.Kind.WROTE -> null
                 }
             }
     }

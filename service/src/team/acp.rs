@@ -1,6 +1,7 @@
 //! An agent that speaks ACP: a process of its own, asked and answered in lines of JSON.
 
 use crate::team::choose;
+use crate::team::models;
 use crate::team::modes;
 use crate::team::seat::{Agent, Ears, Place, Session};
 use crate::team::setup;
@@ -226,7 +227,9 @@ impl Acp {
                 self.name
             ));
         }
-        Ok(Session { id, continued, model, moved, own })
+        let list = |k: &str| info["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == k || o["id"] == k);
+        let offers = models::offers(list("model").map_or(&info["models"]["availableModels"], |o| &o["options"]));
+        Ok(Session { id, continued, model, moved, own, offers })
     }
 
     /// Put the session on the mode the seat has, in the agent's own words.

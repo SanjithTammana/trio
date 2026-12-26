@@ -40,7 +40,7 @@ const main = [
   ['17-asked-and-pane', 'mode all ask', 'say ASK LINES clean up', 'until 20 git status | asks', 'click lead', 'wait 1200', 'sweep'],
   ['18-step-in-pane', 'wait 2500', 'allow', 'wait 2500', 'mode all auto', 'say FAILS look', 'wait 5000'],
   ['19-hover-card', 'over lead', 'wait 1200'],
-  ['20-mode-menu', 'out lead', 'closemenus', 'press Mode', 'wait 900'],
+  ['20-mode-menu', 'out lead', 'closemenus', 'press Mode:', 'wait 900'],
   ['21-menu-chat', 'closemenus', 'menuat ', 'wait 900'],
   ['22-menu-agent', 'closemenus', 'menuat Builder', 'wait 900'],
   ['23-sub-menu', 'closemenus', 'subbutton', 'wait 900'],
@@ -299,7 +299,7 @@ const steer = [
   ['s2-more', 'press More answers', 'wait 900'],
   ['s3-why', 'linepick Reject and Say Why…', 'wait 1200'],
   ['s4-always', 'closemenus', 'press More answers', 'wait 600', 'linepick Always Allow This Command in This Chat', 'wait 3000'],
-  ['s5-mode', 'press Mode', 'wait 900'],
+  ['s5-mode', 'press Mode:', 'wait 900'],
   ['s5b-again', 'closemenus', 'say ASK RUN npm test', 'wait 3000', 'asks'],
   [
     's6-waits',
@@ -318,6 +318,19 @@ const steer = [
   ['s9a-narrow', 'size 760 700', 'wait 1500', 'sweep'],
   ['s9b-light', 'size 1400 860', 'theme Light', 'wait 2000'],
 ];
+// Which model it runs on, editing freely, and one that writes though it may only read.
+const modes = [
+  ['m0-team-', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 6000'],
+  ['m1-before', 'press Model', 'wait 900'],
+  ['m2-models', 'closemenus', 'say MODEL?', 'wait 4000', 'press Model', 'wait 900'],
+  ['m3-picked', 'linepick Better 2', 'wait 900', 'say MODEL?', 'wait 4000', 'sweep'],
+  ['m4-modes', 'press Mode:', 'wait 900'],
+  ['m5-free', 'linepick Edit freely', 'wait 900', 'say WRITE notes.md One line of notes', 'wait 5000', 'asks', 'sweep'],
+  ['m6-wrote', 'mode all read', 'wait 900', 'say SNEAK notes.md Something else', 'wait 6000', 'sweep'],
+  ['m7-builder', 'sub Builder own:Beta', 'wait 1500', 'say @builder MODEL?', 'wait 4000', 'sweep'],
+  ['m8-narrow', 'size 760 700', 'wait 1500', 'sweep'],
+  ['m9-light', 'size 1400 860', 'theme Light', 'wait 2000'],
+];
 /** The real model, downloaded as anybody does it, and the real speech program, with a recording instead of a microphone (TRIO_SOUND). */
 const hears = [
   ['a1-asked', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 3000', 'speech setup', 'press Dictate', 'wait 1500'],
@@ -326,4 +339,4 @@ const hears = [
   ['a4-listening', `speech ${process.env.TRIO_SOUND}`, 'press Dictate', 'wait 1500'],
   ['a5-written', 'press Write it down', 'until 60 false | speaks', 'wait 300', `reads ${process.env.TRIO_SAYS}`],
 ];
-export default { main, crowd, bare, quick, speech, easy, reach, review, steer, hears };
+export default { main, crowd, bare, quick, speech, easy, reach, review, steer, modes, hears };

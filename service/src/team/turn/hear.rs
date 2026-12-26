@@ -4,6 +4,7 @@ use crate::team::hub::Hub;
 use crate::team::room::Room;
 use crate::team::seat::Ears;
 use crate::team::store::{Ask, Trouble, Wants, now};
+use crate::team::turn::free::files_of;
 use crate::team::turn::steps::{both_ends, elsewhere, ours, raw_command, seen, text_of, unwrap_shell};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -151,6 +152,10 @@ impl Room {
             if away {
                 d.away.insert(id.into());
             }
+            let files = files_of(u);
+            if !files.is_empty() {
+                d.files.entry(id.into()).or_default().extend(files);
+            }
             if let Some(c) = raw_command(u).filter(|_| runs) {
                 d.full.insert(id.into(), (true, c));
             } else if let Some(t) = u["title"].as_str()
@@ -288,7 +293,8 @@ impl Room {
         }
         let command = seen(&command);
         let always = real && !lasting && !refused;
-        if always && self.always(&command) && !self.desks[seat].stopping {
+        let known = always && self.always(&command) && !self.desks[seat].stopping;
+        if known || !lasting && !yes.is_null() && self.free_to_edit(seat, call, kind.as_deref()) {
             agent.reply(&request, json!({ "outcome": "selected", "optionId": yes }));
             return;
         }

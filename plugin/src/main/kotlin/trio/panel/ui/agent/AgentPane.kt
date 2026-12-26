@@ -12,6 +12,7 @@ import trio.panel.ui.Hint
 import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.ModeButton
+import trio.panel.ui.ModelButton
 import trio.panel.ui.Plain
 import trio.panel.ui.TrioPanel
 import trio.panel.ui.Words
@@ -43,13 +44,16 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
             tellsAll()
         }
     private val mode = ModeButton(host, handle)
+    private val model = ModelButton(host)
     private val stop = tool("Stop it", "player-stop") { host.source.stop(handle) }
     private val none = Hint()
     private val cards = CardLayout()
     private val middle = JPanel(cards).apply { isOpaque = false }
     private val term = tool("Open its terminal", "terminal-2") { host.ownTab(handle + TERMINAL) }
     val box =
-        MessageBox("Message ${called()}", "Message to ${called()}", host.source::attach) { it, back ->
+        MessageBox("Message ${called()}", "Message to ${called()}", host.source::attach, model = model.takeIf { !host.source.pretend }) {
+            it,
+            back ->
             log.latest()
             host.source.say(it, handle, back)
         }
@@ -111,6 +115,7 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         val st = s.status(a)
         box.hint = "Message ${a.name}"
         mode.show(s)
+        model.show(a)
         term.isVisible = a.terminal
         stop.isVisible = st.mood in setOf(Mood.WORKING, Mood.TALKING, Mood.ASKING) && !host.source.pretend
         icon.text = a.name

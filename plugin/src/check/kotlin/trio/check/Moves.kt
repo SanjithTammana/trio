@@ -259,7 +259,7 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
         val r = rooms.all.randomOrNull(rnd) ?: return
         val s = r.source
         val seat = s.state().seats.randomOrNull(rnd)?.handle ?: return
-        when (rnd.nextInt(16)) {
+        when (rnd.nextInt(17)) {
             in 0..5 -> {
                 report.note("say")
                 s.say((if (rnd.nextBoolean()) "@$seat " else "") + Inputs.ASKED.random(rnd))
@@ -301,6 +301,11 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
                 // One that is there, or one that never was.
                 val f = s.state().findings.randomOrNull(rnd)?.id ?: "f0"
                 if (rnd.nextBoolean()) s.fix(listOf(f, "f999")) else s.forgive(f, Inputs.TYPED.random(rnd))
+            }
+            15 -> {
+                report.note("model")
+                s.models(seat) { all -> s.model(seat, all.randomOrNull(rnd)?.key?.takeIf { rnd.nextInt(3) > 0 }) }
+                s.mode(seat.takeIf { rnd.nextBoolean() }, trio.panel.ui.Modes.all.random(rnd).key)
             }
             13 -> {
                 report.note("steer")

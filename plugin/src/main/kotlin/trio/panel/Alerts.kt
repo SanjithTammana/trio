@@ -125,7 +125,11 @@ class Alerts(private val project: Project, private val rooms: TrioRooms) {
                     out +=
                         Alert(
                             "stuck",
-                            if (it.trouble?.kind == trio.panel.data.Trouble.Kind.PAUSED) "Paused" else "Stuck",
+                            when (it.trouble?.kind) {
+                                trio.panel.data.Trouble.Kind.PAUSED -> "Paused"
+                                trio.panel.data.Trouble.Kind.WROTE -> "Changed files in Read only"
+                                else -> "Stuck"
+                            },
                             Marks.first(it.text, 200),
                             true,
                         )

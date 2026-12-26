@@ -30,6 +30,7 @@ mod files;
 mod hub;
 mod link;
 mod mcp;
+mod models;
 mod modes;
 mod place;
 mod review;

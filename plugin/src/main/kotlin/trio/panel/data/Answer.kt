@@ -114,7 +114,12 @@ private fun seat(id: String, s: JsonObject) =
         s("agent") == Engine.CLAUDE,
         s.yes("look") == true,
         s("full")?.toInt(),
+        s("model"),
+        s("on"),
     )
+
+internal fun offered(all: com.google.gson.JsonArray) =
+    all.map { it.asJsonObject }.map { Model(it("key")!!, it("name")!!, it.yes("metered") == true) }
 
 private fun task(t: JsonObject) =
     Task(

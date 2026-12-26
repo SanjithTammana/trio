@@ -105,4 +105,6 @@ pub struct Session {
     pub moved: Option<String>,
     /// The agent's own name for the mode it is in. None: it has no such setting.
     pub own: Option<String>,
+    /// The models it offers.
+    pub offers: Vec<crate::team::models::Offer>,
 }

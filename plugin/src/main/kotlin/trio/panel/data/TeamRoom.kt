@@ -155,6 +155,15 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
 
     override fun mode(seat: String?, mode: String) = send("mode", "seat" to seat, "mode" to mode)
 
+    override fun model(seat: String, key: String?) = send("model", "seat" to seat, "model" to key)
+
+    override fun models(seat: String, then: (List<Model>) -> Unit) {
+        engine.ask("models", "chat" to id, "seat" to seat).whenComplete { r, _ ->
+            val all = r?.let { runCatching { offered(it.asJsonArray) }.getOrNull() }
+            later { then(all.orEmpty()) }
+        }
+    }
+
     override fun undo(change: String, paths: List<String>?, again: Boolean) =
         send("undo", "change" to change, "paths" to paths, "again" to again) { onDisk() }
 

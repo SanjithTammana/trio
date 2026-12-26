@@ -32,7 +32,8 @@ flowchart LR
 | See what an agent does | Click it. In a chat with one agent: the list button at the top |
 | Send something again | Up, in the empty message box |
 | Attach files or pictures | Paper clip, drop them on the message box, or paste a picture |
-| Decide what agents may do | **Ask ▾** in the message box: Read only, Ask, Auto. Ctrl+Shift+O steps through |
+| Decide what agents may do | **Ask ▾** in the message box: Read only, Ask, Edit freely (changes files, asks before commands), Auto. Ctrl+Shift+O steps through |
+| Choose the model of an agent | The model's name beside the mode, in a message box that is wide enough. It is about whoever that box writes to. The list is there once the agent has run |
 | Say no and why | **⌄** beside **Reject**, *Reject and Say Why…*. The agent goes on with what you wrote |
 | Stop being asked about one command | **⌄** beside **Reject**, *Always Allow This Command in This Chat*. Take it back in **Ask ▾** |
 | Have a waiting message read at once | **Send Now** over the message box. It interrupts the agent, which still finishes what a teammate gave it |
@@ -87,13 +88,16 @@ flowchart LR
 ## Good to know
 - **Dictation** happens on your computer. The first time, Trio asks to download a speech model, once, 60 MB. It understands English, up to five minutes at a time. In Air on a phone, use the microphone of the phone's own keyboard.
 - **Bold in the list of chats** means something was said there that you have not seen yet.
-- **Read only, Ask and Auto are kept by the agent itself**, with its own settings. Trio refuses what a read-only agent asks for, and does not start one that has no such setting. An agent that may run commands can do what you can do on this computer. For work you do not trust, use the agent's own sandbox.
+- **The modes are kept by the agent itself**, with its own settings. Trio refuses what a read-only agent asks for, and does not start one that has no such setting. An agent that may run commands can do what you can do on this computer. For work you do not trust, use the agent's own sandbox.
+- **Edit freely** says yes for you to files inside the project. Trio still asks about files elsewhere, and about folders that settings and hooks live in, such as `.git`, `.claude` and `.idea`, when the agent asks Trio.
+- **An agent that writes though it may only read** is reported in the chat, and you can undo it if nobody else wrote at that time. Trio goes by the files the agent says it edited, so your own edits are never put on it. What it changes through a command it does not say, and Trio does not see.
+- **Models that cost extra** stand last in the list and say so. Trio never picks one for you.
 - **Undo covers what changed in the folder during a turn.** If you edited files yourself in that time, take back single files.
 - **Taking over:** only agents you ticked ever take over. The new one sees the task, the files and what was done so far, so its company sees that too. A reviewer is never replaced by an agent that wrote the work. With nobody ticked, the seat waits until its usage is back.
 - **The card shows what Trio recorded, not what agents say.** It knows the usual test commands (pytest, unittest, cargo test, npm test and so on); tests run another way are not on it. Tests that ran before the last edit are marked.
 - **Alerts** are in Settings > Notifications > Trio.
 - **Always allow** holds for the very same command, word for word, in the usual folder, and in this chat only. What a script does can change while its command stays the same. Not every agent shows the command it will run; then you can only allow it once.
-- A new mode holds from the agent's next turn on; Read only is kept by Trio at once.
+- A new mode or model holds from the agent's next turn on; Read only is kept by Trio at once.
 - One agent at a time changes files in a folder. The others wait or read.
 - **Claude Code on a Pro or Max plan:** Trio types messages into your own Claude Code, also those of other agents. Anthropic's published rules do not name that case; for tools like this they prefer an API key.
 - Dollars are what agents report. Codex and Claude Code in its terminal report none; the turn limit always works.

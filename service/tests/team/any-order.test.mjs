@@ -26,7 +26,17 @@ function dice(seed) {
 
 /** Every step has a number of its own, so it does the same when the others around it are left out. */
 const pick = (list, n) => list[Math.floor(n * list.length)];
-const SAY = ['WRITE a.txt', 'WRITE b.txt', 'ASK', 'hello', 'SLOW', 'GIVE builder: WRITE c.txt x', 'GIVE tester: TEST ok pytest -q', 'LOUD'];
+const SAY = [
+  'WRITE a.txt',
+  'WRITE b.txt',
+  'ASK',
+  'hello',
+  'SLOW',
+  'GIVE builder: WRITE c.txt x',
+  'GIVE tester: TEST ok pytest -q',
+  'LOUD',
+  'SNEAK d.txt x',
+];
 /** Works, is out of usage, or does not start at all. */
 const KINDS = ['', ' fresh', ' spent', ' broken'];
 const DO = {
@@ -37,8 +47,9 @@ const DO = {
   accept: (chat, c, n) => op('accept', { chat, finish: pick(c.finishes, n)?.id ?? 'none' }),
   stop: (chat) => op('stop', { chat }),
   stopOne: (chat, c, n) => op('stop', { chat, seat: pick(c.seats, n).handle }),
-  mode: (chat, c, n) => op('mode', { chat, seat: pick(c.seats, n).handle, mode: pick(['ask', 'auto', 'read'], (n * 31) % 1) }),
-  add: (chat, c, n) => op('add', { chat, role: 'Tester', agent: FAKE + pick(KINDS, n), mode: pick(['ask', 'auto', 'read'], (n * 31) % 1) }),
+  mode: (chat, c, n) => op('mode', { chat, seat: pick(c.seats, n).handle, mode: pick(['ask', 'edit', 'auto', 'read'], (n * 31) % 1) }),
+  add: (chat, c, n) =>
+    op('add', { chat, role: 'Tester', agent: FAKE + pick(KINDS, n), mode: pick(['ask', 'edit', 'auto', 'read'], (n * 31) % 1) }),
   switch: (chat, c, n) => op('switch', { chat, seat: pick(c.seats, n).handle, agent: FAKE + pick(KINDS, (n * 17) % 1) }),
   next: (chat, c, n) => op('next', { chat, agents: n < 0.5 ? [] : [FAKE + ' fresh', FAKE + ' spent'] }),
   remove: (chat, c, n) => op('remove', { chat, seat: pick(c.seats, n).handle }),
@@ -48,6 +59,8 @@ const DO = {
   back: (chat, c, n) => op('take_back', { chat, task: pick(c.tasks.slice(-3), n)?.id ?? 'none' }),
   always: (chat, c, n) => op('answer', { chat, ask: pick(c.asks, n)?.id ?? 'none', always: true }),
   reject: (chat, c, n) => op('reject', { chat, ask: pick(c.asks.slice(-2), n)?.id ?? 'none', why: 'hello instead' }),
+  model: (chat, c, n) =>
+    op('model', { chat, seat: pick(c.seats, n).handle, model: pick(['cheap-1', 'better-2', undefined], (n * 31) % 1) }),
   askAgain: (chat) => op('ask_again', { chat }),
   wait: (chat, c, n) => sleep(n * 900),
 };
