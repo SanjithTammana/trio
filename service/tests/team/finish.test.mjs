@@ -57,6 +57,16 @@ await test(async () => {
     names.every((n) => on(n)?.tests.some((t) => t.command.endsWith(n) && t.ok === false)),
     cards.map((c) => [c.files.map((x) => x.path), c.tests]),
   );
+  // A test counts until something is edited after it. Looking around is no edit.
+  for (const [then, old] of [
+    ['git status', false],
+    ['echo x > other.txt', true],
+  ]) {
+    const n = (await get(chat)).chat.finishes.length + 1;
+    await op('say', { chat, text: `WRITE n${n}.txt x TEST ok pytest THEN ${then}` });
+    const t = (await finish(chat, n))?.chat.finishes.at(-1).tests;
+    check(`after "${then}" the test is ${old ? 'old' : 'still good'}`, t?.length === 1 && t[0].ok && t[0].old === old, t);
+  }
   fs.writeFileSync(path.join(d, 'b.txt'), 'mine\n');
   check(
     'undo never overwrites what you edited',

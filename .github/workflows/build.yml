@@ -79,7 +79,11 @@ jobs:
         run: |
           end=""; [[ "$RUNNER_OS" == Windows ]] && end=".exe"
           gh release download --repo "$GITHUB_REPOSITORY" --pattern 'trio-panel-*.zip' --output old.zip
-          unzip -qjo old.zip "*/bin/${{ matrix.kind }}/trio$end" -d old && chmod +x "old/trio$end"
+          mkdir old
+          program="*/bin/${{ matrix.kind }}/trio$end"
+          # Windows brings no unzip, but its tar reads zip files.
+          if [[ "$RUNNER_OS" == Windows ]]; then "$SYSTEMROOT/System32/tar.exe" -xf old.zip -C old --strip-components=3 "$program"; else unzip -qj old.zip "$program" -d old; fi
+          chmod +x "old/trio$end"
           TRIO_OLD="$PWD/old/trio$end" node tests/run.mjs "target/${{ matrix.target }}/release/trio$end" update
       # Speech to text, a small program around whisper.cpp. Its C++ part is built here too.
       - name: What the speech program needs to be built

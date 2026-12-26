@@ -129,7 +129,7 @@ async function turn(text) {
     say(yes ? 'Removed it.' : 'You said no.');
     return 'end_turn';
   }
-  const test = /TEST (\w+) (.*)/.exec(last);
+  const test = /TEST (\w+) (.*?)(?: THEN (.*))?$/m.exec(last);
   if (test) {
     update({ sessionUpdate: 'tool_call', toolCallId: 't' + next, title: test[2], kind: 'execute', status: 'in_progress' });
     update({
@@ -148,6 +148,11 @@ async function turn(text) {
         },
       ],
     });
+    // Another command after the tests, a moment later.
+    if (test[3]) {
+      await sleep(30);
+      update({ sessionUpdate: 'tool_call', toolCallId: 'u' + next, title: test[3], kind: 'execute', status: 'completed' });
+    }
   }
   const remove = /REMOVE (\S+)/.exec(last);
   if (remove) {
