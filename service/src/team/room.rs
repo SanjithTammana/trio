@@ -237,8 +237,10 @@ impl Room {
         d.seen = None;
         (d.working, d.stopping, d.redirected, d.out, d.told) = (true, false, false, None, false);
         (d.trouble, d.full, d.away) = Default::default();
+        // What it reads in one turn has one beginning.
+        let at = now();
         for t in self.chat.tasks.iter_mut().filter(|t| notes.iter().any(|n| n.task == t.id)) {
-            t.started = Some(now());
+            t.started = Some(at);
         }
         let text = notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join("\n\n");
         self.line(seat, "start", |l| l.text = text);

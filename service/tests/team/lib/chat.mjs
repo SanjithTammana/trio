@@ -19,7 +19,8 @@ export async function rests(chat) {
     if (g.settled && !g.working.length) return g;
     const now = JSON.stringify([g.rev, g.working, g.chat.tasks.length]);
     if (now !== last) [last, at] = [now, Date.now()];
-    else if (Date.now() - at > 20_000) return null;
+    // Starting an agent can take twenty seconds on a busy computer.
+    else if (Date.now() - at > 45_000) return null;
   }
   return null;
 }

@@ -68,7 +68,8 @@ function wrong({ chat: c, working, settled }) {
     if (t.ended && t.started && t.ended < t.started) return 'a turn ended before it began: ' + t.id;
     if (!t.ended && !seats.includes(t.seat)) return `a turn of ${t.seat}, who is gone, never ends`;
   }
-  const runs = c.tasks.filter((t) => t.started && !t.ended).map((t) => t.seat);
+  // Several messages can be read in one turn. Then they have the same beginning.
+  const runs = [...new Set(c.tasks.filter((t) => t.started && !t.ended).map((t) => t.seat + ' ' + t.started))].map((t) => t.split(' ')[0]);
   if (new Set(runs).size < runs.length) return 'one agent has two turns at once: ' + runs;
   for (const a of c.asks) if (!a.answered && !working.includes(a.seat)) return `a question of ${a.seat}, who does not work, still waits`;
   const changes = c.changes.map((x) => x.id);
