@@ -240,6 +240,58 @@ const reach = [
   ['r9a-closed', 'layout agents', 'click lead', 'wait 900', 'focused Message', 'click lead', 'wait 900', 'focused Message'],
   ['r9b-one-again', 'layout agents', 'new own:Alpha', 'wait 3000', 'boxes', 'reads What should', 'tabs'],
 ];
+const report = (file, line, level, title, why, fix) => `USE report_finding ${JSON.stringify({ file, line, level, title, why, fix })}`;
+// What a reviewer found: on the card, opened, sent to be fixed, not a problem, and fixed.
+const review = [
+  ['v0-team-', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 6000'],
+  ['v0a-builder-', 'sub Builder own:Beta', 'wait 1500', 'mode all auto'],
+  [
+    'v1-nobody',
+    'say @builder WRITE src/price.py def total(items):|    return sum(items) / len(items)|def tax(x):|    return x * 0.0825|',
+    told('Wrote'),
+    'wait 3500',
+  ],
+  [
+    'v2-found',
+    'sub Reviewer own:Alpha',
+    'wait 2000',
+    `say @reviewer USE what_changed {} ${[
+      report(
+        'src/price.py',
+        2,
+        'must',
+        'Divides by zero when the list is empty',
+        'An empty cart gives items = [], so len(items) is 0 and the page breaks.',
+        'Return 0 when there are no items.',
+      ),
+      report(
+        'src/price.py',
+        4,
+        'should',
+        'Money as a decimal fraction',
+        'Amounts are in cents everywhere else, so this rounds differently from the bill.',
+        'Work in cents and round once at the end.',
+      ),
+      report('src/price.py', 1, 'small', 'The name says too little', 'It is an average, not a total.', ''),
+      report('src/price.py', 3, 'small', 'No type on x', '', ''),
+    ].join(' ')} THEN Two things to fix before this goes out, and two small ones.`,
+    'until 40 Two things | said',
+    'wait 3000',
+    'sweep',
+  ],
+  ['v3-open', 'presslabel Divides by zero', 'wait 1200', 'sweep'],
+  ['v4-shown', 'press Show', 'wait 3000'],
+  ['v5-why', 'tab ', 'wait 1200', 'press Not a Problem…', 'wait 1200', 'sweep'],
+  ['v6-not', 'press Cancel', 'wait 600', 'presslabel Divides by zero', 'wait 500', 'presslabel 2 small', 'wait 900', 'sweep'],
+  ['v7-narrow', 'presslabel Money', 'size 760 700', 'wait 1500', 'sweep'],
+  ['v8-light', 'size 1400 860', 'theme Light', 'wait 2000'],
+  ['v9-sent', 'theme Dark', 'press Fix It', 'wait 5000', 'sweep'],
+  ['v9a-not-changed', 'presslabel Divides by zero', 'wait 900', 'sweep'],
+  ['v9a-review-', 'say @builder WRITE src/price.py def total(items):|    return sum(items) / max(1, len(items))|', 'wait 5000'],
+  ['v9a-reviewing', 'press Review', 'wait 250'],
+  ['v9b-reviewed', 'wait 6000'],
+  ['v9c-accepted', 'press Accept', 'wait 1500'],
+];
 /** The real model, downloaded as anybody does it, and the real speech program, with a recording instead of a microphone (TRIO_SOUND). */
 const hears = [
   ['a1-asked', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 3000', 'speech setup', 'press Dictate', 'wait 1500'],
@@ -248,4 +300,4 @@ const hears = [
   ['a4-listening', `speech ${process.env.TRIO_SOUND}`, 'press Dictate', 'wait 1500'],
   ['a5-written', 'press Write it down', 'until 60 false | speaks', 'wait 300', `reads ${process.env.TRIO_SAYS}`],
 ];
-export default { main, crowd, bare, quick, speech, easy, reach, hears };
+export default { main, crowd, bare, quick, speech, easy, reach, review, hears };

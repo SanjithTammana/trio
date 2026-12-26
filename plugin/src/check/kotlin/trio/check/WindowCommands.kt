@@ -45,6 +45,15 @@ internal object WindowCommands : Commands {
                 SwingUtilities.invokeLater { b.firstOrNull()?.doClick() }
                 "${b.size} found"
             }
+            // A text that is there to be clicked.
+            "presslabel" -> {
+                val l =
+                    UIUtil.findComponentsOfType(WindowManager.getInstance().getFrame(p)!!.rootPane, JLabel::class.java).firstOrNull {
+                        it.isShowing && it.mouseListeners.isNotEmpty() && it.text.orEmpty().startsWith(rest)
+                    }
+                l?.let { mouse(it, MouseEvent.MOUSE_CLICKED, 1) }
+                if (l == null) "FAILED not there: $rest" else "ok"
+            }
             "tab" -> {
                 rooms.open(room, rest.ifEmpty { null })
                 "ok"

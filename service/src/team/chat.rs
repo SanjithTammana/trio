@@ -41,6 +41,12 @@ pub struct Chat {
     /// What the team handed over each time it was done.
     #[serde(default)]
     pub finishes: Vec<crate::team::turn::finish::Finish>,
+    /// Problems that were found in the work.
+    #[serde(default)]
+    pub findings: Vec<crate::team::review::find::Finding>,
+    /// The last change a reviewer has seen.
+    #[serde(default)]
+    pub reviewed: Option<String>,
 }
 
 /// A Git worktree of the project that belongs to one chat.

@@ -167,6 +167,14 @@ async function turn(text) {
     say('Wrote them');
     return 'end_turn';
   }
+  // Uses Trio's own tools, one after another, and says what each answered.
+  const uses = [...last.matchAll(/USE (\w+) (\{.*?\})(?=\s+USE |\s+THEN |\s*$)/gm)];
+  if (uses.length) {
+    const got = [];
+    for (const [, name, args] of uses) got.push(await tools(name, JSON.parse(args)));
+    if (!/ THEN SILENCE$/.test(last)) say(/ THEN (.*)$/.exec(last)?.[1] ?? got.join('\n====\n'));
+    return 'end_turn';
+  }
   const write = /WRITE (\S+) (.*)/.exec(last);
   if (write) {
     if (mode === 'plan' || mode === 'default') {

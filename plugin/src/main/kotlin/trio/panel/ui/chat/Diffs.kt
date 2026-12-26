@@ -8,6 +8,8 @@ import com.intellij.diff.chains.DiffRequestProducerException
 import com.intellij.diff.chains.SimpleDiffRequestChain
 import com.intellij.diff.requests.DiffRequest
 import com.intellij.diff.requests.SimpleDiffRequest
+import com.intellij.diff.util.DiffUserDataKeys
+import com.intellij.diff.util.Side
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.WriteIntentReadAction
@@ -15,6 +17,7 @@ import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Pair
 import com.intellij.openapi.util.UserDataHolder
 import java.awt.*
 import java.awt.event.MouseAdapter
@@ -24,8 +27,8 @@ import trio.panel.data.*
 
 /** Before and after, in the IDE's own diff window, with all files of the change to step through. */
 object Diffs {
-    fun show(project: Project, source: RoomSource, change: String, files: List<Changed>, at: Int, after: String) {
-        val all = files.map { f ->
+    fun show(project: Project, source: RoomSource, change: String, files: List<Changed>, at: Int, after: String, line: Int = 0) {
+        val all = files.mapIndexed { i, f ->
             object : DiffRequestProducer {
                 override fun getName() = f.path
 
@@ -39,7 +42,9 @@ object Diffs {
                     val type = FileTypeManager.getInstance().getFileTypeByFileName(f.path.substringAfterLast('/'))
                     val make = DiffContentFactory.getInstance()
                     fun side(t: String?) = if (t == null) make.createEmpty() else make.create(project, t, type)
-                    return SimpleDiffRequest(f.path, side(a), side(b), "Before", after)
+                    return SimpleDiffRequest(f.path, side(a), side(b), "Before", after).apply {
+                        if (i == at && line > 0) putUserData(DiffUserDataKeys.SCROLL_TO_LINE, Pair.create(Side.RIGHT, line - 1))
+                    }
                 }
             }
         }

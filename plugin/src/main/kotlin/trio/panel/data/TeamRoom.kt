@@ -126,6 +126,12 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
 
     override fun undoFinish(finish: String) = send("undo_finish", "finish" to finish) { onDisk() }
 
+    override fun haveReviewed(failed: () -> Unit) = send("have_reviewed", failed = failed)
+
+    override fun fix(findings: List<String>) = send("fix", "findings" to findings)
+
+    override fun forgive(finding: String, why: String) = send("forgive", "finding" to finding, "why" to why)
+
     override fun answer(askId: String, allow: Boolean) = send("answer", "ask" to askId, "allow" to allow)
 
     override fun add(role: String, under: String?, agent: String?, then: (String) -> Unit) =

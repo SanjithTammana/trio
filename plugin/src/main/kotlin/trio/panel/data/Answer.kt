@@ -10,6 +10,8 @@ internal data class Lists(
     val asks: List<Ask> = emptyList(),
     val changes: List<Change> = emptyList(),
     val finishes: List<Finish> = emptyList(),
+    /** With the settled ones as null, so that each keeps its place in the list. */
+    val findings: List<Finding?> = emptyList(),
 )
 
 /** What the service said about a chat. [part] is its number: with it the next answer has only what is different. */
@@ -51,6 +53,7 @@ internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
             kept(before.asks, r, "asks", ::ask),
             kept(before.changes, r, "changes", ::change),
             kept(before.finishes, r, "finishes", ::finish),
+            kept(before.findings, r, "findings", ::finding),
         )
     val seats = c.list("seats").map { seat(id, it) }
     val works = r["working"].asJsonArray.map { it.asString }.toSet()
@@ -86,6 +89,7 @@ internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
             c["cost"].asJsonObject["spent"].asDouble,
             c["stand_ins"].asJsonArray.map { it.asString },
             lists.finishes,
+            lists.findings.filterNotNull().sortedBy { it.level },
             r["settled"].asBoolean,
         )
     return Answer(r["part"]?.asLong ?: 0, r["rev"].asLong, c("title")!!, state, lists, lines, works.isNotEmpty())
@@ -168,6 +172,23 @@ private fun finish(f: JsonObject) =
         f.at("review")?.let { Reviewed(it("seat")!!, it("words")!!, it.yes("same") == true) },
         f.yes("accepted") == true,
     )
+
+private fun finding(f: JsonObject): Finding? {
+    val state = f("state")
+    if (state != "open" && state != "sent") return null
+    return Finding(
+        f("id")!!,
+        f("seat")!!,
+        f("path")!!,
+        f["line"].asInt,
+        Finding.Level.entries.firstOrNull { it.name.equals(f("level"), true) } ?: Finding.Level.SHOULD,
+        f("title")!!,
+        f("why").orEmpty(),
+        f("fix").orEmpty(),
+        f("note").orEmpty(),
+        state == "sent",
+    )
+}
 
 internal fun files(x: JsonObject) = x.list("files").map { f -> Changed(f("path")!!, f("how")!!, f("add")?.toInt(), f("del")?.toInt()) }
 

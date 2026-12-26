@@ -37,6 +37,38 @@ fn list() -> Value {
             json!(["role", "why"]),
             false
         ),
+        tool(
+            "what_changed",
+            "For a review: the changes nobody has reviewed yet, this project's rules, and what was found before.",
+            json!({
+                "file": text("Only the changes in this file"),
+                "all": { "type": "boolean", "description": "Also what was reviewed before" },
+            }),
+            json!([]),
+            true
+        ),
+        tool(
+            "report_finding",
+            "Report one real problem in the changes. The person sees it on the card of the finished work.",
+            json!({
+                "file": text("Its path, as `what_changed` has it"),
+                "line": { "type": "integer", "description": "The changed line that causes it. Leave out when it is about the whole file" },
+                "end_line": { "type": "integer", "description": "The last line, when it is several" },
+                "level": { "type": "string", "enum": ["must", "should", "small"], "description": "must: wrong results, a crash, lost data, a way in. should: will cause trouble. small: the rest" },
+                "title": text("What is wrong, in a few plain words"),
+                "why": text("When it happens and what goes wrong then"),
+                "fix": text("How to fix it"),
+            }),
+            json!(["file", "level", "title", "why"]),
+            false
+        ),
+        tool(
+            "judge_finding",
+            "Say whether a problem that was found before is fixed now.",
+            json!({ "id": text("e.g. f12"), "fixed": { "type": "boolean" }, "note": text("What you saw, in one sentence") }),
+            json!(["id", "fixed"]),
+            false
+        ),
     ])
 }
 
@@ -51,6 +83,12 @@ fn call(chat: &str, seat: &str, p: &Value) -> Result<String, String> {
     let request = match p["name"].as_str().unwrap_or("") {
         "team" => json!({ "op": "team", "chat": chat }),
         "read_chat" => json!({ "op": "read", "chat": chat, "seat": a["seat"] }),
+        "what_changed" => json!({ "op": "what_changed", "chat": chat, "file": a["file"], "all": a["all"] }),
+        "report_finding" | "judge_finding" => {
+            let mut m = if a.is_object() { a.clone() } else { json!({}) };
+            m["op"] = json!(if p["name"] == "judge_finding" { "judge" } else { "report" });
+            m
+        }
         "give_task" => {
             json!({ "op": "give", "chat": chat, "from": seat, "to": a["to"].as_str().map(|t| t.trim_start_matches('@').to_lowercase()), "text": a["task"] })
         }

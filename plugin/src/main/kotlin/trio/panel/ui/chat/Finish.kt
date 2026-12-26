@@ -23,6 +23,10 @@ data class Done(
     val copy: Boolean,
     /** The team finished something else since. */
     val old: Boolean = false,
+    /** What is open. */
+    val findings: List<Finding> = emptyList(),
+    /** Somebody reviews it right now. */
+    val looks: Boolean = false,
 )
 
 /** What the team hands over: what changed, what was tested, who looked at it, and your answer to it. */
@@ -88,7 +92,8 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                         ),
                     )
                     val r = f.review
-                    if (r == null) add(fact("point", "Nobody reviewed it", ""))
+                    if (d.looks) add(fact("point", "It is being reviewed", ""))
+                    else if (r == null) add(fact("point", "Nobody reviewed it", ""))
                     else
                         add(
                             fact(
@@ -98,16 +103,32 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                                 r.words,
                             ),
                         )
+                    if (d.findings.isNotEmpty()) add(Findings(host, f, d.findings))
                 },
             )
             box.add(
                 Flow().apply {
+                    // The worst first. The rest you can have fixed one by one, or all at once when nothing worse is left.
+                    val left = d.findings.filter { !it.sent }
+                    val bad = left.filter { it.level == Finding.Level.MUST }.ifEmpty { left.filter { it.level != Finding.Level.SMALL } }
+                    if (bad.isNotEmpty())
+                        add(
+                            JButton(if (bad.size == 1) "Fix It" else "Fix ${bad.size}").apply {
+                                isOpaque = false
+                                toolTipText = tip(bad.joinToString("\n") { it.title })
+                                addActionListener {
+                                    isEnabled = false
+                                    host.source.fix(bad.map { it.id })
+                                }
+                                main()
+                            },
+                        )
                     if (d.copy)
                         add(
                             JButton("Put into Project…").apply {
                                 isOpaque = false
                                 addActionListener { host.bring() }
-                                main()
+                                if (bad.isEmpty()) main()
                             },
                         )
                     else
@@ -115,7 +136,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                             JButton("Accept").apply {
                                 isOpaque = false
                                 addActionListener { host.source.accept(f.id) }
-                                main()
+                                if (bad.isEmpty()) main()
                             },
                         )
                     add(
@@ -124,6 +145,17 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                             addActionListener { see() }
                         },
                     )
+                    if (!d.looks && f.review == null)
+                        add(
+                            JButton("Review").apply {
+                                isOpaque = false
+                                toolTipText = "A reviewer looks for mistakes. If the team has none, one joins that only reads."
+                                addActionListener {
+                                    isEnabled = false
+                                    host.source.haveReviewed { isEnabled = true }
+                                }
+                            },
+                        )
                     add(
                         JButton("Undo All").apply {
                             isOpaque = false
@@ -154,11 +186,13 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
     }
 
     private fun fact(icon: String, what: String, detail: String, mono: Boolean = false, bad: Boolean = false) =
-        JPanel(BorderLayout(px(10), 0)).apply {
+        Beside(px(10)).apply {
             isOpaque = false
             add(
-                Plain(what, Mark(icon, 16, if (bad) Look.ask else null), SwingConstants.LEFT).apply { if (bad) foreground = Look.ask },
-                BorderLayout.WEST,
+                Plain(what, Mark(icon, 16, if (bad) Look.ask else null), SwingConstants.LEFT).apply {
+                    if (bad) foreground = Look.ask
+                    tellsAll()
+                },
             )
             add(
                 Plain(Marks.first(detail, 160)).apply {
@@ -169,4 +203,21 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                 },
             )
         }
+}
+
+/** Two texts in a line: the second gets what the first leaves, and the first is cut only where it alone is too long. */
+private class Beside(private val gap: Int) : JPanel(null) {
+    init {
+        isOpaque = false
+    }
+
+    override fun getPreferredSize() =
+        Dimension(components.sumOf { it.preferredSize.width } + gap, components.maxOfOrNull { it.preferredSize.height } ?: 0)
+
+    override fun doLayout() {
+        val (a, b) = components
+        val w = minOf(a.preferredSize.width, width)
+        a.setBounds(0, 0, w, height)
+        b.setBounds(w + gap, 0, maxOf(0, width - w - gap), height)
+    }
 }

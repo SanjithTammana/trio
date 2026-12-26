@@ -49,7 +49,10 @@ impl Marks {
     pub(crate) fn before(hub: &Hub, chat: &str, seat: &str) -> Self {
         let Some(c) = hub.chat(chat).filter(|c| c.seat(seat).is_some_and(|s| s.mode != modes::READ)) else { return Self(None) };
         match Snap::of(&c.cwd, c.place()).and_then(|s| s.save().map(|t| (s, t))) {
-            Ok(m) => Self(Some(m)),
+            Ok(m) => {
+                hub.with(chat, |r| r.desks.get_mut(seat).map(|d| d.mark = Some(m.1.clone())));
+                Self(Some(m))
+            }
             Err(why) => {
                 off(hub, chat, &why);
                 Self(None)
@@ -59,15 +62,21 @@ impl Marks {
 
     pub(crate) fn after(self, hub: &Hub, chat: &str, seat: &str) {
         let Some((snap, before)) = self.0 else { return };
-        let (after, files) = match snap.save().and_then(|t| snap.changed(&before, &t).map(|f| (t, f))) {
-            Ok(x) => x,
-            Err(why) => return off(hub, chat, &why),
-        };
-        if !files.is_empty() {
-            hub.with(chat, |r| {
+        let found = snap.save().and_then(|t| snap.changed(&before, &t).map(|f| (t, f)));
+        // The mark goes as the change comes: a review in between misses neither.
+        hub.with(chat, |r| {
+            if let Some(d) = r.desks.get_mut(seat) {
+                d.mark = None;
+            }
+            if let Ok((after, files)) = &found
+                && !files.is_empty()
+            {
                 r.unasked(seat);
-                r.changed(seat, before, after, files, r.chat.copy.is_none());
-            });
+                r.changed(seat, before, after.clone(), files.clone(), r.chat.copy.is_none());
+            }
+        });
+        if let Err(why) = found {
+            off(hub, chat, &why);
         }
     }
 }
@@ -92,6 +101,14 @@ impl Room {
         });
         self.rev += 1;
         self.touch();
+    }
+
+    /// These files were taken back, and with them what was found there, unless another change still stands.
+    fn gone(&mut self, paths: &[String]) {
+        let still =
+            |p: &String| self.chat.changes.iter().any(|c| c.seat != "you" && !c.undone.contains(p) && c.files.iter().any(|f| f.path == *p));
+        let gone: Vec<String> = paths.iter().filter(|p| !still(p)).cloned().collect();
+        self.chat.close_findings(|f| gone.contains(&f.path));
     }
 
     /// Which agent made a change, also when another one sits there now.
@@ -184,6 +201,9 @@ impl Hub {
                     x.undone.extend(paths.iter().cloned());
                 }
             }
+            if !again {
+                r.gone(&paths);
+            }
             // Said, so that the agents know too.
             let what = if again { "put back" } else { "took back" };
             let of = if ch.seat == "you" { "that went into the project".into() } else { format!("{name} changed") };
@@ -228,11 +248,11 @@ impl Hub {
         Ok(json!({ "before": text(snap.file(&from, path)?)?, "after": text(snap.file(&to, path)?)? }))
     }
 
-    /// What the person can type instead of clicking, e.g. on a phone: `/changes`, `/undo` and `/apply`.
+    /// What the person can type instead of clicking, e.g. on a phone: `/changes`, `/undo`, `/review` and `/apply`.
     /// `/apply` only asks; the project changes when they answer yes.
     pub(crate) fn order(self: &Arc<Self>, chat: &str, text: &str) -> Option<Result<String, String>> {
         let what = match text {
-            "/changes" | "/undo" | "/apply" => text,
+            "/changes" | "/undo" | "/apply" | "/review" => text,
             _ => return None,
         };
         let said = self.with(chat, |r| r.say(None, None, what))?;
@@ -255,6 +275,8 @@ impl Hub {
                 .join("\n")
         };
         let answer = match what {
+            // It says itself whom it asked.
+            "/review" => self.have_reviewed(chat).err().unwrap_or_default(),
             "/undo" => {
                 let last = self.chat(chat)?.changes.iter().rev().find(|c| c.stands()).map(|c| c.id.clone());
                 match last {

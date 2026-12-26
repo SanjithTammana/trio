@@ -99,6 +99,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
             else
                 listOfNotNull(
                     Word("/changes", "What the last change did"),
+                    Word("/review", "Has the work reviewed"),
                     Word("/undo", "Takes back the last change"),
                     Word("/apply", "Puts the copy into your project").takeIf { host.state.copy != null },
                 )
@@ -127,15 +128,27 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
         aim(s)
         val last = s.finishes.lastOrNull()?.id
         val changes = s.changes.associateBy { it.id }
+        // Reviewed after it was done, the card comes again under the review. Above it nobody would see what was found.
+        val looked = s.tasks.filter { s.seat(it.seat)?.role == "review" }.mapNotNull { it.endedAt }.maxOrNull()
         val all: List<Any> =
             if (s.changes.isEmpty()) s.chat
             else
                 (s.chat.map { it.at to it } +
                         s.changes.map { it.at to it } +
-                        s.finishes.map { it.at to Done(it, undone(changes, it), s.copy != null, it.id != last) })
+                        s.finishes.map {
+                            (if (it.id == last && looked != null) maxOf(it.at, looked) else it.at) to
+                                finished(s, it, undone(changes, it), it.id != last)
+                        })
                     .sortedBy { it.first }
                     .map { it.second }
         log.show(all)
+    }
+
+    /** What was found belongs to the last card, whoever found it and when. */
+    private fun finished(s: RoomState, f: Finish, undone: Boolean, old: Boolean): Done {
+        if (old || undone || f.accepted) return Done(f, undone, s.copy != null, old)
+        val looks = s.tasks.any { it.endedAt == null && s.seat(it.seat)?.role == "review" }
+        return Done(f, false, s.copy != null, false, s.findings, looks)
     }
 
     private fun undone(changes: Map<String, Change>, f: Finish) =

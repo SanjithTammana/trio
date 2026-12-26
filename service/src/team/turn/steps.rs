@@ -30,7 +30,9 @@ pub(crate) fn ours(call: &Value) -> Option<(&'static str, &Value)> {
     let server = raw["server"].as_str().or_else(|| raw["ServerName"].as_str())?;
     let tool = raw["tool"].as_str().or_else(|| raw["ToolName"].as_str())?;
     let args = if raw["arguments"].is_object() { &raw["arguments"] } else { &raw["Arguments"] };
-    let name = ["team", "give_task", "read_chat", "add_teammate"].into_iter().find(|t| *t == tool)?;
+    let name = ["team", "give_task", "read_chat", "add_teammate", "what_changed", "report_finding", "judge_finding"]
+        .into_iter()
+        .find(|t| *t == tool)?;
     (server == "trio").then_some((name, args))
 }
 

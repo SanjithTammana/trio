@@ -213,7 +213,7 @@ fn greet(s: TcpStream, token: &str) -> std::io::Result<(TcpStream, BufReader<Tcp
 /// A request of an agent's own, held to its chat and seat whatever it says.
 fn own(line: &str, kind: &str, hello: &Value) -> Option<Value> {
     let mut m = serde_json::from_str::<Value>(line).ok().filter(Value::is_object)?;
-    let may: &[&str] = if kind == "hook" { &["hook"] } else { &["team", "read", "give", "propose"] };
+    let may: &[&str] = if kind == "hook" { &["hook"] } else { &["team", "read", "give", "propose", "what_changed", "report", "judge"] };
     if !may.contains(&m["op"].as_str().unwrap_or("")) {
         return None;
     }
@@ -266,6 +266,7 @@ fn one(s: TcpStream, lines: BufReader<TcpStream>, hello: &Value, hub: &Arc<Hub>)
                                         | "try_tool"
                                         | "review"
                                         | "sides"
+                                        | "have_reviewed"
                                         | "apply"
                                         | "undo"
                                         | "undo_finish"

@@ -2,6 +2,7 @@
 //! and who looked at it. Taken from what Trio recorded, never from what an agent says about itself.
 
 use crate::team::hub::Hub;
+use crate::team::review::{hunks, reviews, rules, scope};
 use crate::team::room::Room;
 use crate::team::saved::snap::{File, Snap};
 use crate::team::store::{Chat, Line, now};
@@ -109,10 +110,6 @@ fn tests(lines: &[&Line], from: i64, changed: i64) -> Vec<Test> {
     out
 }
 
-fn reviews(role: &str) -> bool {
-    role.to_lowercase().contains("review")
-}
-
 impl Chat {
     /// Chats from before `since` was kept go by the last request.
     pub(crate) fn owed_since(&self) -> i64 {
@@ -213,6 +210,13 @@ pub(crate) fn words(c: &Chat, f: &Finish) -> String {
     out = out.trim_end().to_string();
     out +=
         &f.review.as_ref().map_or("\n\nNobody reviewed it.".to_string(), |r| format!("\n\n{} reviewed it: {}", c.name(&r.seat), r.words));
+    let open = c.open_findings();
+    if !open.is_empty() {
+        out += &format!("\n\n**Found: {}**", open.len());
+        for f in open.iter().take(8) {
+            out += &format!("\n- `{}`: {}", f.place(), f.title);
+        }
+    }
     out + if c.copy.is_some() { "\n\n`/apply` puts it into your project." } else { "\n\n`/undo` takes back the last turn." }
 }
 
@@ -265,6 +269,14 @@ impl Hub {
                 all.rev().collect::<std::collections::BTreeMap<_, _>>().into_values().collect()
             }
         };
+        let look = scope::diff(&c, place, &first.before, &last.after, &files).map(|d| hunks::read(&d)).unwrap_or_default();
+        let before: Vec<String> = self.with(chat, |r| r.scanned_before()).unwrap_or_default();
+        let before: Vec<String> = before.into_iter().filter(|p| files.iter().any(|f| f.path == *p)).collect();
+        let now =
+            if before.is_empty() { Ok(Default::default()) } else { Snap::of(&c.cwd, place).and_then(|s| s.files(&last.after, &before)) };
+        // One that is gone has nothing in it any more.
+        let whole = now.map(|now| before.iter().map(|p| (p.clone(), hunks::numbered(now.get(p).map_or(&[], Vec::as_slice)))).collect());
+        let forgiven = rules::forgiven(&c.cwd);
         self.with(chat, |r| {
             // Somebody began again: the end of that turn comes here too.
             if !r.over() {
@@ -278,6 +290,7 @@ impl Hub {
                 r.chat.since = last.at + 1;
             } else if let Some(mut f) = r.finish(files) {
                 f.id = r.chat.id_for("f");
+                r.scanned(&look, &whole.unwrap_or_default(), &forgiven);
                 r.chat.finishes.push(f);
             }
             true
@@ -288,6 +301,8 @@ impl Hub {
     pub fn accept(&self, chat: &str, id: &str) -> Result<(), String> {
         self.with(chat, |r| {
             r.chat.finishes.iter_mut().find(|f| f.id == id).ok_or("That is gone")?.accepted = true;
+            // You take it as it is.
+            r.chat.close_findings(|_| true);
             r.rev += 1;
             r.touch();
             Ok(())

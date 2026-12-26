@@ -58,6 +58,8 @@ impl Hub {
             cost: Default::default(),
             stand_ins: crate::team::teams::usual(),
             finishes: Vec::new(),
+            findings: Vec::new(),
+            reviewed: None,
         };
         let mut room = Room::new(chat, Vec::new());
         room.dirty = true;

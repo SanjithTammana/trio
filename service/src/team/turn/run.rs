@@ -207,6 +207,8 @@ impl Room {
             d.talk = if did { 0 } else { d.talk + 1 };
             d.talk
         });
+        self.looked(seat, notes, ok, &words);
+        self.not_fixed(seat, notes, &words);
         self.pass_on(seat, notes, &Ended { ok, stopped, end: &end, words: &words, talk });
         old
     }
@@ -234,6 +236,7 @@ impl Room {
             notes.iter().filter(|n| n.work).filter_map(|n| n.from.clone()).filter(|g| self.chat.seat(g).is_some()).collect();
         for g in givers.into_iter().filter(|_| !stopped) {
             let text = if ok && !words.is_empty() { words.to_string() } else { format!("{end}. {words}").trim().to_string() };
+            let text = text + &self.found_now(seat);
             self.say(Some(seat), Some(&g), &text);
             if talk > ONLY_TALK {
                 let note = format!(

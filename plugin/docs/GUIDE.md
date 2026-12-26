@@ -37,8 +37,25 @@ flowchart LR
 | Let another agent go on when one runs out of usage | **Ask ▾**, *When One Runs Out*: tick the agents, in your order |
 | Use the same team again | Right-click the chat, **Keep as Team…**. It is then at the top of **New Chat** |
 | Take a turn back | ↶ on its card, for all files or one |
+| Have the work reviewed | **Review** on the card, or type `/review`. Without a reviewer in the team one joins that only reads, on another agent if you have one |
+| Have a problem fixed | **Fix It** on the card for the worst, or click one problem: **Fix**, **Show**, **Not a Problem…** |
 | Keep your files out of it | **New Chat**, tick **Work in Its Own Copy**. Then **Review** and **Put into Project** |
-| Use your phone | Say yes to Air at the first new chat. In Air you can type `/changes`, `/undo`, `/apply` |
+| Use your phone | Say yes to Air at the first new chat. In Air you can type `/changes`, `/review`, `/undo`, `/apply` |
+
+## Review
+```mermaid
+flowchart LR
+  Work --> Look[A reviewer reads what is new] --> Card[Problems on the card, worst first]
+  Card -- Fix --> Author[Who wrote it] --> Look
+  Card -- Not a Problem --> Never[Not reported again in this project]
+```
+
+- Whoever wrote something never reviews it. If only the same kind of agent is free, the card says so.
+- A problem has to be in a file and lines that changed; Trio refuses others. The next look covers only what is new, and says of each open problem whether it is fixed.
+- **Trio itself** looks for keys and passwords in the code and for leftover merge marks. That costs no usage.
+- **Rules of your project** go in `.trio/review.md`. Those under a heading like `## src/api/**` count only for these files. Reviewers are also pointed to `AGENTS.md` and `CLAUDE.md`.
+- What you called not a problem is in `~/.trio/team/review`, on this computer, as text you can edit.
+- A review is an agent's opinion. It can miss things, and it can be wrong.
 
 ## Tools and connectors (MCP)
 **Set-up** (gear) > **Tools for the Team** lists MCP servers every agent can share. Click **Use**; **Try** counts its tools.

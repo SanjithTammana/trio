@@ -5,6 +5,7 @@ use crate::team::hub::{Hub, Look};
 use crate::team::link::wire::Out;
 use crate::team::mcp;
 use crate::team::modes;
+use crate::team::review::find::Said;
 use crate::team::seat;
 use crate::team::setup;
 use crate::team::store;
@@ -28,7 +29,7 @@ pub(crate) fn answer(line: &str, out: &Out, hub: &Arc<Hub>) {
     let r = act(&m, hub);
     let ok = r.is_ok();
     // What you started or wrote is on the disk before Trio says it has it.
-    if ok && matches!(m["op"].as_str(), Some("new" | "say" | "answer" | "add" | "limit" | "next")) {
+    if ok && matches!(m["op"].as_str(), Some("new" | "say" | "answer" | "add" | "limit" | "next" | "fix" | "forgive" | "report")) {
         hub.save();
     }
     out.send(&match r {
@@ -64,6 +65,12 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
         }
         "use_tool" => hub.use_tool(get("cwd").unwrap_or(""), need("tool")?, m["on"] == true).map(done),
         "try_tool" => mcp::try_it(get("cwd").unwrap_or(""), need("tool")?).map(Value::from),
+        "have_reviewed" => hub.have_reviewed(need("chat")?).map(Value::from),
+        "fix" => {
+            let ids: Vec<String> = m["findings"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+            hub.fix(need("chat")?, &ids).map(done)
+        }
+        "forgive" => hub.forgive(need("chat")?, need("finding")?, get("why").unwrap_or("")).map(done),
         "accept" => hub.accept(need("chat")?, need("finish")?).map(done),
         "undo_finish" => hub.undo_finish(need("chat")?, need("finish")?).map(done),
         "new" => hub.new_chat(need("cwd")?, get("agent"), None, get("mode"), m["copy"] == true).map(Value::from),
@@ -95,6 +102,24 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
         "team" => hub.team(need("chat")?).map(Value::from),
         "read" => hub.read(need("chat")?, get("seat")).map(Value::from),
         "give" => hub.give(need("chat")?, need("from")?, need("to")?, need("text")?).map(Value::from),
+        "what_changed" => hub.what_changed(need("chat")?, need("from")?, get("file"), m["all"] == true).map(Value::from),
+        "report" => {
+            let line = |k: &str| m[k].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+            let said = Said {
+                path: need("file")?,
+                line: line("line"),
+                end: line("end_line"),
+                level: get("level"),
+                title: need("title")?,
+                why: get("why").unwrap_or(""),
+                fix: get("fix").unwrap_or(""),
+            };
+            hub.report(need("chat")?, need("from")?, &said).map(Value::from)
+        }
+        "judge" => {
+            let fixed = m["fixed"].as_bool().ok_or("fixed is missing: true or false")?;
+            hub.judge(need("chat")?, need("from")?, need("id")?, fixed, get("note").unwrap_or("")).map(Value::from)
+        }
         "propose" => {
             let (chat, from, role) = (need("chat")?, need("from")?, need("role")?);
             if get("mode").is_some_and(|m| m != crate::team::modes::READ) {

@@ -14,7 +14,7 @@ flowchart LR
 - **You decide:** Read only, Ask or Auto for each agent.
 - **Walk away:** Trio tells you when an agent needs you, is stuck or is done.
 - **No dead stops:** when an agent runs out of usage, the next one you listed goes on in its place.
-- **One card at the end:** what changed, which tests ran, who reviewed it. Accept it or take it all back, by turn or by file.
+- **One card at the end:** what changed, which tests ran, who reviewed it and what they found. Have it fixed, accept it or take it all back, by turn or by file.
 - **Shared tools:** one list of MCP servers for the whole team, each used only after you say yes.
 - **Speak instead of typing:** dictation on your own computer; nothing you say leaves it.
 - **Your teams:** keep a team and start chats with it.

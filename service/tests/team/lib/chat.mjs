@@ -1,5 +1,5 @@
 // Waiting for a chat to be somewhere, by what the service says about it and never by a time that is hoped to be enough.
-import { get, sleep, wait } from './world.mjs';
+import { get, op, sleep, wait } from './world.mjs';
 
 /** Waits until `f` holds for the chat, and gives the chat. */
 export const until = (chat, f, ms) =>
@@ -39,3 +39,21 @@ export const trouble = (g) =>
 
 export const last = (g) => g.chat.says.at(-1).text;
 export const says = (g) => g.chat.says.map((s) => `${s.from ?? 'you'}>${s.to ?? 'all'}: ${s.text}`);
+
+/** What makes a pretend agent use Trio's tools, one after another. */
+export const use = (...all) => all.map(([name, args]) => `USE ${name} ${JSON.stringify(args ?? {})}`).join('\n');
+/** One use of the tool that reports a problem. */
+export const problem = (more) => [
+  'report_finding',
+  { file: 'src/a.py', line: 2, level: 'must', title: 'Divides by zero', why: 'n can be 0', ...more },
+];
+/** Has a seat use Trio's tools and gives what each answered. */
+export async function uses(chat, seat, ...all) {
+  await op('say', { chat, to: seat, text: use(...all) });
+  await settled(chat);
+  const g = await get(chat);
+  return g.chat.says
+    .filter((s) => s.from === seat)
+    .at(-1)
+    .text.split('\n====\n');
+}

@@ -52,7 +52,16 @@ impl Room {
              say what to do, which files are theirs and what done looks like. Then end your turn: their result comes to you as a new message. \
              Only one of you edits at a time: Trio lets the next one start when the one before is done. Those who only read can work beside them. \
              Never let someone review their own work. \
+             When a review finds something that must be fixed, give it to who wrote it, then have it reviewed again; after two rounds ask the person. \
              If a role is missing you can propose one with `add_teammate`."
+        } else if crate::team::review::reviews(&role) {
+            "You review. Begin with the `what_changed` tool of the `trio` server: it has the changes, the rules of this project and what was found before. \
+             Read the code around each change and look for what breaks: wrong results, crashes, lost data, two things at once, a way in, \
+             callers that were forgotten, tests that prove nothing. You may only read files: running a command is refused and can end your turn. \
+             Check each problem against the code before you report it with `report_finding`, \
+             on the changed line that causes it. Leave out taste. Nothing found is a good answer. \
+             For everything found before, say with `judge_finding` whether it is fixed. \
+             Your last message goes back to whoever asked: line 1 is whether the work can be used and why. Do not repeat the findings there."
         } else {
             "Do the work you are given, and only that. Your last message is sent back to whoever gave it, so make it a result: \
              what you did, what you checked and how, what is open. You can give parts to teammates who work for you with `give_task` of the `trio` server."

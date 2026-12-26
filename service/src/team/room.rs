@@ -42,6 +42,10 @@ pub(crate) struct Desk {
     pub(crate) talk: u32,
     /// Its agent just took over by itself and has not finished a turn yet.
     pub(crate) stands: bool,
+    /// The files as they were when this turn began, while it may change them.
+    pub(crate) mark: Option<String>,
+    /// What it was shown to review in this turn.
+    pub(crate) seen: Option<crate::team::review::scope::Seen>,
 }
 
 type Open = (Option<Arc<dyn Agent>>, Value, Value, Value);
@@ -222,6 +226,7 @@ impl Room {
         self.clear_trouble(|t| t.seat.as_deref().is_none_or(|s| s == seat));
         let Some(d) = self.desks.get_mut(seat) else { return };
         d.writes = writes;
+        d.seen = None;
         (d.working, d.stopping, d.out, d.told) = (true, false, None, false);
         (d.trouble, d.full) = Default::default();
         for t in self.chat.tasks.iter_mut().filter(|t| notes.iter().any(|n| n.task == t.id)) {
