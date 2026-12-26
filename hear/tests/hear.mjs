@@ -17,11 +17,20 @@ const speech = {
 };
 const [exe, ownModel, ownSpeech, ...words] = process.argv.slice(2);
 
+/** A server that is busy for a moment says nothing about the program. */
+async function download(url) {
+  for (let i = 1; ; i++) {
+    const r = await fetch(url).catch((e) => ({ status: e.message }));
+    if (r.ok) return r;
+    if (i === 5 || (r.status >= 400 && r.status < 500 && r.status !== 429)) throw new Error(`${url}: ${r.status}`);
+    await new Promise((go) => setTimeout(go, i * 4000));
+  }
+}
+
 async function file({ url, sum, git }) {
   const at = join(root, 'hear/target/test', url.split('/').pop());
   if (!existsSync(at)) {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`${url}: ${r.status}`);
+    const r = await download(url);
     mkdirSync(dirname(at), { recursive: true });
     writeFileSync(at, Buffer.from(await r.arrayBuffer()));
   }
