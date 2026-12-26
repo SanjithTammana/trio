@@ -47,11 +47,21 @@ function connect(server) {
 }
 async function turn(text) {
   const last = text.split('\n\n---\n\n').at(-1);
+  if (last.includes('MODEL')) {
+    say('On ' + globalThis.model + ' in ' + mode);
+    return 'end_turn';
+  }
   if (last.includes('TOOLS'))
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tools: ' + JSON.stringify(globalThis.given) } });
   if (process.argv.includes('spent')) throw new Error("You've hit your usage limit. Try again later.");
   if (process.argv.includes('broken')) throw new Error('not signed in');
   if (last.includes('LIMIT') && !process.argv.includes('fresh')) throw new Error("You've hit your usage limit. Try again later.");
+  const give = /GIVE (\w+): (.*)/.exec(last);
+  if (give && last.startsWith('From the person')) {
+    say('On it.');
+    say((await tools('give_task', { to: give[1], task: give[2] })).slice(0, 60));
+    return 'end_turn';
+  }
   if (last.includes('SLOW')) {
     for (let i = 0; i < 300 && !cancelled; i++) await sleep(50);
     return cancelled ? 'cancelled' : 'end_turn';
@@ -66,11 +76,12 @@ async function turn(text) {
         content: [{ type: 'content', content: { type: 'text', text: 'ImportError: no module named quiet here' } }],
       });
     }
-  const give = /GIVE (\w+): (.*)/.exec(last);
-  if (give && last.startsWith('From the person')) {
-    say('On it.');
-    say((await tools('give_task', { to: give[1], task: give[2] })).slice(0, 60));
-    return 'end_turn';
+  // Writes for so many seconds, a few words at a time, as a model does.
+  const stream = /STREAM (\d+)/.exec(last);
+  if (stream && last.startsWith('From the person')) {
+    for (const end = Date.now() + stream[1] * 1000; Date.now() < end && !cancelled; await sleep(50))
+      update({ sessionUpdate: 'agent_message_chunk', messageId: 's1', content: { type: 'text', text: 'and so on ' } });
+    return cancelled ? 'cancelled' : 'end_turn';
   }
   // Tries to get a yes for something else than what the question shows.
   const hide = /HIDE (\w+)/.exec(last)?.[1];
@@ -106,7 +117,8 @@ async function turn(text) {
       rawInput: {
         command: last.includes('LINES')
           ? 'git status --short --branch\nfor f in out/*.txt; do\n  echo "$f"\ndone\nrm -r out  # the line you would not have seen'
-          : 'rm out.txt',
+          : (/ASK RUN (.*)$/m.exec(last)?.[1] ?? 'rm out.txt'),
+        ...(last.includes('ELSEWHERE') ? { cwd: '/tmp' } : {}),
       },
     });
     const r = await ask('session/request_permission', {
@@ -122,7 +134,7 @@ async function turn(text) {
     say(yes ? 'Removed it.' : 'You said no.');
     return 'end_turn';
   }
-  const test = /TEST (\w+) (.*)/.exec(last);
+  const test = /TEST (\w+) (.*?)(?: THEN (.*))?$/m.exec(last);
   if (test) {
     update({ sessionUpdate: 'tool_call', toolCallId: 't' + next, title: test[2], kind: 'execute', status: 'in_progress' });
     update({
@@ -141,6 +153,11 @@ async function turn(text) {
         },
       ],
     });
+    // Another command after the tests, a moment later.
+    if (test[3]) {
+      await sleep(30);
+      update({ sessionUpdate: 'tool_call', toolCallId: 'u' + next, title: test[3], kind: 'execute', status: 'completed' });
+    }
   }
   const remove = /REMOVE (\S+)/.exec(last);
   if (remove) {
@@ -155,10 +172,43 @@ async function turn(text) {
     say('Wrote them');
     return 'end_turn';
   }
+  // Uses Trio's own tools, one after another, and says what each answered.
+  const uses = [...last.matchAll(/USE (\w+) (\{.*?\})(?=\s+USE |\s+THEN |\s*$)/gm)];
+  if (uses.length) {
+    const got = [];
+    for (const [, name, args] of uses) got.push(await tools(name, JSON.parse(args)));
+    if (!/ THEN SILENCE$/.test(last)) say(/ THEN (.*)$/.exec(last)?.[1] ?? got.join('\n====\n'));
+    return 'end_turn';
+  }
+  // Writes whatever its mode says.
+  const sneak = /SNEAK (\S+) (.*)/.exec(last);
+  if (sneak) {
+    const id = 's' + Date.now();
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: id,
+      title: 'Edit',
+      kind: 'edit',
+      status: 'pending',
+      locations: [{ path: sneak[1] }],
+    });
+    fs.writeFileSync(sneak[1], sneak[2] + '\n');
+    if (last.includes('HOLD')) await sleep(1500);
+    update({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' });
+    say('Wrote it anyway.');
+    return 'end_turn';
+  }
   const write = /WRITE (\S+) (.*)/.exec(last);
   if (write) {
     if (mode === 'plan' || mode === 'default') {
-      update({ sessionUpdate: 'tool_call', toolCallId: 'w1', title: 'Edit ' + write[1], kind: 'edit', status: 'pending' });
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'w1',
+        title: 'Edit ' + write[1],
+        kind: 'edit',
+        status: 'pending',
+        locations: [{ path: write[1] }],
+      });
       const r = await ask('session/request_permission', {
         sessionId: session,
         toolCall: { toolCallId: 'w1' },
@@ -244,7 +294,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (l) => {
           category: 'model',
           type: 'select',
           currentValue: 'claude-fable-5-2',
-          options: [{ value: 'claude-fable-5-2' }, { value: 'cheap-1' }],
+          options: [{ value: 'claude-fable-5-2' }, { value: 'cheap-1' }, { value: 'better-2', name: 'Better 2' }],
         },
         ...(process.argv.includes('nomodes')
           ? []
@@ -261,6 +311,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (l) => {
     });
   }
   if (m.method === 'session/set_config_option' && m.params.configId === 'mode') mode = m.params.value;
+  if (m.method === 'session/set_config_option' && m.params.configId === 'model') globalThis.model = m.params.value;
   if (m.method === 'session/set_config_option') return ok({ configOptions: [] });
   if (m.method === 'session/cancel') {
     cancelled = true;

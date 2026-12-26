@@ -8,7 +8,7 @@ import trio.panel.ui.chat.Attached
 /** A message leaves with its files, or it does not leave. */
 class AttachTest {
     private val answers = ArrayList<(String) -> Unit>()
-    private val files = Attached(JTextField()) { _, then -> answers += then }
+    private val files = Attached(JTextField(), {}) { _, then -> answers += then }
     private var sent = 0
 
     @Test

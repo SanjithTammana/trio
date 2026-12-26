@@ -4,7 +4,6 @@ import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.*
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.popup.JBPopupFactory
-import java.awt.*
 import java.awt.event.*
 import javax.swing.*
 import trio.panel.Room

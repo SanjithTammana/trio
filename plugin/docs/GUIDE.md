@@ -26,16 +26,41 @@ flowchart LR
 |---|---|
 | Add an agent | **Add Agent**, or right-click a chat or agent |
 | Write several lines | Shift+Enter. Enter sends |
-| Stop | **Stop** over the message box ends everybody's turn; □ on an agent only its own |
-| Write to one agent | Click it, or start with `@tester`. `@all` reaches everybody |
+| Stop | **Stop** over the message box ends everybody's turn and drops what waits; □ on an agent only its own |
+| Speak instead of typing | The microphone in the message box, or Ctrl+Shift+M. ✓ or Enter writes it down, Esc forgets it. You read it before you send it |
+| Write to one agent | Click it: the message box then says **To Builder**, and ✕ goes back to the lead. Or type `@` and pick one. `@all` reaches everybody |
+| See what an agent does | Click it. In a chat with one agent: the list button at the top |
+| Send something again | Up, in the empty message box |
 | Attach files or pictures | Paper clip, drop them on the message box, or paste a picture |
-| Decide what agents may do | **Ask ▾** at the top: Read only, Ask, Auto |
+| Decide what agents may do | **Ask ▾** in the message box: Read only, Ask, Edit freely (changes files, asks before commands), Auto. Ctrl+Shift+O steps through |
+| Choose the model of an agent | The model's name beside the mode, in a message box that is wide enough. It is about whoever that box writes to. The list is there once the agent has run |
+| Say no and why | **⌄** beside **Reject**, *Reject and Say Why…*. The agent goes on with what you wrote |
+| Stop being asked about one command | **⌄** beside **Reject**, *Always Allow This Command in This Chat*. Take it back in **Ask ▾** |
+| Have a waiting message read at once | **Send Now** over the message box. It interrupts the agent, which still finishes what a teammate gave it |
+| Change a waiting message | ✕ beside it. It is back in the message box, and nobody has read it |
 | Make the team pause | **Ask ▾**, *Pause the Team*: after so many turns of its own, or so many dollars |
 | Let another agent go on when one runs out of usage | **Ask ▾**, *When One Runs Out*: tick the agents, in your order |
 | Use the same team again | Right-click the chat, **Keep as Team…**. It is then at the top of **New Chat** |
 | Take a turn back | ↶ on its card, for all files or one |
+| Have the work reviewed | **Review** on the card, or type `/review`. Without a reviewer in the team one joins that only reads, on another agent if you have one |
+| Have a problem fixed | **Fix It** on the card for the worst, or click one problem: **Fix**, **Show**, **Not a Problem…** |
 | Keep your files out of it | **New Chat**, tick **Work in Its Own Copy**. Then **Review** and **Put into Project** |
-| Use your phone | Say yes to Air at the first new chat. In Air you can type `/changes`, `/undo`, `/apply` |
+| Use your phone | Say yes to Air at the first new chat. In Air you can type `/changes`, `/review`, `/undo`, `/apply` |
+
+## Review
+```mermaid
+flowchart LR
+  Work --> Look[A reviewer reads what is new] --> Card[Problems on the card, worst first]
+  Card -- Fix --> Author[Who wrote it] --> Look
+  Card -- Not a Problem --> Never[Not reported again in this project]
+```
+
+- Whoever wrote something never reviews it. If only the same kind of agent is free, the card says so.
+- A problem has to be in a file and lines that changed; Trio refuses others. The next look covers only what is new, and says of each open problem whether it is fixed.
+- **Trio itself** looks for keys and passwords in the code and for leftover merge marks. That costs no usage.
+- **Rules of your project** go in `.trio/review.md`. Those under a heading like `## src/api/**` count only for these files. Reviewers are also pointed to `AGENTS.md` and `CLAUDE.md`.
+- What you called not a problem is in `~/.trio/team/review`, on this computer, as text you can edit.
+- A review is an agent's opinion. It can miss things, and it can be wrong.
 
 ## Tools and connectors (MCP)
 **Set-up** (gear) > **Tools for the Team** lists MCP servers every agent can share. Click **Use**; **Try** counts its tools.
@@ -61,12 +86,18 @@ flowchart LR
 - Not every agent takes a server at a web address. Its chat says so, and it goes on without.
 
 ## Good to know
-- **Read only, Ask and Auto are kept by the agent itself**, with its own settings. Trio refuses what a read-only agent asks for, and does not start one that has no such setting. An agent that may run commands can do what you can do on this computer. For work you do not trust, use the agent's own sandbox.
+- **Dictation** happens on your computer. The first time, Trio asks to download a speech model, once, 60 MB. It understands English, up to five minutes at a time. In Air on a phone, use the microphone of the phone's own keyboard.
+- **Bold in the list of chats** means something was said there that you have not seen yet.
+- **The modes are kept by the agent itself**, with its own settings. Trio refuses what a read-only agent asks for, and does not start one that has no such setting. An agent that may run commands can do what you can do on this computer. For work you do not trust, use the agent's own sandbox.
+- **Edit freely** says yes for you to files inside the project. Trio still asks about files elsewhere, and about folders that settings and hooks live in, such as `.git`, `.claude` and `.idea`, when the agent asks Trio.
+- **An agent that writes though it may only read** is reported in the chat, and you can undo it if nobody else wrote at that time. Trio goes by the files the agent says it edited, so your own edits are never put on it. What it changes through a command it does not say, and Trio does not see.
+- **Models that cost extra** stand last in the list and say so. Trio never picks one for you.
 - **Undo covers what changed in the folder during a turn.** If you edited files yourself in that time, take back single files.
 - **Taking over:** only agents you ticked ever take over. The new one sees the task, the files and what was done so far, so its company sees that too. A reviewer is never replaced by an agent that wrote the work. With nobody ticked, the seat waits until its usage is back.
 - **The card shows what Trio recorded, not what agents say.** It knows the usual test commands (pytest, unittest, cargo test, npm test and so on); tests run another way are not on it. Tests that ran before the last edit are marked.
 - **Alerts** are in Settings > Notifications > Trio.
-- A new mode holds from the agent's next turn on; Read only is kept by Trio at once.
+- **Always allow** holds for the very same command, word for word, in the usual folder, and in this chat only. What a script does can change while its command stays the same. Not every agent shows the command it will run; then you can only allow it once.
+- A new mode or model holds from the agent's next turn on; Read only is kept by Trio at once.
 - One agent at a time changes files in a folder. The others wait or read.
 - **Claude Code on a Pro or Max plan:** Trio types messages into your own Claude Code, also those of other agents. Anthropic's published rules do not name that case; for tools like this they prefer an API key.
 - Dollars are what agents report. Codex and Claude Code in its terminal report none; the turn limit always works.
@@ -76,6 +107,7 @@ flowchart LR
 ## If something is wrong
 | You see | Do |
 |---|---|
+| "Nothing was heard" or "No microphone could be opened" | Check that it is on, and that your system lets the IDE use it. Windows: Settings > Privacy & security > Microphone, for desktop apps. macOS: System Settings > Privacy & Security > Microphone |
 | "… is not signed in" | Open that agent once in its own app or terminal and sign in |
 | "Undo is off in this chat" | Git is missing, or the folder is too big |
 | "Waits for the chat …" | Another chat changes files in the same folder. It goes on by itself |

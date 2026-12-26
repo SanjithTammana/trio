@@ -54,4 +54,12 @@ class AlertsTest {
         assertTrue(Alerts.sum(finish(listOf(Tested("pytest", "b", null, false))), base).contains("no result"))
         assertTrue(Alerts.sum(finish(emptyList()), base).contains("no test was run"))
     }
+
+    @Test
+    fun `what has to be fixed is told, small things are not`() {
+        fun one(level: Finding.Level) = Finding("f1", "reviewer", "a.txt", 1, level, "t", "", "", "", false)
+        val f = finish(emptyList(), Reviewed(base.seats[1].handle, "Two", false))
+        assertTrue(Alerts.sum(f, base.copy(findings = listOf(one(Finding.Level.MUST)))).endsWith(", 1 problem to fix."))
+        assertFalse(Alerts.sum(f, base.copy(findings = listOf(one(Finding.Level.SMALL)))).contains("problem"))
+    }
 }
