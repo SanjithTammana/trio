@@ -9,10 +9,14 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.WindowManager
+import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.ui.content.ContentFactory
+import trio.panel.icons.ThisRoom
 import trio.panel.ui.Mark
 import trio.panel.ui.list.Sidebar
+import trio.panel.ui.px
 
 /** Clicking the star shows the list of chats. With no Trio tab open yet, the newest chat opens beside it. */
 class StarClick(private val project: Project) : ToolWindowManagerListener {
@@ -20,8 +24,23 @@ class StarClick(private val project: Project) : ToolWindowManagerListener {
         if (toolWindow.id != TrioToolWindow.ID) return
         project.whenFree {
             val rooms = project.service<TrioRooms>()
+            narrow(toolWindow)
             if (toolWindow.isActive && !rooms.anyOpen()) rooms.all.firstOrNull()?.let { rooms.open(it) }
         }
+    }
+
+    /** The IDE gives a new list a third of the window. This one needs less, and the chat can use it. A width of your own stays. */
+    private fun narrow(list: ToolWindow) {
+        val saved = project.service<ThisRoom>().state
+        val all = WindowManager.getInstance().getFrame(project)?.width ?: return
+        val now = list.component.width
+        if (saved.placed || now <= 0) return
+        saved.placed = true
+        if (now > px(WIDTH) && now * 100 / all in 29..36) (list as? ToolWindowEx)?.stretchWidth(px(WIDTH) - now)
+    }
+
+    private companion object {
+        const val WIDTH = 270
     }
 }
 

@@ -20,7 +20,7 @@ import trio.panel.ui.tip
 import trio.panel.ui.tool
 import trio.panel.ui.words
 
-/** The top line. Always there, so nothing moves when an agent asks. */
+/** The top line: what needs you, or the title of the chat. Always there, so nothing moves when an agent asks. */
 class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
     private val row = Flow()
     private var drawn: List<Any?>? = null
@@ -75,7 +75,8 @@ class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
         val place = open.indexOf(first)
         val seat = s.seat(first?.seat)
         val look = s.seats.firstOrNull { it.look }
-        val now = listOf(first?.id, open.map { it.id }, seat?.name, look?.name, look?.handle)
+        val name = if (s.seats.size > 1) "Group chat" else "Chat"
+        val now = listOf(name, first?.id, open.map { it.id }, seat?.name, look?.name, look?.handle)
         if (now == drawn) return
         // What was answered elsewhere cannot be answered here any more.
         if (open.none { it.id == whole?.first }) closeWhole()
@@ -104,7 +105,7 @@ class NeedsBar(private val host: Host) : JPanel(BorderLayout()) {
                     addActionListener { host.ownTab(look.handle + TERMINAL) }
                 },
             )
-        } else if (first == null) add(Plain("Nothing is waiting for you.").tellsAll().apply { foreground = Look.dim })
+        } else if (first == null) add(Plain(name).apply { font = Look.bold })
         else {
             needs()
             add(Plain("${seat?.name ?: first.seat} " + first.wants.words))

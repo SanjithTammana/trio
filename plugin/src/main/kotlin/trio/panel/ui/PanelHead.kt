@@ -7,8 +7,8 @@ import javax.swing.*
 import trio.panel.ui.chat.NeedsBar
 
 /**
- * What needs you at the left and the controls at the right. Two lines in a narrow panel, whether something needs you or not, so that
- * nothing moves when it does. In a wide one a second line comes only for a question that does not fit beside the controls.
+ * What needs you, or the title, at the left and the controls at the right. One line, and a second only for a question that does not fit
+ * beside the controls: the room is for the chat.
  */
 internal class PanelHead(private val needs: NeedsBar, private val controls: Flow) : JPanel(null) {
     init {
@@ -20,7 +20,7 @@ internal class PanelHead(private val needs: NeedsBar, private val controls: Flow
     }
 
     private val side
-        get() = controls.natural.takeIf { width >= px(820) && needs.least <= width - it } ?: 0
+        get() = controls.natural.takeIf { (width >= px(820) || !needs.hot) && needs.least <= width - it } ?: 0
 
     /** Where something needs you, the line has a colour of its own from edge to edge. */
     override fun paintComponent(g: Graphics) {

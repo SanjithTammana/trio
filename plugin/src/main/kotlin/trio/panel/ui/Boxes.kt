@@ -138,19 +138,11 @@ fun centred(vararg c: JComponent): JPanel =
 
 /** A section title with room for controls at the right. */
 class Title(text: String, vararg right: JComponent) : JPanel(BorderLayout(px(8), 0)) {
-    private val name = Plain(text).apply { font = Look.bold }
-    private val tools = centred(*right)
-
-    fun says(text: String, with: Boolean) {
-        name.text = text
-        tools.isVisible = with
-    }
-
     init {
         isOpaque = false
         border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(Look.line), JBUI.Borders.empty(0, 10, 0, 6))
-        add(name, BorderLayout.WEST)
-        add(tools, BorderLayout.EAST)
+        add(Plain(text).apply { font = Look.bold }, BorderLayout.WEST)
+        add(centred(*right), BorderLayout.EAST)
     }
 
     override fun getPreferredSize() = Dimension(super.getPreferredSize().width, px(36))

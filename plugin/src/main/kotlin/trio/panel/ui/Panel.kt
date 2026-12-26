@@ -76,6 +76,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
     private var size: JComponent? = null
     private var stop: JComponent? = null
     private var shapes: JComponent? = null
+    private val single = ArrayList<JComponent>()
     private val narrow
         get() = width in 1 until px(700)
 
@@ -116,6 +117,9 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
                 },
             )
         } else {
+            // With a team, both are in its own part.
+            right.add(tool("Show its steps", "list-details") { state.seats.firstOrNull()?.let { toggle(it.handle) } }.also { single += it })
+            right.add(tool("Add an agent", "plus") { single.lastOrNull()?.let(::addAgent) }.also { single += it })
             right.add(tool("Stop everybody", "player-stop") { source.stop() }.also { stop = it })
             right.add(spent)
             right.add(mode)
@@ -156,6 +160,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         agents.isVisible = !none
         team.isVisible = !one
         shapes?.isVisible = !one
+        single.forEach { it.isVisible = one }
         val shape = if (one) "all" else saved.layout
         val low = narrow && height in 1 until px(if (none) 420 else 620)
         chat.isVisible = (shape != "agents" || none) && !(low && !none && shape == "all")
@@ -166,7 +171,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         try {
             if (!chatByHand && main.height > 0)
                 main.proportion =
-                    if (!narrow) (if (!none) maxOf(.42f, px(380).toFloat() / main.width).coerceAtMost(.5f) else .5f)
+                    if (!narrow) (if (!none) .54f else .6f)
                     else if (!none) .36f else if (team.tree) .5f else (1 - team.rowsHeight().toFloat() / main.height).coerceIn(.4f, .8f)
             if (byHand && !team.tree || lower.height <= 0) return
             lower.proportion =

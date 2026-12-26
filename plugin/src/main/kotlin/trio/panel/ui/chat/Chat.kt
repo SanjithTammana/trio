@@ -9,12 +9,10 @@ import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.Plain
-import trio.panel.ui.Title
 import trio.panel.ui.Words
 import trio.panel.ui.px
 import trio.panel.ui.team.SeatIcon
 import trio.panel.ui.tip
-import trio.panel.ui.tool
 
 class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     // What agents tell each other shows its first line here; all of it is in the chat of the one it went to.
@@ -58,15 +56,6 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     /** The agent the next message goes to; null is the lead. */
     private var to: String? = null
     private var drawn: Any? = null
-    private val title: Title = Title("Group chat", tool("Show its steps", "list-details", ::steps), tool("Add an agent", "plus", ::more))
-
-    private fun steps() {
-        host.state.seats.firstOrNull()?.let { host.toggle(it.handle) }
-    }
-
-    private fun more() {
-        host.addAgent(title)
-    }
 
     /** Whether a message says itself whom it is for. */
     private fun names(text: String) =
@@ -117,7 +106,6 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     init {
         isOpaque = false
         minimumSize = Dimension(px(120), px(80))
-        add(title, BorderLayout.NORTH)
         middle.add(log, "log")
         middle.add(start, "start")
         add(middle)
@@ -140,8 +128,6 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
             else "log",
         )
         aim(s)
-        // With a team, all of this is beside the chat.
-        title.says(if (s.seats.size > 1) "Group chat" else "Chat", s.seats.size == 1)
         val last = s.finishes.lastOrNull()?.id
         val all: List<Any> =
             if (s.changes.isEmpty()) s.chat
