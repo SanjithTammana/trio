@@ -1,9 +1,7 @@
 package trio.check
 
 import java.awt.*
-import java.awt.event.*
 import javax.swing.*
-import trio.panel.data.*
 
 /** The IDE's own popups that are open now. */
 internal object JBPopups {

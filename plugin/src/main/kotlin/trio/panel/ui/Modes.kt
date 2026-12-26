@@ -123,15 +123,9 @@ object StandIns {
 
 /** Shows the mode of one agent, or of the whole team, and changes it. */
 class ModeButton(private val host: Host, private val seat: String?) : JButton() {
-    // A new theme puts its own border back, and then the text does not fit.
     override fun updateUI() {
         super.updateUI()
-        putClientProperty("JButton.buttonType", "borderless")
-        isOpaque = false
-        isContentAreaFilled = false
-        isBorderPainted = false
-        border = JBUI.Borders.empty(4, 6)
-        margin = JBUI.emptyInsets()
+        quiet(JBUI.Borders.empty(4, 6))
     }
 
     init {

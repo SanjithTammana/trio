@@ -24,7 +24,7 @@ import trio.panel.ui.px
 import trio.panel.ui.tip
 
 /** One line of the list: a group chat, or an agent in it. [side] is the short state at the right edge. */
-data class Item(val room: Room, val seat: Seat?, val name: String, val side: String, val asks: Boolean) {
+data class Item(val room: Room, val seat: Seat?, val name: String, val side: String, val asks: Boolean, val fresh: Boolean = false) {
     override fun toString() = name
 }
 
@@ -102,10 +102,10 @@ class ChatTree(private val icons: IconStore) : Tree(DefaultTreeModel(DefaultMuta
                                 list.side(item, depth, m).let { if (it.isEmpty()) 0 else m.stringWidth(it) + px(12) }
                             }
                         else 0
-                    append(
-                        clip(item.name, list.getFontMetrics(list.font), (list.space(depth) - taken).coerceAtLeast(px(40))),
-                        SimpleTextAttributes.REGULAR_ATTRIBUTES,
-                    )
+                    // Bold is what you have not read yet, as in every mail program.
+                    val how = if (item.fresh) SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES else SimpleTextAttributes.REGULAR_ATTRIBUTES
+                    val font = if (item.fresh) list.font.deriveFont(Font.BOLD) else list.font
+                    append(clip(item.name, list.getFontMetrics(font), (list.space(depth) - taken).coerceAtLeast(px(40))), how)
                     toolTipText = tip("${item.name}: ${item.side}")
                 }
             },
@@ -167,7 +167,7 @@ class ChatTree(private val icons: IconStore) : Tree(DefaultTreeModel(DefaultMuta
     }
 
     private fun line(r: Room, s: RoomState): Item {
-        return Item(r, null, r.title, s.word(), s.asks.any { it.answeredAt == null })
+        return Item(r, null, r.title, s.word(), s.asks.any { it.answeredAt == null }, r.fresh)
     }
 
     private fun <T> sync(at: DefaultMutableTreeNode, want: List<T>, make: (T) -> Item) {
