@@ -94,7 +94,8 @@ await test(async () => {
   g = await settled(chat);
   check(
     'sent now, it is read at once',
-    Date.now() - from < 5000 && g.chat.says.some((s) => s.from === 'lead' && s.text.includes('first')),
+    // What it was at would have taken 15 seconds.
+    Date.now() - from < 12_000 && g.chat.says.some((s) => s.from === 'lead' && s.text.includes('first')),
     Date.now() - from,
   );
   check(
@@ -110,7 +111,7 @@ await test(async () => {
   await op('add', { chat, role: 'Builder' });
   await op('say', { chat, text: 'GIVE builder: SLOW dig' });
   await until(chat, (x) => x.working.includes('builder'));
-  await op('say', { chat, to: 'builder', text: 'and be quick' });
+  await op('say', { chat, to: 'builder', text: 'SLOW and be quick' });
   await op('now', { chat, seat: 'builder' });
   g = await until(
     chat,

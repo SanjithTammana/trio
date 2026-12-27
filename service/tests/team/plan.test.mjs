@@ -62,14 +62,14 @@ await test(async () => {
   check('and has to be there itself', !!(await fails(op('step', { chat, plan: id, step: 9, skip: true }))));
   await op('go', { chat, plan: id });
   check('pressed twice it starts once', (await fails(op('go', { chat, plan: id })))?.includes('under way'));
+  check('not what somebody works on', !!(await fails(op('step', { chat, plan: id, step: 0, skip: true }))));
   g = await until(chat, (g) => g.chat.tasks.some((t) => t.far));
   const far = g.chat.tasks.find((t) => t.far);
   check('how far an agent is, by its own list', far.far.done === 1 && far.far.of === 3 && far.far.at === 'part 2', far);
-  // One of them may still be starting.
-  g = (await until(chat, (g) => g.working.length === 2)) || (await get(chat));
-  check('two work at once when one only reads', g.working.length === 2, g.working);
-  check('not what somebody works on', !!(await fails(op('step', { chat, plan: id, step: 0, skip: true }))));
   g = await rested(chat);
+  // By what was written down: on a slow computer one is done before the other has said anything.
+  const [one, two] = [0, 1].map((n) => g.chat.tasks.find((t) => t.id === plan(g).steps[n].task));
+  check('two work at once when one only reads', one.started < two.ended && two.started < one.ended, [one, two]);
   check('left out is left out', !read('wrong.txt') && states(g).join() === 'done,done,skipped,done', states(g));
   check('the changed words went out', begins(g, 'tester').at(-1).includes('ECHO last'));
   check(
@@ -132,7 +132,7 @@ await test(async () => {
   await propose(chat, step('builder', 'SLOW'), step('tester', 'WRITE i.txt x', 1));
   await op('go', { chat });
   await until(chat, (g) => g.working.includes('builder'));
-  await op('say', { chat, text: '@builder hello' });
+  await op('say', { chat, text: '@builder SLOW hello' });
   await op('now', { chat, seat: 'builder' });
   g = await until(chat, (g) => g.working.includes('builder') && g.chat.tasks.at(-1).started);
   check('sent something in between, the step goes on', states(g)[0] === 'works' && !read('i.txt'), plan(g));
