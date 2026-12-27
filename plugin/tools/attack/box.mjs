@@ -175,6 +175,7 @@ export function fill(at, { info, about, launch }, { zip, agents, pretend, online
   return {
     ...Object.fromEntries(keep.filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
     PATH: [
+      path.dirname(process.execPath),
       path.dirname(git),
       ...(win ? [path.join(process.env.SystemRoot, 'System32'), process.env.SystemRoot] : ['/usr/bin', '/bin']),
     ].join(path.delimiter),

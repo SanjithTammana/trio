@@ -24,8 +24,10 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
             if (it is Change) ChangeCard(host, it)
             else if (it is Done) FinishCard(host, it)
             else if (it is Planned) PlanCard(host, it)
+            else if (it === NewSince) NewLine()
             else if (it is ChatLine && it.trouble?.open == true) Way(host, it, it.trouble) else line(host, it as ChatLine)
         }
+    private val seen = Seen().also { watch(host, this, it) }
     private val busy = Busy(host)
     private val waiting = Waiting(host) { box.putBack(it) }
     private val cards = CardLayout()
@@ -118,6 +120,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
                     Word("/go", "Starts the plan, or goes on with it").takeIf { host.state.plan?.waits == true },
                     Word("/changes", "What the last change did"),
                     Word("/review", "Has the work reviewed"),
+                    Word("/test", "Runs the project's tests"),
                     Word("/undo", "Takes back the last change"),
                     Word("/apply", "Puts the copy into your project").takeIf { host.state.copy != null },
                 )
@@ -158,25 +161,24 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
         val looked = s.tasks.filter { s.seat(it.seat)?.role == "review" }.mapNotNull { it.endedAt }.maxOrNull()
         val lines = s.chat.mapNotNull { PlanCard.place(s, it) }
         val at = s.chat.associate { it.id to it.at }
-        val all: List<Any> =
-            if (s.changes.isEmpty()) lines
-            else
-                (lines.map { (if (it is Planned) at.getValue(it.plan.says.last()) else (it as ChatLine).at) to it } +
-                        s.changes.map { it.at to it } +
-                        s.finishes.map {
-                            (if (it.id == last && looked != null) maxOf(it.at, looked) else it.at) to
-                                finished(s, it, undone(changes, it), it.id != last)
-                        })
-                    .sortedBy { it.first }
-                    .map { it.second }
-        log.show(all)
+        val all: List<Pair<java.time.Instant, Any>> =
+            (lines.map { (if (it is Planned) at.getValue(it.plan.says.last()) else (it as ChatLine).at) to it } +
+                    s.changes.map { it.at to it } +
+                    s.finishes.map {
+                        (if (it.id == last && looked != null) maxOf(it.at, looked) else it.at) to
+                            finished(s, it, undone(changes, it), it.id != last)
+                    })
+                .sortedBy { it.first }
+        seen.came(all.map { (at, it) -> at to (it is ChatLine && it.from == null) })
+        val news = seen.first?.let { from -> all.indexOfFirst { it.first >= from } } ?: -1
+        log.show(all.map { it.second }.let { if (news > 0) it.take(news) + NewSince + it.drop(news) else it })
     }
 
     /** What was found belongs to the last card, whoever found it and when. */
     private fun finished(s: RoomState, f: Finish, undone: Boolean, old: Boolean): Done {
         if (old || undone || f.accepted) return Done(f, undone, s.copy != null, old)
         val looks = s.tasks.any { it.endedAt == null && s.seat(it.seat)?.role == "review" }
-        return Done(f, false, s.copy != null, false, s.findings, looks)
+        return Done(f, false, s.copy != null, false, s.findings, looks, f.check?.sent == true && s.tasks.any { it.endedAt == null })
     }
 
     private fun undone(changes: Map<String, Change>, f: Finish) =

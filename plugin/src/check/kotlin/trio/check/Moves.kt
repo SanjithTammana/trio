@@ -295,6 +295,15 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
             11 -> {
                 report.note("review")
                 s.haveReviewed()
+                when (rnd.nextInt(4)) {
+                    0 ->
+                        s.setTests(
+                            listOf("exit 0", "exit 1", "", Inputs.TYPED.random(rnd).let { "echo $it" }).random(rnd).take(40),
+                            rnd.nextBoolean(),
+                        )
+                    1 -> s.runTests()
+                    2 -> s.fixTests()
+                }
             }
             12 -> {
                 report.note("finding")

@@ -28,11 +28,14 @@ data class Done(
     val findings: List<Finding> = emptyList(),
     /** Somebody reviews it right now. */
     val looks: Boolean = false,
+    /** Somebody works on what the tests found. */
+    val fixing: Boolean = false,
 )
 
 /** What the team hands over: what changed, what was tested, who looked at it, and your answer to it. */
 class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
     private val f = d.finish
+    private val check = f.check
     private val over = d.undone || f.accepted || d.old
 
     init {
@@ -68,9 +71,21 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                     val add = f.files.sumOf { it.add ?: 0 }
                     val del = f.files.sumOf { it.del ?: 0 }
                     add(fact("check", "$files changed", "+$add  −$del", mono = true))
-                    if (f.tests.isEmpty()) add(fact("point", "No test was run", ""))
-                    // Several commands that ended alike are one line.
-                    for ((said, all) in f.tests.groupBy(::said)) add(
+                    if (f.tests.isEmpty() && check == null) add(fact("point", "No test was run", ""))
+                    if (check != null)
+                        add(
+                            fact(
+                                if (check.bad) "x" else if (check.state == Checked.State.PASSED && !check.old) "check" else "point",
+                                if (d.fixing) "Tests failed, being fixed" else check.said,
+                                check.command + if (check.state == Checked.State.RUNNING) "" else "  ·  ${check.secs} s",
+                                mono = true,
+                                bad = check.bad,
+                            ) {
+                                TestRun.output(it, host.source, check)
+                            },
+                        )
+                    // Several commands that ended alike are one line. What Trio saw itself needs no agent's word.
+                    for ((said, all) in f.tests.filter { it.command != check?.command }.groupBy(::said)) add(
                         fact(
                             if (all[0].ok == true && !all[0].old) "check" else if (all[0].ok == false) "x" else "point",
                             said + if (all.size > 1) ", ${all.size} commands" else "",
@@ -111,12 +126,26 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                                 main()
                             },
                         )
+                    val failed = check?.state == Checked.State.FAILED && !d.fixing
+                    val calm = bad.isEmpty() && !failed && !d.fixing
+                    if (failed)
+                        add(
+                            JButton("Fix Tests").apply {
+                                isOpaque = false
+                                toolTipText = "Whoever wrote the work gets what the tests printed. Trio runs them again after that."
+                                addActionListener {
+                                    isEnabled = false
+                                    host.source.fixTests { isEnabled = true }
+                                }
+                                if (bad.isEmpty()) main()
+                            },
+                        )
                     if (d.copy)
                         add(
                             JButton("Put into Project…").apply {
                                 isOpaque = false
                                 addActionListener { host.bring() }
-                                if (bad.isEmpty()) main()
+                                if (calm) main()
                             },
                         )
                     else
@@ -124,7 +153,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                             JButton("Accept").apply {
                                 isOpaque = false
                                 addActionListener { host.source.accept(f.id) }
-                                if (bad.isEmpty()) main()
+                                if (calm) main()
                             },
                         )
                     add(
@@ -133,6 +162,14 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                             addActionListener { see() }
                         },
                     )
+                    if (check?.state != Checked.State.RUNNING && !d.fixing)
+                        add(
+                            JButton(if (check == null) "Run Tests" else "Test Again").apply {
+                                isOpaque = false
+                                toolTipText = "Trio runs the project's own tests and shows how they ended."
+                                addActionListener { TestRun.start(this, host.source) }
+                            },
+                        )
                     if (!d.looks && f.review == null)
                         add(
                             JButton("Review").apply {
@@ -173,7 +210,14 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
         hand { see() }
     }
 
-    private fun fact(icon: String, what: String, detail: String, mono: Boolean = false, bad: Boolean = false) =
+    private fun fact(
+        icon: String,
+        what: String,
+        detail: String,
+        mono: Boolean = false,
+        bad: Boolean = false,
+        more: ((JComponent) -> Unit)? = null,
+    ) =
         Beside(px(10)).apply {
             isOpaque = false
             add(
@@ -187,7 +231,8 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                     if (mono) wear { Look.mono }
                     foreground = Look.dim
                     minimumSize = Dimension(0, 0)
-                    toolTipText = tip(detail)
+                    toolTipText = tip(if (more == null) detail else "$detail\nClick to see what was printed.")
+                    if (more != null) hand { more(this) }
                 },
             )
         }

@@ -63,6 +63,7 @@ impl Hub {
                 .for_each(|t| (t.ended, t.ok, t.how) = (Some(at), Some(false), Some(End::Stopped)));
             chat.asks.iter_mut().filter(|a| a.answered.is_none()).for_each(|a| (a.answered, a.allowed) = (Some(at), Some(false)));
             chat.cut_plans();
+            chat.cut_checks();
             let mut room = Room::new(chat, lines);
             if !cut.is_empty() {
                 let who: BTreeSet<String> = cut.iter().map(|h| room.chat.name(h)).collect();
@@ -297,6 +298,7 @@ impl Hub {
             }
             if seat.is_none() {
                 r.hold_plans();
+                r.checking.stop();
             }
         });
         // What does not build on it goes on.
@@ -340,6 +342,7 @@ impl Hub {
 
     pub fn close(&self) {
         self.save();
+        self.lock().rooms.values().for_each(|r| r.checking.stop());
         let all: Vec<_> = self.lock().rooms.values_mut().flat_map(|r| r.desks.values_mut()).filter_map(|d| d.agent.take()).collect();
         // At once: another service may be waiting for this one to end.
         std::thread::scope(|s| all.iter().for_each(|a| drop(s.spawn(|| a.stop()))));

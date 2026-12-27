@@ -6,6 +6,7 @@ pub(crate) mod guard;
 pub(crate) mod hear;
 pub(crate) mod limits;
 pub(crate) mod prompt;
+pub(crate) mod ready;
 pub(crate) mod run;
 pub(crate) mod stand;
 pub(crate) mod steer;

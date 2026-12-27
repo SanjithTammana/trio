@@ -41,6 +41,7 @@ pub(crate) fn answer(line: &str, out: &Out, hub: &Arc<Hub>) {
                     | "next"
                     | "fix"
                     | "forgive"
+                    | "fix_check"
                     | "report"
                     | "reject"
                     | "take_back"
@@ -96,6 +97,10 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
             hub.fix(need("chat")?, &ids).map(done)
         }
         "forgive" => hub.forgive(need("chat")?, need("finding")?, get("why").unwrap_or("")).map(done),
+        "checks" => hub.checks(need("chat")?),
+        "set_check" => hub.set_check(need("chat")?, get("command").unwrap_or(""), m["auto"] == true).map(done),
+        "run_tests" => hub.check(need("chat")?, false).map(done),
+        "fix_check" => hub.fix_check(need("chat")?).map(done),
         "accept" => hub.accept(need("chat")?, need("finish")?).map(done),
         "undo_finish" => hub.undo_finish(need("chat")?, need("finish")?).map(done),
         "new" => hub.new_chat(need("cwd")?, get("agent"), None, get("mode"), m["copy"] == true).map(Value::from),

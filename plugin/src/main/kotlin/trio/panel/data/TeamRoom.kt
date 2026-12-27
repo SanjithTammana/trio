@@ -128,6 +128,27 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
 
     override fun haveReviewed(failed: () -> Unit) = send("have_reviewed", failed = failed)
 
+    override fun tests(failed: () -> Unit, then: (Tests) -> Unit) {
+        engine.ask("checks", "chat" to id).whenComplete { r, e ->
+            later {
+                if (e != null) {
+                    failed()
+                    trouble((e.cause ?: e).message ?: "Something went wrong")
+                } else
+                    r.asJsonObject.let { x ->
+                        then(Tests(x("command").orEmpty(), x.yes("auto") == true, x["ideas"].asJsonArray.map { it.asString }))
+                    }
+            }
+        }
+    }
+
+    override fun setTests(command: String, auto: Boolean, then: () -> Unit) =
+        send("set_check", "command" to command, "auto" to auto) { then() }
+
+    override fun runTests(failed: () -> Unit) = send("run_tests", failed = failed)
+
+    override fun fixTests(failed: () -> Unit) = send("fix_check", failed = failed)
+
     override fun fix(findings: List<String>) = send("fix", "findings" to findings)
 
     override fun forgive(finding: String, why: String) = send("forgive", "finding" to finding, "why" to why)

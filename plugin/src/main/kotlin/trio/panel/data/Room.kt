@@ -71,6 +71,18 @@ interface RoomSource {
     /** Has the work reviewed, by a new teammate when nobody in the team can. */
     fun haveReviewed(failed: () -> Unit = {}) {}
 
+    /** What you said about the project's tests, and what they may be. */
+    fun tests(failed: () -> Unit = {}, then: (Tests) -> Unit) {}
+
+    /** Which command the tests are, and whether Trio runs it whenever a team is done. */
+    fun setTests(command: String, auto: Boolean, then: () -> Unit = {}) {}
+
+    /** Runs that command on the last finished work. */
+    fun runTests(failed: () -> Unit = {}) {}
+
+    /** Has the failure fixed by who wrote the work. */
+    fun fixTests(failed: () -> Unit = {}) {}
+
     /** Has these findings fixed by who wrote the files. */
     fun fix(findings: List<String>) {}
 
@@ -165,6 +177,7 @@ data class Finish(
     val tests: List<Tested>,
     val review: Reviewed?,
     val accepted: Boolean,
+    val check: Checked? = null,
 )
 
 /** A team that was kept, and which agents are in it. */

@@ -78,6 +78,8 @@ impl Door {
         let all: Vec<Value> = [
             ("plan", "Write what you want after it: the lead proposes who does what"),
             ("go", "Start the plan, or go on with it"),
+            ("test", "Run the project's tests on the finished work"),
+            ("review", "Have the finished work reviewed"),
             ("changes", "Files changed"),
             ("undo", "Take the last turn's changes back"),
             ("apply", "Put this chat's copy into your project (asks first)"),

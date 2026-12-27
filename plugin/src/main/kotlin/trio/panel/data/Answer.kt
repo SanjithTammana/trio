@@ -28,7 +28,7 @@ internal class Answer(
 
 private fun JsonObject.time(k: String) = get(k)?.takeIf { !it.isJsonNull }?.asLong?.let(Instant::ofEpochMilli)
 
-private fun JsonObject.yes(k: String) = get(k)?.takeIf { !it.isJsonNull }?.asBoolean
+internal fun JsonObject.yes(k: String) = get(k)?.takeIf { !it.isJsonNull }?.asBoolean
 
 private fun JsonObject.at(k: String) = get(k)?.takeIf { it.isJsonObject }?.asJsonObject
 
@@ -184,6 +184,17 @@ private fun finish(f: JsonObject) =
         f.list("tests").map { Tested(it("command")!!, it("seat")!!, it.yes("ok"), it.yes("old") == true) },
         f.at("review")?.let { Reviewed(it("seat")!!, it("words")!!, it.yes("same") == true) },
         f.yes("accepted") == true,
+        f.at("check")?.let { k ->
+            Checked(
+                k("command")!!,
+                k.time("at")!!,
+                Checked.State.entries.first { it.name.equals(k("state"), true) },
+                k["secs"].asLong,
+                k("output").orEmpty(),
+                k.yes("old") == true,
+                k.yes("sent") == true,
+            )
+        },
     )
 
 private fun plan(p: JsonObject) =

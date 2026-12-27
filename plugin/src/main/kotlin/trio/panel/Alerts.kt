@@ -140,10 +140,11 @@ class Alerts(private val project: Project, private val rooms: TrioRooms) {
             if (plan != null)
                 out += Alert("plan" + plan.id, "A plan for you", "${plan.steps.size} steps: ${Marks.first(plan.goal, 120)}", true)
             if (out.isEmpty() && now.settled && (!was.settled || new.isNotEmpty())) {
-                val had = was.finishes.map { it.id }.toSet()
+                // One that was still being tested is told now, with the result.
+                val had = was.finishes.filter { it.check?.state != Checked.State.RUNNING }.map { it.id }.toSet()
                 val f = now.finishes.lastOrNull { it.id !in had }
                 val last = now.chat.lastOrNull { it.from != null && it.from != "trio" && now.seat(it.to) == null && it.id !in said }
-                if (f != null) out += Alert("done", "Ready for you", sum(f, now), false)
+                if (f != null) out += Alert("done", if (f.check?.bad == true) "Tests failed" else "Ready for you", sum(f, now), false)
                 else if (last != null) out += Alert("done", "Done", Marks.first(last.text, 160), false)
             }
             return out
@@ -159,6 +160,10 @@ class Alerts(private val project: Project, private val rooms: TrioRooms) {
             val files = if (f.files.size == 1) "1 file changed" else "${f.files.size} files changed"
             val tests =
                 when {
+                    f.check?.state == Checked.State.PASSED && !f.check.old -> "tests passed"
+                    f.check?.state == Checked.State.PASSED -> "files changed while the tests ran"
+                    f.check?.state == Checked.State.FAILED -> "tests failed"
+                    f.check?.state == Checked.State.BROKEN -> "the tests did not finish"
                     f.tests.isEmpty() -> "no test was run"
                     f.tests.any { it.ok == false } -> "tests failed"
                     f.tests.any { it.ok == null } -> "tests gave no result"

@@ -45,8 +45,9 @@ flowchart LR
 | Take a turn back | ↶ on its card, for all files or one |
 | Have the work reviewed | **Review** on the card, or type `/review`. Without a reviewer in the team one joins that only reads, on another agent if you have one |
 | Have a problem fixed | **Fix It** on the card for the worst, or click one problem: **Fix**, **Show**, **Not a Problem…** |
+| Know that it works | **Run Tests** on the card, or type `/test`. The first time you say which command that is |
 | Keep your files out of it | **New Chat**, tick **Work in Its Own Copy**. Then **Review** and **Put into Project** |
-| Use your phone | Say yes to Air at the first new chat. In Air you can type `/plan`, `/go`, `/changes`, `/review`, `/undo`, `/apply` |
+| Use your phone | Say yes to Air at the first new chat. In Air you can type `/plan`, `/go`, `/changes`, `/review`, `/test`, `/undo`, `/apply` |
 
 ## Plans
 ```mermaid
@@ -61,6 +62,19 @@ flowchart LR
 - **2 of 5** on a step is the agent's own list of what it has to do. Claude Code in its terminal gives none.
 - **Stop** holds the plan. **Go On** tries what did not work again and keeps what is done.
 - You still answer for each agent as its mode says; saying yes to a plan allows nothing else.
+
+## Tests
+
+```mermaid
+flowchart LR
+  Done[The team is done] --> Run[Trio runs your tests] -- passed --> Card[Ready for you]
+  Run -- failed --> Fix[Fix Tests: whoever wrote it mends it] --> Run
+```
+
+- What an agent says it tested is its word. **Run by Trio** means Trio saw how the tests ended. Click the line to read what they printed.
+- Trio only suggests a command. Nothing runs that you did not confirm, and neither the project nor an agent can change it. It is kept in `~/.trio/team/checks`, on this computer.
+- Tick **Run them whenever the team is done** and you hear about finished work once, with the result.
+- Tests run code the agents may have written, as if you started them yourself. Environment variables that look like keys are left out. After 10 minutes they are stopped.
 
 ## Review
 ```mermaid

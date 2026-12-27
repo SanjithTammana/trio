@@ -62,6 +62,11 @@ const DO = {
   reject: (chat, c, n) => op('reject', { chat, ask: pick(c.asks.slice(-2), n)?.id ?? 'none', why: 'hello instead' }),
   model: (chat, c, n) =>
     op('model', { chat, seat: pick(c.seats, n).handle, model: pick(['cheap-1', 'better-2', undefined], (n * 31) % 1) }),
+  runTests: (chat, c, n) =>
+    op('set_check', { chat, command: pick(['exit 0', 'exit 1', 'node -e "setTimeout(()=>{},3000)"'], n), auto: n > 0.7 }).then(() =>
+      op('run_tests', { chat }),
+    ),
+  fixTests: (chat) => op('fix_check', { chat }),
   propose: (chat, c, n) => {
     const steps = Array.from({ length: 1 + Math.floor(n * 4) }, (_, i) => ({
       to: pick(c.seats, (n * (7 + i)) % 1).handle,
@@ -118,6 +123,9 @@ function wrong({ chat: c, working, settled }) {
     if (p.state === 'going' && settled && !p.steps.some((s) => s.state === 'works')) return p.id + ' is under way, and nobody works on it';
     if (!p.says.length || !p.says.every((id) => c.says.some((s) => s.id === id))) return p.id + ' stands nowhere in the chat';
   }
+  const tested = c.finishes.filter((f) => f.check?.state === 'running');
+  if (tested.length > 1) return 'two tests run at once';
+  if (tested.length && settled) return 'settled while tests run';
   const changes = c.changes.map((x) => x.id);
   for (const f of c.finishes) {
     if (!f.files.length) return 'an empty card: ' + f.id;

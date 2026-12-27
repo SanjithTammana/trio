@@ -49,6 +49,16 @@ class AlertsTest {
     }
 
     @Test
+    fun `while Trio tests it nothing is told, and then once with the result`() {
+        fun tested(how: Checked.State) = finish(emptyList()).copy(check = Checked("npm test", Instant.now(), how, 3, "", false, false))
+        val chat = base.chat + says("n1", base.seats[0].handle, "All done.")
+        val runs = base.copy(chat = chat, finishes = listOf(tested(Checked.State.RUNNING)))
+        assertTrue(Alerts.news(base, runs).isEmpty())
+        val bad = Alerts.news(runs, runs.copy(finishes = listOf(tested(Checked.State.FAILED)), settled = true)).single()
+        assertEquals("Tests failed" to "1 file changed, tests failed, nobody reviewed it.", bad.title to bad.text)
+    }
+
+    @Test
     fun `an old test never sounds like a passed one`() {
         assertTrue(Alerts.sum(finish(listOf(Tested("pytest", "b", true, true))), base).contains("before the last edit"))
         assertTrue(Alerts.sum(finish(listOf(Tested("pytest", "b", null, false))), base).contains("no result"))

@@ -25,6 +25,9 @@ pub struct Finish {
     pub files: Vec<File>,
     pub tests: Vec<Test>,
     pub review: Option<Review>,
+    /// What Trio ran itself.
+    #[serde(default)]
+    pub check: Option<crate::team::check::Check>,
     #[serde(default)]
     pub accepted: bool,
 }
@@ -119,7 +122,7 @@ impl Chat {
 
 impl Room {
     /// Nobody works and nothing waits, not even for an agent's usage to come back.
-    fn over(&self) -> bool {
+    pub(crate) fn over(&self) -> bool {
         self.open.is_empty() && self.desks.values().all(|d| !d.working && d.queue.is_empty())
     }
 
@@ -176,48 +179,10 @@ impl Room {
             files,
             tests: tests(&lines, begun(first), edited),
             review,
+            check: None,
             accepted: false,
         })
     }
-}
-
-/// The finish in a few words, where there is no card to show: in another editor, or on a phone.
-pub(crate) fn words(c: &Chat, f: &Finish) -> String {
-    let files = |n: usize| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
-    let mut out = format!("**Ready: {} changed**", files(f.files.len()));
-    for x in f.files.iter().take(8) {
-        out += &format!("\n- {}{}", x.path, x.add.zip(x.del).map(|(a, d)| format!(" (+{a} −{d})")).unwrap_or_default());
-    }
-    if f.files.len() > 8 {
-        out += &format!("\n- and {} more", f.files.len() - 8);
-    }
-    out += "\n\n";
-    if f.tests.is_empty() {
-        out += "No test was run.";
-    }
-    for t in &f.tests {
-        let how = match t.ok {
-            Some(true) => "Passed",
-            Some(false) => "Failed",
-            None => "No result",
-        };
-        out += &format!(
-            "{how}: `{}`{}\n",
-            crate::team::store::short(&t.command, 80).replace('`', "'"),
-            if t.old { ", before the last edit" } else { "" }
-        );
-    }
-    out = out.trim_end().to_string();
-    out +=
-        &f.review.as_ref().map_or("\n\nNobody reviewed it.".to_string(), |r| format!("\n\n{} reviewed it: {}", c.name(&r.seat), r.words));
-    let open = c.open_findings();
-    if !open.is_empty() {
-        out += &format!("\n\n**Found: {}**", open.len());
-        for f in open.iter().take(8) {
-            out += &format!("\n- `{}`: {}", f.place(), f.title);
-        }
-    }
-    out + if c.copy.is_some() { "\n\n`/apply` puts it into your project." } else { "\n\n`/undo` takes back the last turn." }
 }
 
 impl Hub {
@@ -237,10 +202,15 @@ impl Hub {
     /// After a turn: when the team is done and files changed, sum it up. Until then the chat has not settled.
     pub(crate) fn wrap(self: &Arc<Self>, chat: &str) {
         // You may take something back while the files are compared. Then once more, with what is left.
+        let last = |r: &mut Room| r.chat.finishes.last().map(|f| f.id.clone());
+        let before = self.with(chat, last);
         for _ in 0..5 {
             if self.sum_up(chat) {
                 break;
             }
+        }
+        if self.with(chat, last) != before {
+            self.check_new(chat);
         }
         self.with(chat, |r| {
             r.wrapping = r.wrapping.saturating_sub(1);

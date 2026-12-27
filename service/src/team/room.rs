@@ -78,6 +78,7 @@ pub(crate) struct Room {
     pub(crate) open: HashMap<String, Open>,
     /// Turns that ended and are still being summed up.
     pub(crate) wrapping: u32,
+    pub(crate) checking: crate::team::check::Checking,
     pub(crate) dirty: bool,
     pub(crate) unsaved: BTreeSet<(String, u64)>,
 }
@@ -91,7 +92,17 @@ impl Room {
             l.rev = rev;
             desks.entry(l.seat.clone()).or_default().lines.push(l);
         }
-        Self { chat, desks, rev, alone: 0, open: HashMap::new(), wrapping: 0, dirty: false, unsaved: BTreeSet::new() }
+        Self {
+            chat,
+            desks,
+            rev,
+            alone: 0,
+            open: HashMap::new(),
+            wrapping: 0,
+            checking: Default::default(),
+            dirty: false,
+            unsaved: BTreeSet::new(),
+        }
     }
 
     /// Who else is changing files now, when `seat` may change some too: one writes at a time.

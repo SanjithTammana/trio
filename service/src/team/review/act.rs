@@ -21,6 +21,11 @@ enum Who {
     New(Vec<String>, Vec<String>),
 }
 
+/// Whoever wrote it mends it, and the lead when that one is gone or may only read.
+pub(crate) fn hands(r: &Room, wrote: Option<&str>) -> String {
+    wrote.filter(|h| r.chat.seat(h).is_some_and(|s| s.mode != modes::READ)).unwrap_or(LEAD).into()
+}
+
 impl Room {
     fn reviewer(&self) -> Result<Who, String> {
         let work = self.unreviewed(false);
@@ -46,7 +51,7 @@ impl Room {
     /// The seat that should fix this: who wrote the file last, else the lead.
     fn author(&self, path: &str) -> String {
         let last = self.chat.changes.iter().rev().find(|c| c.seat != "you" && c.files.iter().any(|f| f.path == path)).map(|c| &c.seat);
-        last.filter(|h| self.chat.seat(h).is_some_and(|s| s.mode != modes::READ)).cloned().unwrap_or_else(|| LEAD.into())
+        hands(self, last.map(String::as_str))
     }
 
     /// A reviewer's turn ended. What it saw needs no second look, and the card that waits says who it was.

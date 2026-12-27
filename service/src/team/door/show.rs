@@ -112,10 +112,12 @@ impl Door {
             self.said(c, s, false);
         }
         shown.says = c.says.len();
-        for f in c.finishes.get(shown.finishes..).unwrap_or_default() {
-            self.update(chat, text("agent_message_chunk", format!("{chat}-{}", f.id), &crate::team::turn::finish::words(c, f)));
+        // Not before Trio's own tests of it are through: this is said once.
+        let through = |f: &&crate::team::turn::finish::Finish| f.check.as_ref().is_none_or(|k| k.state != crate::team::check::How::Running);
+        for f in c.finishes.get(shown.finishes..).unwrap_or_default().iter().take_while(through) {
+            shown.finishes += 1;
+            self.update(chat, text("agent_message_chunk", format!("{chat}-{}", f.id), &crate::team::turn::ready::words(c, f)));
         }
-        shown.finishes = c.finishes.len();
         for a in &c.asks {
             if a.answered.is_none() && shown.asked.insert(a.id.clone()) {
                 self.next += 1;

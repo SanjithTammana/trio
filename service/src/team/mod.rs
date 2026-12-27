@@ -14,6 +14,7 @@
 //! | `turn` | one turn of one agent, up to who goes on when it runs out. One agent of a chat writes at a time |
 //! | `saved` | states of the files, undo and a chat's own copy |
 //! | `review` | what a reviewer looks at, what it finds, and what becomes of that |
+//! | `check` | the project's own tests, run by Trio |
 //! | `claude` | Claude Code in its terminal |
 //! | `plan` | tasks in order that the person started |
 //! | `door`, `link` | editors, windows and the agents' tools |
@@ -24,6 +25,7 @@
 mod acp;
 mod ask;
 mod chat;
+mod check;
 mod choose;
 mod claude;
 mod door;
