@@ -72,7 +72,11 @@ await test(async () => {
   // ---- It names a file with the whole path.
   await t.to('builder', 'WHERE');
   g = await rests(t.chat);
-  check('what it says names the project, not the copy', last(g).includes(path.join(t.d, 'a.txt')) && !last(g).includes('copies'), last(g));
+  check(
+    'what it says names the project, not the copy',
+    last(g).startsWith(path.join(t.d, 'a.txt')) && !last(g).includes('copies'),
+    last(g),
+  );
 
   // ---- What Git ignores stays in the copy.
   await t.to('builder', 'WRITE secret.txt x');
@@ -81,6 +85,7 @@ await test(async () => {
 
   // ---- The same line. The second one puts its part in again, and both are there.
   await t.to('tester', `LINE a.txt 3 THREE-T AFTER ${t.mark('second')}`);
+  await t.here('second');
   await t.to('builder', 'LINE a.txt 3 THREE-B');
   await until(t.chat, (g) => !g.working.includes('builder') && lines(t.d)[2] === 'THREE-B');
   t.go('second');

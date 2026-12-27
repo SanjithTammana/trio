@@ -3,15 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { last, rests, trouble, until } from './lib/chat.mjs';
 import { lines, said, team } from './lib/side.mjs';
-import { check, op, read, sleep, test } from './lib/world.mjs';
+import { check, op, read, test } from './lib/world.mjs';
 
 await test(async () => {
   // ---- Never ends: somebody is always faster. Then the person hears of it, and nothing is lost.
   const x = await team();
   await op('side', { chat: x.chat, on: true });
   await x.to('builder', `LINE a.txt 1 ONE-B AFTER ${x.mark('go')}`);
-  await until(x.chat, (g) => g.chat.copies.builder && g.lines.some((l) => l.seat === 'builder' && l.kind === 'start'));
-  await sleep(1500);
+  await x.here('go');
   let g;
   let n = 0;
   const faster = setInterval(() => {

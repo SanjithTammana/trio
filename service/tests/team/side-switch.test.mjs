@@ -15,9 +15,8 @@ await test(async () => {
 
   // ---- More than can be shown.
   await t.to('builder', `LINE a.txt 1 ONE AFTER ${t.mark('go')}`);
-  await until(t.chat, (g) => g.lines.some((l) => l.seat === 'builder' && l.kind === 'start') && g.working.includes('builder'));
+  await t.here('go');
   const long = Array.from({ length: 4000 }, (_, i) => 'mine ' + i).join('\n') + '\n';
-  await wait(() => lines(work).includes('FOUR'));
   fs.writeFileSync(path.join(work, 'big.txt'), long);
   fs.writeFileSync(path.join(t.d, 'big.txt'), 'theirs\n');
   t.go('go');
@@ -48,9 +47,9 @@ await test(async () => {
   );
 
   // ---- Taken off the team at work, its copy goes, and what it did is in.
-  const gone = g.chat.copies.builder;
   await t.to('builder', 'LINE a.txt 7 SEVEN THEN STAY');
-  await until(t.chat, () => lines(gone.work)[6] === 'SEVEN');
+  g = await until(t.chat, (g) => lines(g.chat.copies.builder?.work ?? 'none')[6] === 'SEVEN');
+  const gone = g.chat.copies.builder;
   await op('remove', { chat: t.chat, seat: 'builder' });
   check('its copy goes', !!(await wait(async () => !fs.existsSync(gone.path) && !(await get(t.chat)).chat.copies.builder)), gone);
   check('and what it did is in', lines(t.d)[6] === 'SEVEN', lines(t.d));

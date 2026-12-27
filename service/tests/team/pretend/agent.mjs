@@ -238,6 +238,8 @@ async function turn(text) {
   // Changes one line, once a certain file is there.
   const line = /LINE (\S+) (\d+) (\S+)(?: AFTER (\S+))?/.exec(last);
   if (line) {
+    // It has the message, and its copy is as the project is.
+    if (line[4]) fs.writeFileSync(line[4] + '.here', '');
     for (let i = 0; i < 600 && line[4] && !cancelled && !fs.existsSync(line[4]); i++) await sleep(50);
     const all = fs.readFileSync(line[1], 'utf8').split('\n');
     all[line[2] - 1] = line[3];

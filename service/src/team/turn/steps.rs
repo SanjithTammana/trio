@@ -68,14 +68,26 @@ pub(crate) fn both_ends(text: &str) -> String {
     format!("{start}\n… {} characters left out …\n{end}", all - START - END)
 }
 
+/// What a folder is called, the longer name first: on a Mac `/var` is `/private/var`, and an agent can name either.
+pub(crate) fn names(dir: &str) -> Vec<String> {
+    let real = cfg!(unix).then(|| std::fs::canonicalize(dir).ok()?.to_str().map(String::from)).flatten();
+    real.into_iter().filter(|r| r != dir).chain([dir.to_string()]).collect()
+}
+
 impl Room {
     /// Where a file of the seat's own copy is in the team's folder: the copy goes away, and nobody looks there.
     pub(crate) fn at_home(&self, seat: &str, path: &str) -> String {
         let f = |s: &str| s.replace('\\', "/");
-        let (p, own) = (f(path), f(self.spot(seat)) + "/");
-        let inside =
-            self.apart(seat) && p.get(..own.len()).is_some_and(|h| if cfg!(windows) { h.eq_ignore_ascii_case(&own) } else { h == own });
-        if inside { format!("{}/{}", self.chat.place(), &p[own.len()..]) } else { path.to_string() }
+        if !self.apart(seat) {
+            return path.to_string();
+        }
+        let p = f(path);
+        let below = |own: &String| {
+            let own = f(own) + "/";
+            let same = p.get(..own.len()).is_some_and(|h| if cfg!(windows) { h.eq_ignore_ascii_case(&own) } else { h == own });
+            same.then(|| format!("{}/{}", self.chat.place(), &p[own.len()..]))
+        };
+        names(self.spot(seat)).iter().find_map(below).unwrap_or_else(|| path.to_string())
     }
 
     /// `path` as the person knows it: from the chat's folder.

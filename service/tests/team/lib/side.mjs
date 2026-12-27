@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { until } from './chat.mjs';
 import { git } from './git.mjs';
-import { FAKE, folder, op, read } from './world.mjs';
+import { FAKE, folder, op, read, wait } from './world.mjs';
 
 const TEN = 'one two three four five six seven eight nine ten'.split(' ');
 export const said = (g, seat, text) => g.lines.some((l) => l.seat === seat && l.id === 'trio' && l.text.includes(text));
@@ -24,6 +24,8 @@ export async function team() {
   await op('add', { chat, role: 'Builder' });
   await op('add', { chat, role: 'Tester' });
   const mark = (n) => path.join(d, '..', path.basename(d) + '.' + n);
-  return { d, chat, mark, go: (n) => fs.writeFileSync(mark(n), ''), to: (seat, text) => op('say', { chat, to: seat, text }) };
+  /** Until somebody who works AFTER this mark has begun. */
+  const here = (n) => wait(() => fs.existsSync(mark(n) + '.here'));
+  return { d, chat, mark, here, go: (n) => fs.writeFileSync(mark(n), ''), to: (seat, text) => op('say', { chat, to: seat, text }) };
 }
 export const both = (chat) => until(chat, (g) => g.working.includes('builder') && g.working.includes('tester'));

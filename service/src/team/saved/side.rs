@@ -50,7 +50,11 @@ impl Room {
         }
         // As Windows writes it, as links do, and as code does.
         let ways: [fn(&str) -> String; 3] = [|s| s.replace('/', "\\"), |s| s.replace('\\', "/"), |s| s.replace(['/', '\\'], "\\\\")];
-        ways.iter().fold(text.to_string(), |t, way| path_in(&t, &way(own), &way(team)))
+        let names = crate::team::turn::steps::names(own);
+        names
+            .iter()
+            .flat_map(|own| ways.iter().map(move |way| (way(own), way(team))))
+            .fold(text.to_string(), |t, (own, team)| path_in(&t, &own, &team))
     }
 
     /// Whether somebody changes files in the team's folder itself now.
