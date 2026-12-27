@@ -3,9 +3,6 @@ package trio.check
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import java.awt.*
-import java.awt.event.*
-import javax.swing.*
-import trio.panel.data.*
 import trio.panel.ui.key
 
 /** What was done to the window, and what went wrong with it. */
@@ -19,6 +16,23 @@ internal class Report {
         trail += what
         if (trail.size > 6) trail.removeFirst()
     }
+
+    private val there = sortedSetOf<String>()
+    private val pressed = HashSet<String>()
+
+    /** A button that could be pressed. */
+    fun there(button: String) {
+        there += button
+    }
+
+    fun fresh(button: String) = button !in pressed
+
+    fun pressed(button: String) {
+        pressed += button
+    }
+
+    /** Buttons that were there but that chance never led to. */
+    fun left() = there - pressed
 
     private val ide = LinkedHashMap<String, Int>()
 

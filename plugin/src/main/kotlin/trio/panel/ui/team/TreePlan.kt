@@ -1,6 +1,5 @@
 package trio.panel.ui.team
 
-import java.awt.*
 import java.awt.geom.*
 import kotlin.math.*
 import trio.panel.data.*

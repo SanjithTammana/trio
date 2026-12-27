@@ -35,7 +35,8 @@ fun RoomState.blocks(seat: String): List<Block> {
                 .filter { it.opener == seat }
                 .map { Block(minutes(it.from), end(it.to), "talks to ${name(it.other)}", Doing.TALK, it.other, it.to == null) }
     val out = over.toMutableList()
-    for (t in tasks.filter { it.seat == seat }) {
+    for (t in tasks) {
+        if (t.seat != seat || t.endedAt != null && t.endedAt < startedAt) continue
         val start = t.startedAt?.let(::minutes)
         if (t.after != null)
             out += Block(minutes(t.queuedAt), start ?: now, "waits for ${name(t.after)}", Doing.WAIT, t.after, start == null)
@@ -103,9 +104,13 @@ fun RoomState.status(seat: Seat): Status {
 val RoomState.troubles: List<Trouble>
     get() = chat.mapNotNull { it.trouble }.filter { it.open }
 
+/** An agent asks, or a plan waits for your word while nobody works. */
+val RoomState.needsYou
+    get() = asks.any { it.answeredAt == null } || settled && plan?.waits == true
+
 /** The whole chat in a word or two. */
 fun RoomState.word(): String {
-    if (asks.any { it.answeredAt == null }) return "needs you"
+    if (needsYou) return "needs you"
     val busy = seats.count { status(it).mood in setOf(Mood.WORKING, Mood.TALKING) }
     return when {
         busy > 0 -> "$busy working"
@@ -146,7 +151,6 @@ sealed interface Entry {
     data class Finished(val text: String, val ok: Boolean) : Entry
 }
 
-/** The whole chat of one seat, oldest first: its tasks, messages in both directions, steps, questions and results. */
 /** Every agent below this one, however deep. */
 fun RoomState.below(seat: String): List<Seat> {
     val out = LinkedHashSet<Seat>()
@@ -159,8 +163,10 @@ fun RoomState.below(seat: String): List<Seat> {
     return out.toList()
 }
 
+/** The whole chat of one seat, oldest first: its tasks, messages in both directions, steps, questions and results. */
 fun RoomState.thread(seat: Seat, journal: List<JournalLine>): List<Entry> {
     val ends = journal.filter { it.kind == Line.TOOL_END }.associateBy { it.id }
+    val asked = asks.associateBy { it.id }
     val timed = ArrayList<Pair<Instant, Entry>>()
     for (l in journal) when (l.kind) {
         Line.START -> timed += l.at to Entry.Given(l.text)
@@ -169,16 +175,21 @@ fun RoomState.thread(seat: Seat, journal: List<JournalLine>): List<Entry> {
             val e = ends[l.id]
             timed += l.at to Entry.Step("${l.id}", l.tool ?: "other", l.text, if (e == null) null else e.ok ?: true, e?.text.orEmpty())
         }
-        Line.ASK -> asks.firstOrNull { it.id == l.id }?.let { timed += l.at to Entry.Question(it) }
+        Line.ASK -> asked[l.id]?.let { timed += l.at to Entry.Question(it) }
         Line.END -> timed += l.at to Entry.Finished(l.text, l.ok ?: true)
         Line.TOOL_END,
         Line.ANSWER -> {}
     }
     for (s in seat.switches) timed += s.at to Entry.Moved(s.from, s.to)
     // Work given and results are messages too. Here they are shown once.
-    val given = journal.filter { it.kind == Line.START }.map { it.text }
+    val starts = journal.filter { it.kind == Line.START }
+    // A message is in the first turn that begins after it, or in the one after that when somebody else came first.
+    fun given(c: ChatLine): Boolean {
+        val i = starts.binarySearchBy(c.at) { it.at }.let { if (it < 0) -it - 1 else it }
+        return (maxOf(0, i - 1)..minOf(starts.lastIndex, i + 3)).any { c.text in starts[it].text }
+    }
     val written = journal.filter { it.kind == Line.TEXT }.map { it.text.trim() }.toSet()
-    for (c in chat) if (c.from == seat.handle && c.text.trim() !in written || c.to == seat.handle && given.none { c.text in it })
+    for (c in chat) if (c.from == seat.handle && c.text.trim() !in written || c.to == seat.handle && !given(c))
         timed += c.at to Entry.Message(c.from, c.text, c.id)
     return foldLoops(timed.sortedBy { it.first }.map { it.second })
 }

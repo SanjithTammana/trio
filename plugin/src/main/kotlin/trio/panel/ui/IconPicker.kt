@@ -139,7 +139,11 @@ class IconPicker(private val host: Host, private val seat: Seat) : DialogWrapper
     }
 
     private fun find() {
-        val found = IconLibrary.search(search.text).filter { if (solid.isSelected) it.hasFilled else it.hasOutline }
+        val found =
+            IconLibrary.search(search.text)
+                .filter { if (solid.isSelected) it.hasFilled else it.hasOutline }
+                // The one you have now stands first, so that you see it beside what you could take instead.
+                .let { all -> if (search.text.isBlank()) all.sortedByDescending { it.name == choice.name } else all }
         quiet = true
         model.replaceAll(found)
         if (choice.kind == IconChoice.LIBRARY)

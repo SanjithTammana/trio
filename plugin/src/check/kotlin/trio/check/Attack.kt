@@ -11,7 +11,6 @@ import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.util.ui.UIUtil
 import java.awt.*
-import java.awt.event.*
 import javax.swing.*
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
@@ -65,7 +64,7 @@ class Attack(private val project: Project, seed: Int) {
         watch.end()
         val left = withContext(ui) { moves.over().filter { it is Dialog || moves.popups().isNotEmpty() }.map { it.javaClass.simpleName } }
         val fine = after(ui)
-        return "steps=$steps paints=${moves.paints} looks=$looks $watch\n   did ${report.moves()}\n   left open: $left\n   $fine\n$report"
+        return "steps=$steps paints=${moves.paints} looks=$looks $watch\n   did ${report.moves()}\n   never pressed: ${report.left()}\n   left open: $left\n   $fine\n$report"
     }
 
     /**

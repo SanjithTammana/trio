@@ -179,6 +179,13 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
     private fun leave(b: AbstractButton) =
         listOf(b.text, b.toolTipText).any { it != null && (it.contains("Attach") || it.contains("Own Picture")) }
 
+    /** What a button does, whoever it does it to: "Close Tester 2" is the same as "Close Lead". */
+    private fun name(b: AbstractButton) =
+        b.text
+            .orEmpty()
+            .ifEmpty { b.toolTipText.orEmpty() }
+            .replace(Regex("^(Open|Close|Undo) (?!All|the|its|your).*?( in its own tab)?$"), "$1 …$2")
+
     private fun touch() {
         val c =
             all(frame.rootPane)
@@ -192,6 +199,8 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
                                 it.mouseListeners.any { l -> l.javaClass.name.startsWith("trio.panel") })
                 }
                 .toList()
+                .onEach { if (it is AbstractButton) report.there(name(it)) }
+                .let { all -> all.filter { it is AbstractButton && report.fresh(name(it)) }.ifEmpty { all } }
                 .randomOrNull(rnd) ?: return report.note("nothing there")
         val far = Point(rnd.nextInt(maxOf(1, c.width)), rnd.nextInt(maxOf(1, c.height)))
         when (c) {
@@ -230,13 +239,14 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
                 if (c is JTextField && rnd.nextInt(3) > 0) c.postActionEvent()
             }
             is AbstractButton -> {
-                report.note("button:${c.text.orEmpty().ifEmpty { c.toolTipText.orEmpty() }}")
+                report.note("button:${name(c)}")
+                report.pressed(name(c))
                 repeat(if (rnd.nextInt(6) == 0) 4 else 1) { c.doClick(0) }
             }
             else -> {
                 report.note("click:${c.javaClass.simpleName}")
                 if (rnd.nextInt(5) == 0)
-                    listOf(KeyEvent.VK_ENTER, KeyEvent.VK_SPACE, KeyEvent.VK_ESCAPE, KeyEvent.VK_CONTEXT_MENU).random(rnd).let {
+                    KEYS.random(rnd).let {
                         key(c, it)
                     }
                 else mouse(c, far.x, far.y, rnd.nextInt(5) == 0)
@@ -249,7 +259,7 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
         val r = rooms.all.randomOrNull(rnd) ?: return
         val s = r.source
         val seat = s.state().seats.randomOrNull(rnd)?.handle ?: return
-        when (rnd.nextInt(12)) {
+        when (rnd.nextInt(19)) {
             in 0..5 -> {
                 report.note("say")
                 s.say((if (rnd.nextBoolean()) "@$seat " else "") + Inputs.ASKED.random(rnd))
@@ -282,12 +292,76 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
                 report.note("rename")
                 s.rename(Inputs.TYPED.random(rnd))
             }
+            11 -> {
+                report.note("review")
+                s.haveReviewed()
+                when (rnd.nextInt(4)) {
+                    0 ->
+                        s.setTests(
+                            listOf("exit 0", "exit 1", "", Inputs.TYPED.random(rnd).let { "echo $it" }).random(rnd).take(40),
+                            rnd.nextBoolean(),
+                        )
+                    1 -> s.runTests()
+                    2 -> s.fixTests()
+                }
+            }
+            12 -> {
+                report.note("finding")
+                // One that is there, or one that never was.
+                val f = s.state().findings.randomOrNull(rnd)?.id ?: "f0"
+                if (rnd.nextBoolean()) s.fix(listOf(f, "f999")) else s.forgive(f, Inputs.TYPED.random(rnd))
+            }
+            16,
+            17 -> {
+                report.note("plan")
+                val seats = s.state().seats.map { it.handle }
+                val p = s.state().plans.lastOrNull()
+                when (rnd.nextInt(6)) {
+                    0,
+                    1 -> s.say("PROPOSE " + proposal(seats), "lead")
+                    2,
+                    3 -> s.go(p?.id ?: "p0")
+                    4 -> s.dropPlan(p?.id ?: "p0", if (rnd.nextBoolean()) "" else Inputs.TYPED.random(rnd))
+                    else ->
+                        s.step(
+                            p?.id ?: "p0",
+                            rnd.nextInt(5),
+                            Inputs.TYPED.random(rnd).takeIf { rnd.nextBoolean() },
+                            seats.random(rnd).takeIf { rnd.nextBoolean() },
+                            rnd.nextBoolean().takeIf { rnd.nextBoolean() },
+                        )
+                }
+            }
+            15 -> {
+                report.note("model")
+                s.models(seat) { all -> s.model(seat, all.randomOrNull(rnd)?.key?.takeIf { rnd.nextInt(3) > 0 }) }
+                s.mode(seat.takeIf { rnd.nextBoolean() }, trio.panel.ui.Modes.all.random(rnd).key)
+            }
+            13 -> {
+                report.note("steer")
+                val t = s.state().tasks.filter { it.startedAt == null && it.endedAt == null }.randomOrNull(rnd)?.id ?: "t0"
+                if (rnd.nextBoolean()) s.now(seat) else s.takeBack(t) {}
+            }
+            14 -> {
+                report.note("other answer")
+                s.state().asks.lastOrNull()?.let {
+                    if (rnd.nextBoolean()) s.allowAlways(it.id) else s.reject(it.id, Inputs.TYPED.random(rnd))
+                }
+                if (rnd.nextInt(3) == 0) s.askAgain()
+            }
             else -> {
                 report.note("finish")
                 s.state().finishes.randomOrNull(rnd)?.let { if (rnd.nextBoolean()) s.undoFinish(it.id) else s.accept(it.id) }
             }
         }
     }
+
+    private fun proposal(seats: List<String>) =
+        List(1 + rnd.nextInt(4)) { i ->
+                val task = listOf("WRITE p.txt x", "SLOW", "FAR 1 3", "hello", "FAILS").random(rnd)
+                """{"to":"${seats.random(rnd)}","task":"$task","after":[${if (i > 0 && rnd.nextBoolean()) i else ""}]}"""
+            }
+            .joinToString(",", """{"goal":"Any order","steps":[""", "]}")
 
     private fun home() = File(System.getenv("TRIO_HOME"), "team")
 
@@ -299,5 +373,19 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
             .toList()
             .randomOrNull(rnd)
             ?.destroyForcibly()
+    }
+
+    private companion object {
+        val KEYS =
+            listOf(
+                KeyEvent.VK_ENTER,
+                KeyEvent.VK_SPACE,
+                KeyEvent.VK_ESCAPE,
+                KeyEvent.VK_CONTEXT_MENU,
+                KeyEvent.VK_UP,
+                KeyEvent.VK_DOWN,
+                KeyEvent.VK_LEFT,
+                KeyEvent.VK_RIGHT,
+            )
     }
 }
