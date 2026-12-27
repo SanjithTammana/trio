@@ -8,7 +8,7 @@ import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.Plain
-import trio.panel.ui.beside
+import trio.panel.ui.asWideAsText
 import trio.panel.ui.px
 import trio.panel.ui.tip
 import trio.panel.ui.words
@@ -28,23 +28,12 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
     init {
         isOpaque = false
         isVisible = false
-        val fill = {
-            val s = beside(width, 10)
-            border = javax.swing.border.EmptyBorder(px(2), s, px(4), s)
-        }
-        fill()
-        addComponentListener(
-            object : java.awt.event.ComponentAdapter() {
-                override fun componentResized(e: java.awt.event.ComponentEvent) {
-                    fill()
-                }
-            },
-        )
+        asWideAsText(2, 4)
         add(words)
         add(
             JButton("Stop").apply {
                 isOpaque = false
-                toolTipText = "Stops everybody in this chat"
+                toolTipText = "Stop everybody"
                 addActionListener { host.source.stop() }
             },
             BorderLayout.EAST,
@@ -68,10 +57,10 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
     private fun say(s: RoomState) {
         val asks = s.seats.filter { s.status(it).mood == Mood.ASKING }
         val work = s.seats.filter { s.status(it).mood in BUSY && it !in asks }
-        words.icon = if (work.isEmpty()) Mark("alert-circle", 16, Look.ask) else spin
-        words.foreground = if (work.isEmpty()) Look.ask else Look.dim
+        // The question itself stands at the top. Once is enough.
+        words.icon = if (work.isEmpty()) Mark("player-pause", 16) else spin
         words.text =
-            if (work.isEmpty()) "${asks[0].name} asks you, see the top"
+            if (work.isEmpty()) "Waits for your answer"
             else {
                 val since =
                     s.tasks
@@ -85,6 +74,7 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
                     (sec?.let { if (it < 60) ", $it s" else if (it < 3600) ", ${it / 60} min" else ", ${it / 3600} h ${it / 60 % 60} min" }
                         ?: "")
             }
+        s.plan?.takeIf { it.state == Plan.State.GOING }?.far?.let { (done, of) -> words.text += "  ·  plan: $done of $of done" }
         words.toolTipText = tip(words.text)
     }
 

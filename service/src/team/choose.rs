@@ -6,7 +6,7 @@
 //! Air's own finished copy is used when there is one, so nothing is downloaded twice; then what is
 //! installed on this machine; else Trio sets up a copy in `~/.trio/agents` on first use.
 
-use super::claude;
+use crate::team::claude;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -105,7 +105,7 @@ fn plain(name: &str) -> bool {
 fn run(c: &mut std::process::Command, what: &str) -> Result<(), String> {
     let out = c.stdin(std::process::Stdio::null()).output().map_err(|e| format!("{what}: {e}"))?;
     let said = String::from_utf8_lossy(&out.stderr);
-    if out.status.success() { Ok(()) } else { Err(format!("{what}: {}", super::store::short(&said, 300))) }
+    if out.status.success() { Ok(()) } else { Err(format!("{what}: {}", crate::team::store::short(&said, 300))) }
 }
 
 /// Set up a copy of a registry agent. It counts only once the marker is written.
@@ -232,7 +232,7 @@ fn find() -> Vec<Choice> {
         .into_iter()
         .map(|(name, _)| Choice { key: format!("own:{name}"), name, ready: true, here: true, note: "yours, from Air".into() })
         .collect();
-    let installed = crate::agents::registry::installed().unwrap_or_default();
+    let installed = crate::agents::installed::installed().unwrap_or_default();
     let has = |tool: &str| crate::agents::registry::which(tool).is_some();
     let (npx, uvx) = (has("npx"), has("uvx"));
     let mut rest = Vec::new();
@@ -307,7 +307,7 @@ pub fn start(key: &str) -> Result<Start, String> {
         if let Some(s) = from_copy(e) {
             return Ok(s);
         }
-        if let Some(f) = crate::agents::registry::installed().unwrap_or_default().into_iter().find(|f| f.id == key) {
+        if let Some(f) = crate::agents::installed::installed().unwrap_or_default().into_iter().find(|f| f.id == key) {
             return Ok(Start { program: f.path, args: f.argv.into_iter().skip(1).collect(), env: Vec::new() });
         }
         if e["distribution"].get("uvx").is_none() {

@@ -51,6 +51,8 @@ internal object Inputs {
             "TEST bad pytest",
             "GIVE builder: WRITE d.txt four",
             "GIVE reviewer: look",
+            "USE what_changed {} USE report_finding {\"file\":\"a.txt\",\"line\":1,\"level\":\"must\",\"title\":\"<html><b>x\",\"why\":\"w\"}",
+            "USE judge_finding {\"id\":\"f1\",\"fixed\":true}",
             "COST 3.5",
             "ECHO <html><b>x</b> [l](%zz) ```",
             "hello",
