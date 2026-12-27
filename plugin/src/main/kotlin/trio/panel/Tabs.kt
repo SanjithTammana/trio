@@ -17,10 +17,10 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import javax.swing.JComponent
-import trio.panel.ui.AgentTab
 import trio.panel.ui.Mark
-import trio.panel.ui.TerminalTab
 import trio.panel.ui.TrioPanel
+import trio.panel.ui.agent.AgentTab
+import trio.panel.ui.agent.TerminalTab
 import trio.panel.ui.key
 import trio.panel.ui.shown
 

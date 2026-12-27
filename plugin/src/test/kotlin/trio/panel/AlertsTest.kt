@@ -37,6 +37,22 @@ class AlertsTest {
     }
 
     @Test
+    fun `when you lead it is your turn once nobody works any more`() {
+        val said = base.copy(mine = true, chat = base.chat + says("n1", base.seats[1].handle, "Wrote it."))
+        assertTrue(Alerts.news(base.copy(mine = true), said).isEmpty())
+        val now = Alerts.news(base.copy(mine = true), said.copy(settled = true)).single()
+        assertEquals("Your turn" to "${base.seats[1].name}: Wrote it.", now.title to now.text)
+    }
+
+    @Test
+    fun `who is free is said when you lead, and who is on hold always`() {
+        val new = base.copy(tasks = emptyList(), talks = emptyList(), mine = true)
+        assertEquals(setOf("free"), new.seats.map { new.status(it).text }.toSet())
+        assertEquals("not started", new.copy(mine = false).let { it.status(it.seats[1]).text })
+        assertEquals("on hold", base.copy(tasks = emptyList(), talks = emptyList()).let { it.status(it.seats[1].copy(held = true)).text })
+    }
+
+    @Test
     fun `the end is told once, with what was found`() {
         val now =
             base.copy(
@@ -49,9 +65,27 @@ class AlertsTest {
     }
 
     @Test
+    fun `while Trio tests it nothing is told, and then once with the result`() {
+        fun tested(how: Checked.State) = finish(emptyList()).copy(check = Checked("npm test", Instant.now(), how, 3, "", false, false))
+        val chat = base.chat + says("n1", base.seats[0].handle, "All done.")
+        val runs = base.copy(chat = chat, finishes = listOf(tested(Checked.State.RUNNING)))
+        assertTrue(Alerts.news(base, runs).isEmpty())
+        val bad = Alerts.news(runs, runs.copy(finishes = listOf(tested(Checked.State.FAILED)), settled = true)).single()
+        assertEquals("Tests failed" to "1 file changed, tests failed, nobody reviewed it.", bad.title to bad.text)
+    }
+
+    @Test
     fun `an old test never sounds like a passed one`() {
         assertTrue(Alerts.sum(finish(listOf(Tested("pytest", "b", true, true))), base).contains("before the last edit"))
         assertTrue(Alerts.sum(finish(listOf(Tested("pytest", "b", null, false))), base).contains("no result"))
         assertTrue(Alerts.sum(finish(emptyList()), base).contains("no test was run"))
+    }
+
+    @Test
+    fun `what has to be fixed is told, small things are not`() {
+        fun one(level: Finding.Level) = Finding("f1", "reviewer", "a.txt", 1, level, "t", "", "", "", false)
+        val f = finish(emptyList(), Reviewed(base.seats[1].handle, "Two", false))
+        assertTrue(Alerts.sum(f, base.copy(findings = listOf(one(Finding.Level.MUST)))).endsWith(", 1 problem to fix."))
+        assertFalse(Alerts.sum(f, base.copy(findings = listOf(one(Finding.Level.SMALL)))).contains("problem"))
     }
 }

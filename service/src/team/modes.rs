@@ -1,22 +1,26 @@
-//! What an agent may do without asking: one of three modes, put onto the agent's own settings.
+//! What an agent may do without asking: one of four modes, put onto the agent's own settings.
 //!
 //!   read   looks only; Trio refuses whatever else it asks for
 //!   ask    asks before it changes a file or runs a command (the default)
+//!   edit   changes files in the project without asking, and asks before it runs commands
 //!   auto   works on its own and asks only for what it finds risky itself
 //!
-//! Every agent names its own modes differently, and the agent is what enforces them.
+//! Every agent names its own modes differently, and the agent is what enforces them. One without a mode for
+//! `edit` is told to ask, and Trio says yes to edits (`turn/free`).
 
-use super::hub::Hub;
+use crate::team::hub::Hub;
 use std::sync::Arc;
 
 pub const READ: &str = "read";
 pub const ASK: &str = "ask";
+pub const EDIT: &str = "edit";
 pub const AUTO: &str = "auto";
 
 /// The mode's name for people, and what it means.
-pub const ALL: [(&str, &str, &str); 3] = [
+pub const ALL: [(&str, &str, &str); 4] = [
     (READ, "Read only", "Looks and answers. Changes nothing."),
     (ASK, "Ask", "Asks you before it changes files or runs commands."),
+    (EDIT, "Edit freely", "Changes files in the project without asking. Asks before it runs commands."),
     (AUTO, "Auto", "Works on its own. Asks only for risky steps."),
 ];
 
@@ -25,16 +29,22 @@ pub fn ask() -> String {
 }
 
 pub fn known(mode: &str) -> Result<&'static str, String> {
-    ALL.iter().map(|m| m.0).find(|m| *m == mode).ok_or_else(|| format!("{mode:?} is not a mode: read, ask or auto"))
+    ALL.iter().map(|m| m.0).find(|m| *m == mode).ok_or_else(|| format!("{mode:?} is not a mode: read, ask, edit or auto"))
 }
 
 /// The agent's own mode that fits best, from the ones it offers.
 pub fn pick<'a>(mode: &str, offered: &'a [String]) -> Option<&'a str> {
     // Codex's `read-only` asks before edits, so it is its Ask too; for Read, Trio says no to what it asks.
+    const ASKS: &[&str] = &["default", "manual", "read-only", "ask", "build"];
+    // Codex's `workspace-write` also runs commands, which is not what this mode says.
+    if mode == EDIT {
+        let own = ["accept-edits", "acceptEdits", "auto_edit", "autoEdit"];
+        return own.iter().chain(ASKS).find_map(|w| offered.iter().find(|o| o == w)).map(String::as_str);
+    }
     let wanted: &[&str] = match mode {
         READ => &["read-only", "plan", "readonly", "read_only"],
         AUTO => &["auto", "agent", "workspace-write", "accept-edits", "acceptEdits", "auto_edit", "autoEdit", "build", "default"],
-        _ => &["default", "manual", "read-only", "ask", "build"],
+        _ => ASKS,
     };
     wanted.iter().find_map(|w| offered.iter().find(|o| o == w)).map(String::as_str)
 }
@@ -48,6 +58,7 @@ pub fn environment(program: &[&str], mode: &str) -> Option<(String, String)> {
     }
     let rules = match mode {
         READ => serde_json::json!({ "edit": "deny", "bash": "deny", "external_directory": "deny" }),
+        EDIT => serde_json::json!({ "edit": "allow", "bash": "ask", "external_directory": "ask" }),
         AUTO => serde_json::json!({ "external_directory": "ask" }),
         _ => serde_json::json!({ "edit": "ask", "bash": "ask", "external_directory": "ask" }),
     };
@@ -70,12 +81,7 @@ impl Hub {
                 for s in r.chat.seats.iter_mut().filter(|s| seat.is_none_or(|x| x == s.handle) && s.mode != mode) {
                     s.mode = mode.into();
                     s.own = None;
-                    let Some(d) = r.desks.get_mut(&s.handle) else { continue };
-                    if d.working {
-                        d.renew = true;
-                    } else {
-                        ended.extend(d.agent.take());
-                    }
+                    ended.extend(r.desks.get_mut(&s.handle).and_then(|d| d.start_anew()));
                 }
                 // What it asked for before is not given any more.
                 if mode == READ {
@@ -97,6 +103,8 @@ impl Hub {
             })
             .ok_or("That chat is gone")??;
         ended.iter().for_each(|a| a.stop());
+        // Who only reads needs no copy any more.
+        self.tidy(chat);
         wake.iter().for_each(|h| self.pump(chat, h));
         Ok(())
     }
@@ -114,6 +122,8 @@ mod tests {
         assert_eq!([READ, ASK, AUTO].map(|m| pick(m, &codex)), [Some("read-only"), Some("read-only"), Some("agent")]);
         assert_eq!([READ, ASK, AUTO].map(|m| pick(m, &agy)), [Some("plan"), Some("default"), Some("auto")]);
         assert_eq!([READ, ASK, AUTO].map(|m| pick(m, &open)), [Some("plan"), Some("build"), Some("build")]);
+        assert_eq!([&codex, &agy, &open].map(|a| pick(EDIT, a)), [Some("read-only"), Some("accept-edits"), Some("build")]);
+        assert_eq!(pick(EDIT, &of("workspace-write yolo")), None, "it would run commands without asking");
         assert_eq!(pick(ASK, &of("full-access yolo")), None, "never a freer mode than asked for");
         assert!(environment(&["C:/x/opencode-ai/bin/opencode.exe", "acp"], ASK).unwrap().1.contains(r#""edit":"ask""#));
         assert!(environment(&["node", "codex.js"], ASK).is_none());

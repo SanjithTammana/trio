@@ -12,6 +12,9 @@ pub struct Chat {
     /// The person's latest request to the lead, and when it came.
     pub request: String,
     pub started: i64,
+    /// Changes from here on are owed a finish card. Earlier than `started` when you wrote again before the last card was made.
+    #[serde(default)]
+    pub since: i64,
     pub seats: Vec<Seat>,
     #[serde(default)]
     pub tasks: Vec<Task>,
@@ -25,22 +28,46 @@ pub struct Chat {
     /// The chat's own copy of the project. None: the team works in the project itself.
     #[serde(default)]
     pub copy: Option<Copy>,
+    /// Teammates who change files each do it in a copy of their own, so several can at once (`saved/side`).
+    #[serde(default)]
+    pub side: bool,
+    /// Those copies, by seat.
+    #[serde(default)]
+    pub copies: std::collections::BTreeMap<String, Copy>,
     /// What turns changed in the files, oldest first.
     #[serde(default)]
     pub changes: Vec<Change>,
     #[serde(default)]
-    pub limit: super::limits::Limit,
+    pub limit: crate::team::turn::limits::Limit,
     #[serde(default)]
-    pub cost: super::limits::Cost,
+    pub cost: crate::team::turn::limits::Cost,
     /// Agents that may take over a seat whose agent runs out of usage, in this order.
     #[serde(default)]
     pub stand_ins: Vec<String>,
+    /// Commands the person allowed for good in this chat.
+    #[serde(default)]
+    pub always: Vec<String>,
     /// What the team handed over each time it was done.
     #[serde(default)]
-    pub finishes: Vec<super::finish::Finish>,
+    pub finishes: Vec<crate::team::turn::finish::Finish>,
+    /// Problems that were found in the work.
+    #[serde(default)]
+    pub findings: Vec<crate::team::review::find::Finding>,
+    /// What the lead proposed to do, in order.
+    #[serde(default)]
+    pub plans: Vec<crate::team::plan::Plan>,
+    /// The person leads: agents give each other no work, and results come to the person.
+    #[serde(default)]
+    pub mine: bool,
+    /// Who the person wrote to last.
+    #[serde(default)]
+    pub last: Option<String>,
+    /// The last change a reviewer has seen.
+    #[serde(default)]
+    pub reviewed: Option<String>,
 }
 
-/// A Git worktree of the project that belongs to one chat.
+/// A Git worktree of the project that belongs to one chat, or to one seat in it.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Copy {
     pub repo: String,
@@ -50,6 +77,32 @@ pub struct Copy {
     pub branch: String,
     /// The saved state (`snap`) up to which its changes are in the project.
     pub base: String,
+    /// What a seat has to put in again, because others changed the same lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owed: Vec<Owed>,
+    /// A step between the folder and a seat's copy that has begun. Written down before, so that the end of the service in the
+    /// middle of it loses nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub half: Option<Half>,
+}
+
+/// The change of these files between two saved states.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Owed {
+    pub from: String,
+    pub to: String,
+    pub files: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Half {
+    /// The copy, without work of its own, becomes this state of the folder.
+    Up(String),
+    /// Its work goes into the folder, which was in this state.
+    In(String),
+    /// Its work, up to this state, did not fit, and it takes the folder's lines there.
+    Again(String),
 }
 
 /// Files that changed during one turn, or when the person put the copy's work into the project.
@@ -62,7 +115,7 @@ pub struct Change {
     pub project: bool,
     pub before: String,
     pub after: String,
-    pub files: Vec<super::snap::File>,
+    pub files: Vec<crate::team::saved::snap::File>,
     /// Paths that were taken back.
     #[serde(default)]
     pub undone: Vec<String>,
@@ -97,6 +150,9 @@ pub struct Seat {
     pub under: Option<String>,
     /// The agent's own session, to continue after a restart.
     pub session: Option<String>,
+    /// The folder that session was opened in. None: the team's.
+    #[serde(default)]
+    pub home: Option<String>,
     /// A model the person picked. None: the agent's default, unless that is a metered one.
     pub model: Option<String>,
     /// The model it last ran on, as it reported.
@@ -108,7 +164,7 @@ pub struct Seat {
     #[serde(default)]
     pub switches: Vec<Switch>,
     /// What it may do without asking (`modes`).
-    #[serde(default = "super::modes::ask")]
+    #[serde(default = "crate::team::modes::ask")]
     pub mode: String,
     /// The agent's own name for that mode, once it runs. None then: it has no such setting.
     #[serde(default)]
@@ -121,6 +177,12 @@ pub struct Seat {
     pub full: Option<u8>,
     #[serde(default)]
     pub bill: f64,
+    /// It begins nothing new until the person says so.
+    #[serde(default)]
+    pub held: bool,
+    /// It was told that the person leads.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -145,6 +207,20 @@ pub struct Task {
     /// How it ended. Older chats only have `ok`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how: Option<End>,
+    /// From the person, and not from a teammate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yours: bool,
+    /// How far it is, by the agent's own list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far: Option<Far>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct Far {
+    pub done: usize,
+    pub of: usize,
+    /// What it is at.
+    pub at: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
@@ -181,6 +257,8 @@ pub enum Kind {
     Out,
     /// It gets nowhere, but it goes on.
     Looping,
+    /// It changed files though it may only read.
+    Wrote,
 }
 
 impl Trouble {
@@ -192,6 +270,9 @@ impl Trouble {
     }
     pub fn out(seat: &str) -> Self {
         Self { kind: Kind::Out, seat: Some(seat.into()), again: None, open: true }
+    }
+    pub fn wrote(seat: &str) -> Self {
+        Self { kind: Kind::Wrote, seat: Some(seat.into()), again: None, open: false }
     }
     pub fn looping(seat: &str) -> Self {
         Self { kind: Kind::Looping, seat: Some(seat.into()), again: None, open: false }
@@ -211,6 +292,9 @@ pub struct Ask {
     /// The agent offers no yes for just this once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lasting: bool,
+    /// The very command it will run, so it can be allowed for good.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always: bool,
 }
 
 /// What `Ask::command` is.
@@ -239,6 +323,12 @@ pub struct Say {
     pub alarm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<Trouble>,
+    /// The message of an agent that went along with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// Taken back before anybody read it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub back: bool,
 }
 
 /// One line of an agent's work. Kinds: start, text, tool, tool_end, ask, answer, end.

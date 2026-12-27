@@ -1,0 +1,5 @@
+<idea-plugin>
+  <extensions defaultExtensionNs="com.intellij">
+    <projectService serviceInterface="trio.panel.ide.Commits" serviceImplementation="trio.panel.ide.IdeCommits"/>
+  </extensions>
+</idea-plugin>

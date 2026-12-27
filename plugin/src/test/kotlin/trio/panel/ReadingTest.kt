@@ -210,6 +210,12 @@ class ReadingTest {
             Marks.plain("## Title\n- see [args.py](file:///C:/a/args.py), **bold**, `x*y`\n```py\ncode  here\n```\n[not a link"),
         )
         assertEquals("file:///C:/a/args.py", Marks.read("[a](file:///C:/a/args.py)").single().link)
+        assertEquals(
+            listOf("why?\n\na.md:" to false, "```\nx\n```" to true, "so" to false),
+            Marks.parts("why?\n\na.md:\n````\n```\nx\n```\n````\nso"),
+        )
+        assertEquals(listOf("\n\n" to false), Marks.parts("\n\n"))
+        assertEquals(emptyList<Any>(), Marks.parts("```\n```"))
         assertEquals("One line", Marks.first("**One** line\nmore"))
     }
 

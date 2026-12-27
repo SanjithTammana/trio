@@ -4,12 +4,12 @@ import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.*
 import com.intellij.openapi.components.service
 import com.intellij.openapi.ui.popup.JBPopupFactory
-import java.awt.*
 import java.awt.event.*
 import javax.swing.*
 import trio.panel.TrioRooms
 import trio.panel.data.*
 import trio.panel.icons.Everywhere
+import trio.panel.ui.choose
 import trio.panel.ui.key
 
 /** Starts a chat: with a team you kept, or with the agent you choose. */
