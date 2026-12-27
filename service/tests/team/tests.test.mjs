@@ -90,10 +90,11 @@ await test(async () => {
   await op('run_tests', { chat });
   await until(chat, () => runs() === 5);
   await op('set_check', { chat, command: 'node t.mjs', auto: true });
-  fs.unlinkSync(path.join(d, 'slow'));
   t = Date.now();
   await op('say', { chat, text: '@builder WRITE c.txt while it runs' });
   g = await finish(chat, 4);
+  // Only now: on a busy computer the older test would be done before anybody works.
+  fs.unlinkSync(path.join(d, 'slow'));
   g = await until(chat, (g) => g.settled && card(g).check?.state === 'passed');
   const before = g.chat.finishes.at(-2).check;
   check('newer work ends the test of the older', before.state === 'stopped' && before.old && Date.now() - t < 50000, before);

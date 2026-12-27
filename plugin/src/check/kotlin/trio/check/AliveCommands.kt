@@ -32,6 +32,12 @@ internal object AliveCommands : Commands {
                 val heap = Runtime.getRuntime().let { (it.totalMemory() - it.freeMemory()) shr 20 }
                 (if (left > 1) "FAILED " else "") + "$left of $count closed chats are still in memory; $heap MB in use"
             }
+            // A picture of everything in memory, for tools/attack/holds.mjs. Its answer says whom to look for.
+            "memory" -> {
+                java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean::class.java)
+                    .dumpHeap(rest, true)
+                seen.filter { !it.isShowing }.map { it.javaClass.name }.distinct().joinToString(" ")
+            }
             else -> null
         }
 }

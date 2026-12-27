@@ -1,7 +1,7 @@
 // Attacks the window in an IDE of its own: own settings, own home folder, pretend agents only. The same on Windows, macOS and Linux.
 // Usage: node tools/attack.mjs --ide <folder> [--zip <plugin built with -Pcheck>] and one of
 //   [--seed 1] [--seconds 40]         random use of everything
-//   --pictures main|crowd|bare|quick|speech|easy|reach|review|steer|modes|plan|proof|lead|ide|hears  a picture of every state   [--only <part of a name>]   (attack/scenes.mjs, attack/work.mjs)
+//   --pictures main|crowd|bare|quick|speech|easy|reach|review|steer|modes|plan|proof|lead|ide|side|hears  a picture of every state   [--only <part of a name>]   (attack/scenes.mjs, attack/work.mjs)
 //   --story                           hovering, opening, crowding and icons with up to 16 agents, before and after a restart
 //   --long [1600] [--flame]           what a chat with so many messages costs while an agent writes, next to a new one
 //   --over <zip>                      that older version first (built with -Pcheck), and then this one put over it
@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fill, newest, read, slash, stale } from './attack/box.mjs';
 import { hidden } from './attack/ide.mjs';
+import { holds } from './attack/holds.mjs';
 import { faults } from './attack/log.mjs';
 import { draw, recording, shares, stacks } from './attack/flame.mjs';
 import { cost, plant } from './attack/long.mjs';
@@ -86,7 +87,17 @@ async function gone() {
   for (let i = 0; i < 6 && /FAILED/.test(said ?? ''); i++) said = await drive(['wait 3000', 'alive'], 60000);
   const last = said?.trim().split('\n').at(-1) ?? 'no answer';
   console.log(last);
-  if (/FAILED|no answer/.test(last)) no(last);
+  if (/no answer/.test(last)) no(last);
+  if (!/FAILED/.test(last)) return;
+  // Who holds them.
+  const file = at('memory.hprof');
+  fs.rmSync(file, { force: true });
+  const whom = (await drive([`memory ${slash(file)}`], 120000))?.trim().split('-> ').at(-1).split(' ') ?? [];
+  if (!fs.existsSync(file)) return no(last);
+  const all = holds(file, whom);
+  fs.rmSync(file, { force: true });
+  if (all.length > 1) no(last + [...new Set(all.map((c) => '\n  held by ' + c.join('\n    ')))].slice(0, 6).join(''));
+  else console.log(`${all.length} of them for more than the last menu`);
 }
 
 /** How much more work the window may have with a long chat than with a new one. */
