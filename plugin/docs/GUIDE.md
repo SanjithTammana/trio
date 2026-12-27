@@ -35,6 +35,8 @@ flowchart LR
 | Decide what agents may do | **Ask ▾** in the message box: Read only, Ask, Edit freely (changes files, asks before commands), Auto. Ctrl+Shift+O steps through |
 | Choose the model of an agent | The model's name beside the mode, in a message box that is wide enough. It is about whoever that box writes to. The list is there once the agent has run |
 | Agree on who does what first | Type `/plan` and what you want. The lead proposes steps; nothing begins before you press **Start** (or type `/go`) |
+| Lead the team yourself | **Ask ▾**, *Who Leads*, **You**. See *You lead* below |
+| Keep an agent from beginning anything new | Right-click it, **Hold**, or type `/hold builder`. **Let It Go On** or `/resume` ends that |
 | Say no and why | **⌄** beside **Reject**, *Reject and Say Why…*. The agent goes on with what you wrote |
 | Stop being asked about one command | **⌄** beside **Reject**, *Always Allow This Command in This Chat*. Take it back in **Ask ▾** |
 | Have a waiting message read at once | **Send Now** over the message box. It interrupts the agent, which still finishes what a teammate gave it |
@@ -47,7 +49,7 @@ flowchart LR
 | Have a problem fixed | **Fix It** on the card for the worst, or click one problem: **Fix**, **Show**, **Not a Problem…** |
 | Know that it works | **Run Tests** on the card, or type `/test`. The first time you say which command that is |
 | Keep your files out of it | **New Chat**, tick **Work in Its Own Copy**. Then **Review** and **Put into Project** |
-| Use your phone | Say yes to Air at the first new chat. In Air you can type `/plan`, `/go`, `/changes`, `/review`, `/test`, `/undo`, `/apply` |
+| Use your phone | Say yes to Air at the first new chat. In Air you can type `/plan`, `/go`, `/hold`, `/resume`, `/changes`, `/review`, `/test`, `/undo`, `/apply` |
 
 ## Plans
 ```mermaid
@@ -62,6 +64,20 @@ flowchart LR
 - **2 of 5** on a step is the agent's own list of what it has to do. Claude Code in its terminal gives none.
 - **Stop** holds the plan. **Go On** tries what did not work again and keeps what is done.
 - You still answer for each agent as its mode says; saying yes to a plan allows nothing else.
+
+## You lead
+```mermaid
+flowchart LR
+  You -- a message --> Builder -- its result --> You
+  You -- Hand to… --> Tester -- its result --> You
+```
+
+- No agent gives another one work. Every result comes to you, and nobody goes on by themselves. What the lead gave out before you took over is still done.
+- The message box says whom you write to: whoever you wrote to last. **⌄** beside the name picks another one, and shows who is free.
+- **Hand to…** at a result gives all of it to the agent you pick, with what you write. Write nothing and it goes on from there.
+- Over the message box you see who is **free**, who works and who is **on hold**. When everybody waits for you, you hear about it once.
+- An agent on hold ends what it does. What comes for it waits, also over a restart; **Send Now** ends the hold.
+- A plan still goes by its steps. The lead does not sum it up then.
 
 ## Tests
 

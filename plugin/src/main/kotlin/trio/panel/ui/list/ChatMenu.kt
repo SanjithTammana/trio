@@ -10,6 +10,7 @@ import trio.panel.TERMINAL
 import trio.panel.TrioRooms
 import trio.panel.air.AirDoor
 import trio.panel.data.*
+import trio.panel.ui.Leads
 import trio.panel.ui.Modes
 import trio.panel.ui.words
 
@@ -99,6 +100,7 @@ class ChatMenu(private val project: Project, private val rooms: TrioRooms, priva
                 )
             },
         )
+        if (i.seat == null && !src.pretend) group.add(DefaultActionGroup("Who Leads", true).apply { addAll(Leads.actions(src)) })
         if (i.seat == null && AirDoor.here) {
             group.add(act("Open in Air") { AirDoor.open(project, i.room) })
             group.add(
@@ -145,6 +147,7 @@ class ChatMenu(private val project: Project, private val rooms: TrioRooms, priva
                         }
                 },
             )
+        src.state().seat(i.seat?.handle)?.let { group.add(Leads.hold(src, it)) }
         group.add(act("Stop") { src.stop(i.seat?.handle) })
         if (i.seat?.lead != true) group.add(act("Remove…") { remove(i) })
         ActionManager.getInstance().createActionPopupMenu("Trio", group).component.show(tree, e.x, e.y)

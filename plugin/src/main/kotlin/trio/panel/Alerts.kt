@@ -145,7 +145,10 @@ class Alerts(private val project: Project, private val rooms: TrioRooms) {
                 val f = now.finishes.lastOrNull { it.id !in had }
                 val last = now.chat.lastOrNull { it.from != null && it.from != "trio" && now.seat(it.to) == null && it.id !in said }
                 if (f != null) out += Alert("done", if (f.check?.bad == true) "Tests failed" else "Ready for you", sum(f, now), false)
-                else if (last != null) out += Alert("done", "Done", Marks.first(last.text, 160), false)
+                else if (last != null)
+                    out +=
+                        if (now.mine) Alert("done", "Your turn", "${name(last.from)}: ${Marks.first(last.text, 160)}", false)
+                        else Alert("done", "Done", Marks.first(last.text, 160), false)
             }
             return out
         }

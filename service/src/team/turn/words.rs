@@ -20,6 +20,8 @@ impl Room {
                     "out of usage for now"
                 } else if d.working {
                     "working"
+                } else if s.held {
+                    "on hold: the person says when it goes on"
                 } else if !d.queue.is_empty()
                     && let Some(w) = self.writer(&s.handle)
                 {

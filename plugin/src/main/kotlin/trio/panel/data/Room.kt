@@ -62,6 +62,15 @@ interface RoomSource {
     /** Changes one step that nobody works on: what to do, who does it, or whether it is done at all. */
     fun step(plan: String, at: Int, text: String? = null, to: String? = null, skip: Boolean? = null) {}
 
+    /** Who gives out the work: you, or the lead again. */
+    fun whoLeads(you: Boolean) {}
+
+    /** [seat] ends what it does and begins nothing new, until it may go on. */
+    fun hold(seat: String?, on: Boolean) {}
+
+    /** Gives what an agent said in the message [say] to the agent [to], with your words. */
+    fun handOver(say: String, to: String, text: String, failed: () -> Unit = {}) {}
+
     /** Has [seat] read what waits for it at once, and not when its turn is over. */
     fun now(seat: String) {}
 
@@ -212,6 +221,10 @@ data class RoomState(
     val plans: List<Plan> = emptyList(),
     /** Nobody works, nothing waits, and a finish is there if there is one. */
     val settled: Boolean = true,
+    /** You lead: no agent gives another one work, and every result comes to you. */
+    val mine: Boolean = false,
+    /** Whom you wrote to last. */
+    val last: String? = null,
 ) {
     fun seat(handle: String?) = seats.firstOrNull { it.handle == handle }
 
@@ -246,6 +259,8 @@ data class Seat(
     /** The model you picked for it, and the one it said it runs on. */
     val model: String? = null,
     val on: String? = null,
+    /** It begins nothing new until you say so. */
+    val held: Boolean = false,
 )
 
 /** [metered] costs credits, or uses up a plan far faster than others. */
@@ -309,6 +324,8 @@ data class ChatLine(
     val trouble: Trouble? = null,
     /** You took it back before anybody read it. */
     val back: Boolean = false,
+    /** The message of an agent that went along with it. */
+    val about: String? = null,
 )
 
 /**

@@ -22,6 +22,14 @@ internal object ChatCommands : Commands {
                 live.mode(a[0].takeIf { it != "all" }, a[1])
                 "ok"
             }
+            "leads" -> {
+                live.whoLeads(rest == "you")
+                "ok"
+            }
+            "hold" -> {
+                live.hold(a[0].takeIf { it != "all" }, a.getOrNull(1) != "off")
+                "ok"
+            }
             "agents" ->
                 rooms.agents.joinToString { "${it.key}=${it.name}${if (it.ready) "" else "!"}${if (it.here) "" else "~"}" } +
                     " problem=${rooms.problem}"

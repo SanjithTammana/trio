@@ -95,6 +95,8 @@ internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
             c.getAsJsonArray("always")?.map { it.asString }.orEmpty(),
             lists.plans,
             r["settled"].asBoolean,
+            c.yes("mine") == true,
+            c("last"),
         )
     return Answer(r["part"]?.asLong ?: 0, r["rev"].asLong, c("title")!!, state, lists, lines, works.isNotEmpty())
 }
@@ -119,6 +121,7 @@ private fun seat(id: String, s: JsonObject) =
         s("full")?.toInt(),
         s("model"),
         s("on"),
+        s.yes("held") == true,
     )
 
 internal fun offered(all: com.google.gson.JsonArray) =
@@ -170,6 +173,7 @@ private fun say(s: JsonObject) =
                 ?.let { k -> Trouble(k, x("seat"), x("again"), x.yes("open") == true) }
         },
         s.yes("back") == true,
+        s("about"),
     )
 
 private fun change(x: JsonObject) =

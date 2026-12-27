@@ -36,31 +36,12 @@ object Modes {
     fun loose(s: Seat) = s.started && s.own == null && s.mode != "read"
 
     fun actions(now: String?, pick: (String) -> Unit): List<AnAction> = all.map { m ->
-        object : ToggleAction("${m.name}  (${m.what})") {
-            override fun getActionUpdateThread() = ActionUpdateThread.EDT
-
-            override fun isSelected(e: AnActionEvent) = m.key == now
-
-            override fun setSelected(e: AnActionEvent, state: Boolean) {
-                if (m.key != now) pick(m.key)
-            }
-        }
+        oneOf("${m.name}  (${m.what})", m.key == now) { pick(m.key) }
     }
 }
 
 /** When the team pauses and waits for you. Between turns, so nothing is cut off. */
 object Limits {
-    private fun one(name: String, on: Boolean, run: () -> Unit) =
-        object : ToggleAction(name) {
-            override fun getActionUpdateThread() = ActionUpdateThread.EDT
-
-            override fun isSelected(e: AnActionEvent) = on
-
-            override fun setSelected(e: AnActionEvent, state: Boolean) {
-                if (!on) run()
-            }
-        }
-
     fun name(l: Limit) = "After ${l.turns} turns of its own" + (l.dollars?.let { " or $${money(it)}" } ?: "")
 
     fun money(d: Double) = if (d == Math.floor(d)) "%d".format(d.toLong()) else "%.2f".format(java.util.Locale.ROOT, d)
@@ -68,12 +49,12 @@ object Limits {
     fun actions(now: Limit, set: (Int, Double?) -> Unit): List<AnAction> =
         listOf(
             DefaultActionGroup("After ${now.turns} Turns of Its Own", true).apply {
-                addAll(listOf(10, 30, 60, 200).map { n -> one("$n turns", n == now.turns) { set(n, now.dollars) } })
+                addAll(listOf(10, 30, 60, 200).map { n -> oneOf("$n turns", n == now.turns) { set(n, now.dollars) } })
             },
             DefaultActionGroup(now.dollars?.let { "After $${money(it)}" } ?: "At No Price Limit", true).apply {
                 addAll(
                     listOf(null, 1.0, 5.0, 20.0).map { d ->
-                        one(
+                        oneOf(
                             d?.let { "$${money(it)} since your last message" } ?: "No limit  (some agents report no price)",
                             d == now.dollars,
                         ) {
@@ -165,6 +146,8 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
                                         host.source.askAgain()
                                     },
                                 )
+                            addSeparator("Who Leads")
+                            addAll(Leads.actions(host.source))
                             addSeparator("Pause the Team")
                             addAll(Limits.actions(host.state.limit, host.source::limit))
                             addSeparator("When One Runs Out")

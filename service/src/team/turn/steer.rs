@@ -41,8 +41,22 @@ impl Room {
 impl Hub {
     /// Have a seat read what waits for it now, and not when its turn is over.
     pub fn now(self: &Arc<Self>, chat: &str, seat: &str) -> Result<(), String> {
-        let went = self.with(chat, |r| r.redirect(seat)).ok_or("That chat is gone")?;
-        if went { self.insist(chat) } else { Err("It has this already.".into()) }
+        let (went, held) = self
+            .with(chat, |r| {
+                let waits = r.desks.get(seat).is_some_and(|d| !d.queue.is_empty());
+                // Now is now, also for one on hold.
+                let held = waits && r.chat.seat_mut(seat).is_some_and(|s| std::mem::take(&mut s.held));
+                (r.redirect(seat), held)
+            })
+            .ok_or("That chat is gone")?;
+        if went {
+            return self.insist(chat);
+        }
+        if held {
+            self.go_on(chat);
+            return Ok(());
+        }
+        Err("It has this already.".into())
     }
 
     /// Yes to this question, and to the very same command from now on in this chat.

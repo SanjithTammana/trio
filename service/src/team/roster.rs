@@ -36,6 +36,8 @@ impl Hub {
             look: false,
             full: None,
             bill: 0.0,
+            held: false,
+            mine: false,
         };
         let at = now();
         let chat = Chat {
@@ -60,6 +62,8 @@ impl Hub {
             always: Vec::new(),
             finishes: Vec::new(),
             plans: Vec::new(),
+            mine: false,
+            last: None,
             findings: Vec::new(),
             reviewed: None,
         };
@@ -124,6 +128,8 @@ impl Hub {
                 look: false,
                 full: None,
                 bill: 0.0,
+                held: false,
+                mine: false,
             });
             r.desks.insert(handle.clone(), Desk::default());
             r.rev += 1;

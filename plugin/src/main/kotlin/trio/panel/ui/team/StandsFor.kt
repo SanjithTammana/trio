@@ -10,6 +10,7 @@ import javax.swing.*
 import trio.panel.data.*
 import trio.panel.ui.Host
 import trio.panel.ui.IconPicker
+import trio.panel.ui.Leads
 import trio.panel.ui.key
 
 /**
@@ -81,6 +82,7 @@ private fun agentMenu(host: Host, handle: String, at: JComponent, x: Int, y: Int
         DefaultActionGroup(
             item(if (handle in host.opened) "Close" else "Open") { host.toggle(handle) },
             item("Open in Its Own Tab") { host.ownTab(handle) },
+            *listOfNotNull(Leads.hold(host.source, seat).takeIf { !host.source.pretend }).toTypedArray(),
             com.intellij.openapi.actionSystem.Separator.getInstance(),
             item("Change Icon…") { IconPicker(host, seat).show() },
             item("Reset Icon") { host.icons.reset(seat) },

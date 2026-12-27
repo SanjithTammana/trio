@@ -166,6 +166,13 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
     override fun step(plan: String, at: Int, text: String?, to: String?, skip: Boolean?) =
         send("step", "plan" to plan, "step" to at, "text" to text, "to" to to, "skip" to skip)
 
+    override fun whoLeads(you: Boolean) = send("who_leads", "you" to you)
+
+    override fun hold(seat: String?, on: Boolean) = send("hold", "seat" to seat, "on" to on)
+
+    override fun handOver(say: String, to: String, text: String, failed: () -> Unit) =
+        send("hand_over", "say" to say, "to" to to, "text" to text, failed = failed)
+
     override fun now(seat: String) = send("now", "seat" to seat)
 
     override fun takeBack(task: String, then: (String) -> Unit) = send("take_back", "task" to task, then = then)

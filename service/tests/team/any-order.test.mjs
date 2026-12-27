@@ -84,10 +84,36 @@ const DO = {
       step: Math.floor(n * 4),
       ...pick([{ skip: true }, { skip: false }, { to: pick(c.seats, n).handle }, { text: 'hello' }], (n * 31) % 1),
     }),
+  leads: (chat, c, n) => op('who_leads', { chat, you: n < 0.6 }),
+  hold: (chat, c, n) => op('hold', { chat, seat: pick([undefined, ...c.seats.map((s) => s.handle)], n), on: (n * 31) % 1 < 0.5 }),
+  handOver: (chat, c, n) =>
+    op('hand_over', {
+      chat,
+      say: pick(c.says.slice(-4), n)?.id ?? 'none',
+      to: pick(c.seats, (n * 17) % 1).handle,
+      text: (n * 31) % 1 < 0.5 ? '' : 'WRITE h.txt',
+    }),
   askAgain: (chat) => op('ask_again', { chat }),
   wait: (chat, c, n) => sleep(n * 900),
 };
-const OFTEN = ['say', 'say', 'say', 'say', 'wait', 'wait', 'answer', 'answer', 'undo', 'undo', 'now', 'back', 'propose', 'go', 'go'];
+const OFTEN = [
+  'say',
+  'say',
+  'say',
+  'say',
+  'wait',
+  'wait',
+  'answer',
+  'answer',
+  'undo',
+  'undo',
+  'now',
+  'back',
+  'propose',
+  'go',
+  'go',
+  'handOver',
+];
 const NAMES = [...OFTEN, ...Object.keys(DO)];
 
 /** What is wrong with a chat, whatever was done to it. */
@@ -122,6 +148,10 @@ function wrong({ chat: c, working, settled }) {
     if (p.state === 'done' && p.steps.some((s) => !['done', 'skipped'].includes(s.state))) return p.id + ' is done, but not its steps';
     if (p.state === 'going' && settled && !p.steps.some((s) => s.state === 'works')) return p.id + ' is under way, and nobody works on it';
     if (!p.says.length || !p.says.every((id) => c.says.some((s) => s.id === id))) return p.id + ' stands nowhere in the chat';
+  }
+  const at = (id) => c.says.findIndex((s) => s.id === id);
+  for (const [i, s] of c.says.entries()) {
+    if (s.about && !(at(s.about) >= 0 && at(s.about) < i && !s.from && s.to)) return 'something was handed over that nobody said: ' + s.id;
   }
   const tested = c.finishes.filter((f) => f.check?.state === 'running');
   if (tested.length > 1) return 'two tests run at once';
@@ -163,6 +193,9 @@ async function run(steps) {
   if (fs.readFileSync(path.join(cwd, 'mine.txt'), 'utf8') !== 'mine') return 'your own file was changed';
   await op('limit', { chat, turns: 20 });
   await op('mode', { chat, mode: 'auto' });
+  // What waited for somebody on hold is done now.
+  await op('hold', { chat, on: false });
+  if (!(await rests(chat))) return 'it does not come to rest after the hold';
   await op('switch', { chat, seat: 'lead', agent: FAKE });
   await op('say', { chat, text: '@lead WRITE end.txt fine' });
   const g = (await rests(chat)) || (await get(chat));

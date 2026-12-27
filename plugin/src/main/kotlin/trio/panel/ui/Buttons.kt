@@ -42,6 +42,23 @@ fun JButton.main() = apply {
     putClientProperty("JButton.textColor", Look.back)
 }
 
+/** One of several in a menu, ticked while it is the one. The menu goes when you choose: the IDE keeps it open for things you tick. */
+fun oneOf(name: String, on: Boolean, pick: () -> Unit): AnAction =
+    object : ToggleAction() {
+        init {
+            templatePresentation.setText(words(name), false)
+            templatePresentation.keepPopupOnPerform = KeepPopupOnPerform.Never
+        }
+
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+        override fun isSelected(e: AnActionEvent) = on
+
+        override fun setSelected(e: AnActionEvent, state: Boolean) {
+            if (!on) pick()
+        }
+    }
+
 /** The IDE's own segmented switch. */
 fun choice(items: List<String>, now: String, pick: (String) -> Unit): JComponent {
     lateinit var b: SegmentedButton<String>

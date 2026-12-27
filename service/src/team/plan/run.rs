@@ -164,7 +164,7 @@ impl Room {
             let told = last.max().is_none_or(|l| l.1 == LEAD);
             let sum = p.sum(&self.chat);
             self.chat.plans[at].state = State::Done;
-            if !told {
+            if !told && !self.chat.mine {
                 self.queue(LEAD, Some("trio"), &sum, false);
                 if let Some(t) = self.chat.tasks.last_mut() {
                     t.goal = "sums up the plan".into();

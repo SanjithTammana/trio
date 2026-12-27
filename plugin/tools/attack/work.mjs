@@ -164,4 +164,46 @@ const proof = [
   ],
   ['r9a-light', 'size 1400 860', 'theme Light', 'wait 2000'],
 ];
-export default { review, steer, modes, plan, proof };
+// You lead: who is free, whom you write to, a result handed on, and one on hold.
+const lead = [
+  ['l0-', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 6000'],
+  [
+    'l0-team-',
+    'until 30 ok | sub Builder own:Beta',
+    'sub Tester own:Beta',
+    'wait 1500',
+    'mode all auto',
+    'say hello',
+    'wait 4000',
+    'press Mode:',
+    'wait 900',
+  ],
+  ['l1-you', 'linepick You  (every result comes to you, and you hand it on)', 'wait 1500', 'sweep'],
+  [
+    'l2-results',
+    'closemenus',
+    'say @builder WRITE notes.md What the parser reads: names, numbers and dates, one on each line',
+    'wait 5000',
+    'sweep',
+    'states',
+  ],
+  ['l3-hand', 'press Hand to…', 'wait 900'],
+  ['l4-goes-along', 'linepick Tester  (free)', 'wait 900', 'sweep', 'boxes'],
+  ['l5-handed', 'press Send', 'wait 4000', 'sweep', 'said'],
+  ['l6-other', 'press Write to another agent', 'wait 900'],
+  ['l7-works', 'closemenus', 'say @tester SLOW read the parser', 'wait 1500', 'sweep'],
+  [
+    'l8-hold',
+    'leads you',
+    'hold builder on',
+    'wait 500',
+    'say @builder WRITE more.md And what it does with an empty line',
+    'wait 1500',
+    'sweep',
+    'states',
+  ],
+  ['l9-pane', 'click builder', 'wait 1500', 'sweep'],
+  ['l9a-narrow', 'click builder', 'size 760 700', 'wait 1500', 'sweep'],
+  ['l9b-light', 'size 1400 860', 'theme Light', 'wait 2000'],
+];
+export default { review, steer, modes, plan, proof, lead };

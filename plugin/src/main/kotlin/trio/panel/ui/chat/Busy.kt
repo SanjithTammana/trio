@@ -23,6 +23,12 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
         }
     private val spin = AnimatedIcon.Default()
     private var now: RoomState? = null
+    private val stop =
+        JButton("Stop").apply {
+            isOpaque = false
+            toolTipText = "Stop everybody"
+            addActionListener { host.source.stop() }
+        }
     private val tick = Timer(1000) { now?.let(::say) }
 
     init {
@@ -30,14 +36,7 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
         isVisible = false
         asWideAsText(2, 4)
         add(words)
-        add(
-            JButton("Stop").apply {
-                isOpaque = false
-                toolTipText = "Stop everybody"
-                addActionListener { host.source.stop() }
-            },
-            BorderLayout.EAST,
-        )
+        add(stop, BorderLayout.EAST)
         com.intellij.openapi.util.Disposer.register(host) { tick.stop() }
     }
 
@@ -45,10 +44,12 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
         now = s
         val at = s.seats.filter { s.status(it).mood in BUSY }
         val tests = tests(s)
-        isVisible = at.isNotEmpty() || tests != null
-        if (!isVisible) {
+        isVisible = at.isNotEmpty() || tests != null || s.mine
+        stop.isVisible = at.isNotEmpty() || tests != null
+        if (!stop.isVisible) {
             tick.stop()
-            words.icon = null
+            words.icon = Mark("user", 16)
+            if (s.mine) says("You lead" + idle(s))
         } else {
             say(s)
             if (!tick.isRunning && !host.source.pretend) tick.start()
@@ -81,7 +82,21 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
                 else "${work.size} agents work: ${work.joinToString { it.name }}") + since?.let { lasts(s, it) }.orEmpty()
             }
         s.plan?.takeIf { it.state == Plan.State.GOING }?.far?.let { (done, of) -> words.text += "  ·  plan: $done of $of done" }
+        if (s.mine) words.text += idle(s)
         words.toolTipText = tip(words.text)
+    }
+
+    private fun says(text: String) {
+        words.text = text
+        words.toolTipText = tip(text)
+    }
+
+    /** Who has nothing to do, for you to give them something, and who is not to begin anything. */
+    private fun idle(s: RoomState): String {
+        val free = s.seats.filter { !it.held && s.status(it).mood in FREE }
+        val held = s.seats.filter { it.held }
+        fun part(name: String, who: List<Seat>) = if (who.isEmpty()) "" else "  ·  $name: ${who.joinToString { it.name }}"
+        return part("free", free) + part("on hold", held)
     }
 
     private fun lasts(s: RoomState, from: java.time.Instant) =
@@ -90,6 +105,7 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
         }
 
     private companion object {
+        val FREE = setOf(Mood.NOT_STARTED, Mood.DONE)
         val BUSY = setOf(Mood.WORKING, Mood.TALKING, Mood.ASKING)
     }
 }

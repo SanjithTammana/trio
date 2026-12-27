@@ -80,6 +80,8 @@ impl Door {
             ("go", "Start the plan, or go on with it"),
             ("test", "Run the project's tests on the finished work"),
             ("review", "Have the finished work reviewed"),
+            ("hold", "Nobody begins anything new. With a name after it: only that one"),
+            ("resume", "Those on hold go on"),
             ("changes", "Files changed"),
             ("undo", "Take the last turn's changes back"),
             ("apply", "Put this chat's copy into your project (asks first)"),
@@ -151,7 +153,8 @@ impl Door {
             "session/new" => {
                 let cwd = p["cwd"].as_str().ok_or((-32602, "no cwd".to_string()))?;
                 let chat = crate::base::ids::uuid_v4();
-                let draft = Draft { cwd: cwd.into(), lead: choose::first().ok(), mode: modes::ASK.into(), copy: false, team: None };
+                let draft =
+                    Draft { cwd: cwd.into(), lead: choose::first().ok(), mode: modes::ASK.into(), copy: false, mine: false, team: None };
                 let options = draft.options();
                 self.drafts.insert(chat.clone(), draft);
                 self.hub.hand(&chat, &p["mcpServers"]);
@@ -175,9 +178,11 @@ impl Door {
                             d.team = Some(to.to_string()).filter(|t| !t.is_empty());
                             if let Some(l) = d.kept().and_then(|t| t.seats.into_iter().next()) {
                                 (d.lead, d.mode) = (Some(l.agent), l.mode);
+                                d.mine = d.kept().is_some_and(|t| t.mine);
                             }
                         }
                         "mode" => d.mode = modes::known(to).map_err(bad)?.into(),
+                        "leads" => d.mine = to == "you",
                         "place" => d.copy = to == "copy",
                         _ => return Err(odd()),
                     }
@@ -186,6 +191,7 @@ impl Door {
                     match what {
                         "lead" => self.hub.switch(&chat, LEAD, to, None).map_err(bad)?,
                         "mode" => self.hub.mode(&chat, None, to).map_err(bad)?,
+                        "leads" => self.hub.who_leads(&chat, to == "you").map_err(bad)?,
                         _ => return Err(odd()),
                     }
                     json!({ "configOptions": of_chat(&self.look(&chat)?) })
@@ -205,6 +211,7 @@ impl Door {
                         ),
                         None => self.hub.new_chat(&d.cwd, d.lead.as_deref(), Some(chat.clone()), Some(&d.mode), d.copy),
                     }
+                    .and_then(|_| self.hub.who_leads(&chat, d.mine))
                     .map_err(bad)?;
                     self.drafts.remove(&chat);
                     self.open.insert(chat.clone(), Shown::default());

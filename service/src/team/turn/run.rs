@@ -230,8 +230,11 @@ impl Room {
 
     fn pass_on(&mut self, seat: &str, notes: &[Note], e: &Ended) {
         let Ended { ok, stopped, end, words, talk } = *e;
-        // The lead always answers the person; a teammate answers whoever wrote to it.
-        if seat == LEAD || notes.iter().any(|n| n.from.is_none()) {
+        // The lead always answers the person; a teammate answers whoever wrote to it. When the person leads, all answer them,
+        // and they decide what comes of it. A plan says itself what went wrong with a step.
+        let mine = self.chat.mine;
+        let planned = notes.iter().any(|n| self.planned(&n.task));
+        if seat == LEAD || notes.iter().any(|n| n.from.is_none()) || mine && !(planned && !ok) {
             if !words.is_empty() {
                 self.say(Some(seat), None, words);
             }
@@ -248,7 +251,7 @@ impl Room {
             }
         }
         // A plan has the results of its steps, and goes on with them.
-        if ok && notes.iter().any(|n| self.planned(&n.task)) && seat != LEAD && !words.is_empty() {
+        if ok && planned && seat != LEAD && !words.is_empty() && !mine {
             self.say(Some(seat), Some(LEAD), &(words.to_string() + &self.found_now(seat)));
         }
         let givers: BTreeSet<String> = notes
@@ -257,7 +260,7 @@ impl Room {
             .filter_map(|n| n.from.clone())
             .filter(|g| self.chat.seat(g).is_some())
             .collect();
-        for g in givers.into_iter().filter(|_| !stopped) {
+        for g in givers.into_iter().filter(|_| !stopped && !mine) {
             let text = if ok && !words.is_empty() { words.to_string() } else { format!("{end}. {words}").trim().to_string() };
             let text = text + &self.found_now(seat);
             self.say(Some(seat), Some(&g), &text);

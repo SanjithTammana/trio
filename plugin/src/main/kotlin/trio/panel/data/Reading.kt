@@ -92,10 +92,16 @@ fun RoomState.status(seat: Seat): Status {
     mine
         .firstOrNull { it.startedAt == null && it.endedAt == null }
         ?.let {
-            return Status(Mood.WAITING, if (it.after != null) "waits for ${seat(it.after)?.name ?: it.after}" else "waits to start")
+            return Status(
+                Mood.WAITING,
+                if (seat.held) "on hold" else if (it.after != null) "waits for ${seat(it.after)?.name ?: it.after}" else "waits to start",
+            )
         }
-    if (seat.lead && seats.any { !it.lead && tasks.any { t -> t.seat == it.handle && t.endedAt == null } })
+    if (seat.held) return Status(Mood.DONE, "on hold")
+    if (!this.mine && seat.lead && seats.any { !it.lead && tasks.any { t -> t.seat == it.handle && t.endedAt == null } })
         return Status(Mood.BETWEEN, "waits for the team")
+    // You lead: who has nothing to do is who you can give something.
+    if (this.mine && mine.lastOrNull()?.how.let { it == null || it == "done" }) return Status(Mood.DONE, "free")
     if (mine.isEmpty()) return Status(Mood.NOT_STARTED, "not started")
     return Status(Mood.DONE, mine.last().how ?: "done")
 }
@@ -118,6 +124,7 @@ fun RoomState.word(): String {
         troubles.isNotEmpty() -> "stuck"
         tasks.isEmpty() -> "new"
         tasks.any { it.endedAt == null } -> "waiting"
+        mine -> "your turn"
         else -> seats.firstOrNull { it.lead }?.let { status(it) }?.takeIf { it.mood == Mood.DONE }?.text ?: "done"
     }
 }

@@ -5,6 +5,17 @@ use crate::team::room::Room;
 use crate::team::store::{self, LEAD};
 use std::sync::Arc;
 
+/// What the person sends. `to` is a handle; without one a leading `@handle` counts.
+pub(crate) struct Message<'a> {
+    /// As the chat shows it.
+    pub(crate) text: &'a str,
+    /// As the agent gets it.
+    pub(crate) sent: &'a str,
+    pub(crate) to: Option<&'a str>,
+    /// The message of an agent that goes along.
+    pub(crate) about: Option<&'a str>,
+}
+
 impl Hub {
     /// Say something as the person. `to` is a handle; without one a leading `@handle` counts, else the lead.
     pub fn say(self: &Arc<Self>, chat: &str, text: &str, to: Option<&str>) -> Result<String, String> {
@@ -20,27 +31,47 @@ impl Hub {
         let sent = goal.map_or(text.to_string(), |g| {
             format!("{g}\n\nOnly plan this now, and change nothing: read what you need, then call `propose_plan` and end your turn.")
         });
-        let (to, text) = (if goal.is_some() { Some(LEAD) } else { to }, text);
+        let to = if goal.is_some() { Some(LEAD) } else { to };
+        self.send(chat, &Message { text, sent: &sent, to, about: None }, goal.unwrap_or(text))
+    }
+
+    /// `goal` is what the chat is about from now on.
+    pub(crate) fn send(self: &Arc<Self>, chat: &str, m: &Message, goal: &str) -> Result<String, String> {
         let (id, wake) = self
             .with(chat, |r| {
-                let named = text.strip_prefix('@').and_then(|t| t.split(|c: char| !c.is_alphanumeric()).next()).map(str::to_lowercase);
-                let everyone = to.is_none() && named.as_deref() == Some("all");
-                let to = to.map(str::to_string).or(named).filter(|h| r.chat.seat(h).is_some()).unwrap_or_else(|| LEAD.into());
-                if to == LEAD {
-                    r.request(goal.unwrap_or(text));
+                let named = m.text.strip_prefix('@').and_then(|t| t.split(|c: char| !c.is_alphanumeric()).next()).map(str::to_lowercase);
+                let everyone = m.to.is_none() && named.as_deref() == Some("all");
+                let to = m.to.map(str::to_string).or(named).filter(|h| r.chat.seat(h).is_some()).unwrap_or_else(|| r.listener());
+                if to == LEAD || r.chat.mine {
+                    r.request(goal);
                 }
                 r.afresh();
-                let id = r.say(None, if everyone { None } else { Some(&to) }, text);
+                let id = r.say(None, if everyone { None } else { Some(&to) }, m.text);
+                if let Some(s) = r.chat.says.last_mut() {
+                    s.about = m.about.map(str::to_string);
+                }
+                if !everyone {
+                    r.chat.last = Some(to.clone());
+                }
                 let wake: Vec<String> = if everyone { r.chat.seats.iter().map(|s| s.handle.clone()).collect() } else { vec![to] };
                 for h in &wake {
-                    r.queue(h, None, &sent, false);
-                    if let Some(n) = r.desks.get_mut(h).and_then(|d| d.queue.back_mut()) {
-                        n.say = Some(id.clone());
-                    }
-                    // You wrote to it: try it again even if it was out of usage.
+                    r.queue(h, None, m.sent, false);
                     if let Some(d) = r.desks.get_mut(h) {
+                        if let Some(n) = d.queue.back_mut() {
+                            n.say = Some(id.clone());
+                        }
+                        // You wrote to it: try it again even if it was out of usage.
                         d.out = None;
                     }
+                }
+                let held: Vec<String> = wake.iter().filter(|h| r.held(h)).map(|h| r.chat.name(h)).collect();
+                if !held.is_empty() {
+                    let are = if held.len() > 1 { "are" } else { "is" };
+                    r.say(
+                        Some("trio"),
+                        None,
+                        &format!("{} {are} on hold. Your message waits until you say `/resume`.", held.join(" and ")),
+                    );
                 }
                 (id, wake)
             })

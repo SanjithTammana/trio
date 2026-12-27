@@ -37,6 +37,22 @@ class AlertsTest {
     }
 
     @Test
+    fun `when you lead it is your turn once nobody works any more`() {
+        val said = base.copy(mine = true, chat = base.chat + says("n1", base.seats[1].handle, "Wrote it."))
+        assertTrue(Alerts.news(base.copy(mine = true), said).isEmpty())
+        val now = Alerts.news(base.copy(mine = true), said.copy(settled = true)).single()
+        assertEquals("Your turn" to "${base.seats[1].name}: Wrote it.", now.title to now.text)
+    }
+
+    @Test
+    fun `who is free is said when you lead, and who is on hold always`() {
+        val new = base.copy(tasks = emptyList(), talks = emptyList(), mine = true)
+        assertEquals(setOf("free"), new.seats.map { new.status(it).text }.toSet())
+        assertEquals("not started", new.copy(mine = false).let { it.status(it.seats[1]).text })
+        assertEquals("on hold", base.copy(tasks = emptyList(), talks = emptyList()).let { it.status(it.seats[1].copy(held = true)).text })
+    }
+
+    @Test
     fun `the end is told once, with what was found`() {
         val now =
             base.copy(

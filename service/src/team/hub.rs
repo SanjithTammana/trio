@@ -231,7 +231,7 @@ impl Hub {
         let notes = self
             .with_all(chat, |r, others, held| {
                 let d = r.desks.get(seat)?;
-                if d.working || d.queue.is_empty() || d.out.is_some_and(|u| u > now() / 1000) || r.writer(seat).is_some() {
+                if d.working || d.queue.is_empty() || d.out.is_some_and(|u| u > now() / 1000) || r.writer(seat).is_some() || r.held(seat) {
                     return None;
                 }
                 let writes = r.chat.seat(seat).is_some_and(|s| s.mode != crate::team::modes::READ);

@@ -29,20 +29,7 @@ class ModelButton(private val host: Host) : JButton() {
     }
 
     private fun open(s: Seat, all: List<Model>) {
-        fun one(name: String, on: Boolean, key: String?) =
-            object : ToggleAction() {
-                init {
-                    templatePresentation.setText(words(name), false)
-                }
-
-                override fun getActionUpdateThread() = ActionUpdateThread.EDT
-
-                override fun isSelected(e: AnActionEvent) = on
-
-                override fun setSelected(e: AnActionEvent, state: Boolean) {
-                    if (!on) host.source.model(s.handle, key)
-                }
-            }
+        fun one(name: String, on: Boolean, key: String?) = oneOf(name, on) { host.source.model(s.handle, key) }
         val group = DefaultActionGroup(one("The Agent's Own Choice", s.model == null, null))
         if (all.isEmpty())
             group.add(

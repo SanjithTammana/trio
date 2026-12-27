@@ -27,9 +27,11 @@ internal class Waiting(private val host: Host, private val back: (String) -> Uni
     fun show(s: RoomState) {
         val all = s.tasks.filter { it.yours && it.startedAt == null && it.endedAt == null }
         val works = s.tasks.filter { it.startedAt != null && it.endedAt == null }.map { it.seat }.toSet()
-        val now = all.map { listOf(it.id, it.seat in works, s.seat(it.seat)?.name) }
+        val held = s.seats.filter { it.held }.map { it.handle }.toSet()
+        val can = works + held
+        val now = all.map { listOf(it.id, it.seat in works, it.seat in held, s.seat(it.seat)?.name) }
         // An agent reads everything that waits for it at once, so it is said once.
-        val first = all.distinctBy { it.seat }.filter { it.seat in works }.map { it.id }
+        val first = all.distinctBy { it.seat }.filter { it.seat in can }.map { it.id }
         if (now == drawn) return
         drawn = now
         removeAll()
@@ -48,7 +50,7 @@ internal class Waiting(private val host: Host, private val back: (String) -> Uni
     private fun row(s: RoomState, t: Task, send: Boolean) =
         JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
             isOpaque = false
-            val to = s.seat(t.seat)?.takeIf { !it.lead }?.let { " for ${it.name}" }.orEmpty()
+            val to = s.seat(t.seat)?.let { if (it.held) " for ${it.name}, on hold" else if (it.lead) "" else " for ${it.name}" }.orEmpty()
             add(
                 Plain("Waits$to: ${Marks.first(t.goal, 90)}").apply {
                     foreground = Look.dim
@@ -59,7 +61,10 @@ internal class Waiting(private val host: Host, private val back: (String) -> Uni
             val now =
                 JButton("Send Now").apply {
                     isOpaque = false
-                    toolTipText = "Interrupts ${s.seat(t.seat)?.name ?: t.seat}, who reads what waits first"
+                    val who = s.seat(t.seat)
+                    toolTipText =
+                        if (who?.held == true) "${who.name} goes on, with this"
+                        else "Interrupts ${who?.name ?: t.seat}, who reads what waits first"
                     addActionListener {
                         isEnabled = false
                         host.source.now(t.seat)

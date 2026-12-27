@@ -46,6 +46,8 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
     private val mode = ModeButton(host, handle)
     private val model = ModelButton(host)
     private val stop = tool("Stop it", "player-stop") { host.source.stop(handle) }
+    private val hold = tool("Hold: it ends this and begins nothing new", "player-pause") { host.source.hold(handle, true) }
+    private val goOn = tool("Let it go on", "player-play") { host.source.hold(handle, false) }
     private val none = Hint()
     private val cards = CardLayout()
     private val middle = JPanel(cards).apply { isOpaque = false }
@@ -67,6 +69,8 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         val tools = centred()
         if (!host.source.pretend) tools.add(mode)
         val name = host.state.seat(handle)?.name
+        tools.add(hold.apply { isVisible = false })
+        tools.add(goOn.apply { isVisible = false })
         tools.add(stop.apply { isVisible = false })
         tools.add(term.apply { isVisible = false })
         if (closable) {
@@ -118,6 +122,9 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         model.show(a)
         term.isVisible = a.terminal
         stop.isVisible = st.mood in setOf(Mood.WORKING, Mood.TALKING, Mood.ASKING) && !host.source.pretend
+        // One that does nothing is held from its menu.
+        hold.isVisible = !a.held && !host.source.pretend && stop.isVisible
+        goOn.isVisible = a.held
         icon.text = a.name
         icon.icon = SeatIcon(host, a)
         mood.text = if (st.mood == Mood.ASKING) "! needs you" else st.text
@@ -125,6 +132,7 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
         val all = entries()
         none.says(
             if (a.lead) "The lead has nothing to do yet. Tell it what you want."
+            else if (s.mine) "${a.name} has no work yet. Write to it, or hand it what another one said."
             else "${a.name} has no work yet. The lead can give it some, or you write to it.",
         )
         cards.show(middle, if (all.isEmpty()) "none" else "log")

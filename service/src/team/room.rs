@@ -127,6 +127,9 @@ impl Room {
         if self.chat.seat(from).is_none() {
             return Err("You are not on this team any more.".into());
         }
+        if self.chat.mine {
+            return Err("The person leads and gives out the work. Say in your last message what should be done next, and by whom.".into());
+        }
         let s = self.chat.seat(to).ok_or_else(|| format!("There is no {to}. The team is:\n{}", self.team()))?;
         if self.chat.below(to).iter().any(|h| h == from) || to == LEAD {
             return Err(format!("{} gives you work, not the other way round. End your turn with your result: it is sent back.", s.name));
@@ -147,7 +150,14 @@ impl Room {
 
     pub(crate) fn settled(&self) -> bool {
         // Work kept for an agent that is out of usage is nothing to wait for now.
-        self.desks.values().all(|d| !d.working && (d.queue.is_empty() || d.out.is_some())) && self.open.is_empty() && self.wrapping == 0
+        self.desks.iter().all(|(h, d)| !d.working && (d.queue.is_empty() || d.out.is_some() || self.held(h)))
+            && self.open.is_empty()
+            && self.wrapping == 0
+    }
+
+    /// The person said that it begins nothing now.
+    pub(crate) fn held(&self, seat: &str) -> bool {
+        self.chat.seat(seat).is_some_and(|s| s.held)
     }
 
     pub(crate) fn touch(&mut self) {
@@ -205,6 +215,7 @@ impl Room {
             text: clip(text),
             alarm: false,
             trouble: None,
+            about: None,
             back: false,
         });
         self.touch();
@@ -280,7 +291,10 @@ impl Room {
         // Without this, work that ended a moment ago would never be summed up.
         let owed = !self.loose_changes().is_empty();
         self.chat.since = if owed { self.chat.owed_since() } else { now() };
-        self.chat.started = now();
+        // You lead and somebody still works: what you see of it over time goes on.
+        if !self.chat.mine || self.desks.values().all(|d| !d.working) {
+            self.chat.started = now();
+        }
     }
 
     /// The text of the last message the seat wrote since line `from`.

@@ -259,7 +259,7 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
         val r = rooms.all.randomOrNull(rnd) ?: return
         val s = r.source
         val seat = s.state().seats.randomOrNull(rnd)?.handle ?: return
-        when (rnd.nextInt(19)) {
+        when (rnd.nextInt(20)) {
             in 0..5 -> {
                 report.note("say")
                 s.say((if (rnd.nextBoolean()) "@$seat " else "") + Inputs.ASKED.random(rnd))
@@ -348,6 +348,12 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
                     if (rnd.nextBoolean()) s.allowAlways(it.id) else s.reject(it.id, Inputs.TYPED.random(rnd))
                 }
                 if (rnd.nextInt(3) == 0) s.askAgain()
+            }
+            18 -> {
+                report.note("lead")
+                s.whoLeads(rnd.nextInt(3) > 0)
+                s.hold(seat, rnd.nextInt(3) == 0)
+                s.state().chat.randomOrNull(rnd)?.let { s.handOver(it.id, seat, Inputs.TYPED.random(rnd)) }
             }
             else -> {
                 report.note("finish")

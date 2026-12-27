@@ -57,14 +57,21 @@ await test(async () => {
   const fresh = (await editor.call('session/new', { cwd: work, mcpServers: [] })).result;
   check('an empty Air chat is not saved', (await op('list', { cwd: work })).length === 1);
   check('the lead can be chosen in Air', Array.isArray(fresh.configOptions));
-  if (fresh.configOptions.length)
-    await editor.call('session/set_config_option', { sessionId: fresh.sessionId, configId: 'lead', value: FAKE });
+  // Without a real agent on this computer nothing is offered until one is chosen.
+  await editor.call('session/set_config_option', { sessionId: fresh.sessionId, configId: 'lead', value: FAKE });
+  const leads = async (value) =>
+    (await editor.call('session/set_config_option', { sessionId: fresh.sessionId, configId: 'leads', value })).result?.configOptions.find(
+      (o) => o.id === 'leads',
+    )?.currentValue;
+  check('who leads can be chosen before the first message', (await leads('you')) === 'you');
   const first = editor.call('session/prompt', { sessionId: fresh.sessionId, prompt: [{ type: 'text', text: 'hello' }] });
   check(
     'a chat started in Air is a Trio chat',
     (await Promise.race([first, sleep(60000)]))?.result?.stopReason === 'end_turn' &&
       (await op('list', { cwd: work })).some((c) => c.id === fresh.sessionId),
   );
+  check('and holds in the chat', (await op('get', { chat: fresh.sessionId })).chat.mine === true);
+  check('and can be changed later', (await leads('lead')) === 'lead' && !(await op('get', { chat: fresh.sessionId })).chat.mine);
   const s = Date.now();
   for (let i = 0; i < 20; i++) await editor.call('session/list', {});
   const each = (Date.now() - s) / 20;

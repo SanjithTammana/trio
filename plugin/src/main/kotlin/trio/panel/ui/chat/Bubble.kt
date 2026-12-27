@@ -10,6 +10,7 @@ import trio.panel.ui.Mark
 import trio.panel.ui.Plain
 import trio.panel.ui.Words
 import trio.panel.ui.px
+import trio.panel.ui.quiet
 import trio.panel.ui.team.SeatIcon
 import trio.panel.ui.team.standsFor
 import trio.panel.ui.wear
@@ -24,6 +25,10 @@ class Bubble(
     active: Boolean = true,
     alarm: Boolean = false,
     back: Boolean = false,
+    /** Who said what went along with your message. */
+    with: String? = null,
+    /** Gives this to another agent. */
+    hand: ((JComponent) -> Unit)? = null,
 ) : JPanel(BorderLayout()) {
     init {
         isOpaque = false
@@ -31,23 +36,25 @@ class Bubble(
         when {
             from == null -> {
                 add(Yours(text, back))
-                (if (back) "taken back, nobody read it" else host.state.seat(to)?.let { "to ${it.name}" })?.let {
-                    add(
-                        Plain(it, SwingConstants.RIGHT).apply {
-                            wear { Look.small }
-                            foreground = Look.dim
-                            border = JBUI.Borders.empty(0, 0, 2, 4)
-                        },
-                        BorderLayout.NORTH,
-                    )
-                }
+                (if (back) "taken back, nobody read it"
+                    else host.state.seat(to)?.let { "to ${it.name}" + if (with != null) ", with what $with said" else "" })
+                    ?.let {
+                        add(
+                            Plain(it, SwingConstants.RIGHT).apply {
+                                wear { Look.small }
+                                foreground = Look.dim
+                                border = JBUI.Borders.empty(0, 0, 2, 4)
+                            },
+                            BorderLayout.NORTH,
+                        )
+                    }
             }
             seat == null && alarm -> {
                 (layout as BorderLayout).hgap = px(7)
                 add(Plain(Mark("alert-circle", 16, Look.ask)).apply { verticalAlignment = SwingConstants.TOP }, BorderLayout.WEST)
-                add(Words(text))
+                add(Words(plain(text)))
             }
-            seat == null -> add(Words(text, { Look.small }, Look.dim))
+            seat == null -> add(Words(plain(text), { Look.small }, Look.dim))
             else -> {
                 add(
                     JPanel(BorderLayout()).apply {
@@ -63,6 +70,7 @@ class Bubble(
                                 },
                             )
                         }
+                        if (hand != null) add(HandOn(hand), BorderLayout.EAST)
                     },
                     BorderLayout.NORTH,
                 )
@@ -71,6 +79,9 @@ class Bubble(
         }
     }
 }
+
+/** Trio's notes name what you can type in backticks, for where they are drawn. Here they are only text. */
+private fun plain(text: String) = text.replace("`", "")
 
 /** Your own words: a box as wide as they are, at the right. A very long message shows its start. */
 internal class Yours(text: String, faint: Boolean = false) : JPanel(null) {
@@ -126,6 +137,22 @@ internal class Yours(text: String, faint: Boolean = false) : JPanel(null) {
     override fun getPreferredSize(): Dimension {
         doLayout()
         return Dimension(width, box.height)
+    }
+}
+
+/** Every result is a click away from the next agent, and stays in the background until you need it. */
+private class HandOn(run: (JComponent) -> Unit) : JButton("Hand to…") {
+    init {
+        foreground = Look.dim
+        // Themes make every button at least so wide. Its words end where the message does.
+        horizontalAlignment = SwingConstants.TRAILING
+        toolTipText = "Gives this to another agent, with what you write"
+        addActionListener { run(this) }
+    }
+
+    override fun updateUI() {
+        super.updateUI()
+        quiet(JBUI.Borders.emptyLeft(6))
     }
 }
 

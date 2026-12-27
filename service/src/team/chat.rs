@@ -50,6 +50,12 @@ pub struct Chat {
     /// What the lead proposed to do, in order.
     #[serde(default)]
     pub plans: Vec<crate::team::plan::Plan>,
+    /// The person leads: agents give each other no work, and results come to the person.
+    #[serde(default)]
+    pub mine: bool,
+    /// Who the person wrote to last.
+    #[serde(default)]
+    pub last: Option<String>,
     /// The last change a reviewer has seen.
     #[serde(default)]
     pub reviewed: Option<String>,
@@ -136,6 +142,12 @@ pub struct Seat {
     pub full: Option<u8>,
     #[serde(default)]
     pub bill: f64,
+    /// It begins nothing new until the person says so.
+    #[serde(default)]
+    pub held: bool,
+    /// It was told that the person leads.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -276,6 +288,9 @@ pub struct Say {
     pub alarm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<Trouble>,
+    /// The message of an agent that went along with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     /// Taken back before anybody read it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub back: bool,

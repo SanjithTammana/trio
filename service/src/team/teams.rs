@@ -31,6 +31,9 @@ pub struct Team {
     pub next: Vec<String>,
     #[serde(default)]
     pub limit: Limit,
+    /// The person leads.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -112,7 +115,7 @@ impl Hub {
                 model: s.model.clone(),
             })
             .collect();
-        let team = Team { name: name.clone(), seats, next: c.stand_ins.clone(), limit: c.limit.clone() };
+        let team = Team { name: name.clone(), seats, next: c.stand_ins.clone(), limit: c.limit.clone(), mine: c.mine };
         edit(|k| {
             match k.teams.iter().position(|t| t.name == name) {
                 Some(i) => k.teams[i] = team,
@@ -148,7 +151,7 @@ impl Hub {
             if let Some(s) = r.chat.seat_mut(LEAD) {
                 s.model = lead.model.clone();
             }
-            (r.chat.stand_ins, r.chat.limit) = (t.next.clone(), t.limit.clone());
+            (r.chat.stand_ins, r.chat.limit, r.chat.mine) = (t.next.clone(), t.limit.clone(), t.mine);
             r.rev += 1;
             r.touch();
         });

@@ -123,7 +123,7 @@ impl Chat {
 impl Room {
     /// Nobody works and nothing waits, not even for an agent's usage to come back.
     pub(crate) fn over(&self) -> bool {
-        self.open.is_empty() && self.desks.values().all(|d| !d.working && d.queue.is_empty())
+        self.open.is_empty() && self.desks.iter().all(|(h, d)| !d.working && (d.queue.is_empty() || self.held(h)))
     }
 
     /// The changes since the person's last request that still stand, and that no finish stands for yet.

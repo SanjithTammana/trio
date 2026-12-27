@@ -10,7 +10,7 @@
 //!
 //! | Folder | |
 //! |---|---|
-//! | here | the chats themselves (`hub`, `room`, `say`, `store`), who sits in them (`roster`, `teams`, `choose`) and what each may do (`modes`) |
+//! | here | the chats themselves (`hub`, `room`, `say`, `mine`, `store`), who sits in them (`roster`, `teams`, `choose`) and what each may do (`modes`) |
 //! | `turn` | one turn of one agent, up to who goes on when it runs out. One agent of a chat writes at a time |
 //! | `saved` | states of the files, undo and a chat's own copy |
 //! | `review` | what a reviewer looks at, what it finds, and what becomes of that |
@@ -33,6 +33,7 @@ mod files;
 mod hub;
 mod link;
 mod mcp;
+mod mine;
 mod models;
 mod modes;
 mod place;

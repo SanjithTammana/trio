@@ -108,6 +108,13 @@ class MessageBox(
     private val quiet = Timer(8000) { say("") }.apply { isRepeats = false }
     private val voice = VoiceLine(::speaking, ::put, ::say)
     private var last = ""
+    /** Can go without a word: something goes along with it. */
+    var bare = false
+        set(on) {
+            field = on
+            ready()
+        }
+
     /** Whom it goes to, said inside the box. Nothing is said where there is only one it can go to. */
     private val toward = JPanel(BorderLayout()).apply { isOpaque = false }
     val empty
@@ -229,16 +236,16 @@ class MessageBox(
 
     /** The button shows whether there is anything to send. */
     private fun ready() {
-        go.isEnabled = field.text.isNotBlank() || files.any
+        go.isEnabled = bare || field.text.isNotBlank() || files.any
     }
 
-    /** [who] stands in the box, with a way [back] to whom it goes otherwise. */
-    fun toward(who: JComponent?, name: String = "", back: () -> Unit = {}) {
+    /** [who] stands in the box, with a button beside it: a way [back] to whom it goes otherwise, or to choose somebody. */
+    fun toward(who: JComponent?, name: String = "", icon: String = "x", back: () -> Unit = {}) {
         toward.removeAll()
         if (who != null) {
             toward.border = JBUI.Borders.empty(3, 10, 0, 3)
             toward.add(who)
-            toward.add(tool(name, "x", back), BorderLayout.EAST)
+            toward.add(tool(name, icon, back), BorderLayout.EAST)
         } else toward.border = null
         revalidate()
         repaint()
@@ -250,7 +257,7 @@ class MessageBox(
             val with = files.take()
             val all = (listOf(typed.trim()) + with).filter { it.isNotEmpty() }.joinToString("\n\n")
             // What did not arrive comes back, unless you wrote something else by then.
-            if (all.isNotEmpty()) {
+            if (all.isNotEmpty() || bare) {
                 field.text = ""
                 if (typed.isNotBlank()) last = typed.trim()
                 send(all) {

@@ -1,7 +1,7 @@
 // Attacks the window in an IDE of its own: own settings, own home folder, pretend agents only. The same on Windows, macOS and Linux.
 // Usage: node tools/attack.mjs --ide <folder> [--zip <plugin built with -Pcheck>] and one of
 //   [--seed 1] [--seconds 40]         random use of everything
-//   --pictures main|crowd|bare|quick|speech|easy|reach|review|steer|modes|plan|proof|hears  a picture of every state   [--only <part of a name>]   (attack/scenes.mjs, attack/work.mjs)
+//   --pictures main|crowd|bare|quick|speech|easy|reach|review|steer|modes|plan|proof|lead|hears  a picture of every state   [--only <part of a name>]   (attack/scenes.mjs, attack/work.mjs)
 //   --story                           hovering, opening, crowding and icons with up to 16 agents, before and after a restart
 //   --long [1600] [--flame]           what a chat with so many messages costs while an agent writes, next to a new one
 //   --over <zip>                      that older version first (built with -Pcheck), and then this one put over it
@@ -81,7 +81,9 @@ async function plain() {
 
 /** Closes every chat. None of them may stay in memory. */
 async function gone() {
-  const said = await drive(['closeall', 'wait 3000', 'show Trio Chats', 'wait 500', 'alive', 'wait 1500', 'alive'], 60000);
+  let said = await drive(['closeall', 'wait 3000', 'show Trio Chats', 'wait 500', 'alive'], 60000);
+  // A tooltip or a closing animation can hold one a little longer. What is really kept is still there after this.
+  for (let i = 0; i < 6 && /FAILED/.test(said ?? ''); i++) said = await drive(['wait 3000', 'alive'], 60000);
   const last = said?.trim().split('\n').at(-1) ?? 'no answer';
   console.log(last);
   if (/FAILED|no answer/.test(last)) no(last);

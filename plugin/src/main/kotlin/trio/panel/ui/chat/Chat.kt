@@ -11,7 +11,6 @@ import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.ModeButton
 import trio.panel.ui.ModelButton
-import trio.panel.ui.Plain
 import trio.panel.ui.Words
 import trio.panel.ui.px
 import trio.panel.ui.team.SeatIcon
@@ -43,22 +42,26 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
             host,
             it.from,
             if (among && !host.source.pretend) Marks.first(it.text) else it.text,
-            if (among || yours) it.to else null,
+            if (among || yours || it.about != null) it.to else null,
             alarm = it.alarm,
             back = it.back,
+            with = it.about?.let { a -> host.state.chat.firstOrNull { l -> l.id == a } }?.let { l -> host.state.seat(l.from)?.name },
+            hand = { at: JComponent -> toward.hand(it, at) }.takeIf { _ -> hands && host.state.seat(it.from) != null },
         )
     }
+
+    /** Whether results can be handed on: you lead, and there is somebody to hand them to. */
+    private var hands = false
 
     private val icons =
         host.icons.onChange(host) {
             log.clear()
-            drawn = null
-            aim(host.state)
+            toward.again()
         }
     private val start = Start(host)
     private val mode = ModeButton(host, null)
     private val model = ModelButton(host)
-    private val box =
+    private val box: MessageBox =
         MessageBox(
             "Message the lead",
             "Message to the group",
@@ -68,47 +71,11 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
             model.takeIf { !host.source.pretend },
         ) { it, back ->
             log.latest()
-            host.source.say(it, to.takeUnless { _ -> names(it) }, back)
+            toward.send(it, back)
         }
-    /** The agent the next message goes to; null is the lead. */
-    private var to: String? = null
-    private var drawn: Any? = null
+    private val toward: Toward = Toward(host, box, model)
 
-    /** Whether a message says itself whom it is for. */
-    private fun names(text: String) =
-        text.startsWith("@") && text.drop(1).takeWhile(Char::isLetterOrDigit).lowercase().let { it == "all" || host.state.seat(it) != null }
-
-    /** Writes to [seat] from now on. Never while something is written: that was meant for somebody. */
-    fun toward(seat: String?) {
-        if (!box.empty) return
-        to = seat.takeIf { host.state.seat(it)?.lead == false }
-        aim(host.state)
-    }
-
-    private fun aim(s: RoomState) {
-        val seat = s.seat(to)
-        if (seat == null) to = null
-        model.show(seat ?: s.seats.firstOrNull())
-        val other = s.seats.firstOrNull { !it.lead }?.let { ", or @${it.handle}" }.orEmpty()
-        box.hint = if (seat == null) "Message the lead$other" else "Message ${seat.name}"
-        val now = listOf(seat?.handle, seat?.name, seat?.provider)
-        if (now == drawn) return
-        drawn = now
-        if (seat == null) box.toward(null)
-        else
-            box.toward(
-                Plain("To ${seat.name}", SeatIcon(host, seat), SwingConstants.LEFT).apply {
-                    iconTextGap = px(7)
-                    minimumSize = Dimension(0, 0)
-                    tellsAll()
-                },
-                "Write to the lead instead",
-            ) {
-                to = null
-                aim(host.state)
-                box.field.requestFocusInWindow()
-            }
-    }
+    fun toward(seat: String?) = toward.toward(seat)
 
     /** Who can be written to, and what can be asked of the chat itself. */
     private fun words() =
@@ -121,6 +88,8 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
                     Word("/changes", "What the last change did"),
                     Word("/review", "Has the work reviewed"),
                     Word("/test", "Runs the project's tests"),
+                    Word("/hold", "Nobody begins anything new").takeIf { host.state.seats.none { it.held } },
+                    Word("/resume", "Those on hold go on").takeIf { host.state.seats.any { it.held } },
                     Word("/undo", "Takes back the last change"),
                     Word("/apply", "Puts the copy into your project").takeIf { host.state.copy != null },
                 )
@@ -148,13 +117,16 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     }
 
     fun show(s: RoomState) {
+        val now = s.mine && s.seats.size > 1
+        if (now != hands) log.clear()
+        hands = now
         busy.show(s)
         waiting.show(s)
         mode.show(s)
         val new = s.seats.isNotEmpty() && s.changes.isEmpty() && s.tasks.isEmpty() && s.chat.all { it.from == "trio" && !it.alarm }
         if (new) start.note(s.chat.joinToString("\n\n") { it.text }.ifEmpty { null })
         cards.show(middle, if (new) "start" else "log")
-        aim(s)
+        toward.draw(s)
         val last = s.finishes.lastOrNull()?.id
         val changes = s.changes.associateBy { it.id }
         // Reviewed after it was done, the card comes again under the review. Above it nobody would see what was found.
