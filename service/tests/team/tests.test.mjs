@@ -9,6 +9,9 @@ const put = (d, f, text) => fs.writeFileSync(path.join(d, f), text);
 const card = (g) => g.chat.finishes.at(-1);
 const state = (chat, s) => until(chat, (g) => card(g)?.check?.state === s && (s === 'running' || g.settled));
 
+// The service has it, and the tests must not see it.
+process.env.TRIO_TEST_TOKEN = 'pretend';
+
 await test(async () => {
   const d = folder('tests');
   // Fails as long as a file says "bad", and tells what it sees of your keys.
