@@ -138,7 +138,9 @@ await test(async () => {
   await op('set_check', { chat, command: 'node t2.mjs' });
   await op('run_tests', { chat });
   await until(chat, () => fs.existsSync(path.join(d, 'alive.txt')));
-  await sleep(300);
+  // Chats are written every 0.7 s. What was not written yet nobody can know after the end.
+  const saved = await until(chat, () => /"state":\s*"running"/.test(read(path.join(home, 'team', 'chats', chat), 'chat.json')));
+  check('that it began is kept', !!saved);
   await stop({ hard: true });
   await sleep(1500);
   const was = read(d, 'alive.txt');
