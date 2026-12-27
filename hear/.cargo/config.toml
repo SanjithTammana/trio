@@ -1,0 +1,4 @@
+# The program runs on other computers than the one it is built on, so it must not use what only this processor can do.
+[env]
+GGML_NATIVE = "OFF"
+GGML_OPENMP = "OFF"

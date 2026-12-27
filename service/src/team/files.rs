@@ -2,8 +2,8 @@
 //! to `.trio/files` in the folder the team works in, which Git ignores, so every agent can open it
 //! with its own tools.
 
-use super::hub::Hub;
 use crate::agents::attach::{Saved, begin, kind_of};
+use crate::team::hub::Hub;
 use serde_json::Value;
 use std::io::Write;
 use std::path::Path;
@@ -53,7 +53,7 @@ impl Hub {
 
     /// The words of an editor's message. Files come as links, as their text, or whole, as a picture
     /// from a phone does.
-    pub(super) fn words(&self, chat: &str, prompt: &Value) -> Result<String, String> {
+    pub(crate) fn words(&self, chat: &str, prompt: &Value) -> Result<String, String> {
         let whole = |v: &Value, kind: &Value, data: &str| {
             let end = match kind.as_str().unwrap_or("") {
                 "image/png" => "png",

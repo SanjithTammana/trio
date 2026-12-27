@@ -64,6 +64,18 @@ async function turn(text) {
   if (last.includes('ECHO')) say = text;
   // Prints as fast as it can and looks at nothing that is typed meanwhile.
   if (last.includes('FLOOD')) for (const end = Date.now() + 8000; Date.now() < end;) fs.writeSync(1, ('x'.repeat(200) + '\r\n').repeat(50));
+  // As the real one: every piece is reported by a program of its own, and which one comes first is chance.
+  if (last.includes('PIECES')) {
+    say = 'First this.\n\nThen that.\n\nAt last the end.';
+    const [a, b, c] = say.split(/(?<=\n\n)/);
+    const piece = (index, delta) => hook('MessageDisplay', { message_id: 'p' + n, index, final: index === 2, delta });
+    await piece(1, b);
+    await piece(0, a);
+    out(say);
+    busy = false;
+    await hook('Stop', { last_assistant_message: say });
+    return piece(2, c);
+  }
   await hook('MessageDisplay', { message_id: 'm' + ++n, index: 0, final: true, delta: say });
   out(say);
   busy = false;

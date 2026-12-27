@@ -4,13 +4,16 @@ import com.intellij.util.ui.JBUI
 import java.awt.*
 import javax.swing.*
 import trio.panel.data.*
+import trio.panel.ui.Column
 import trio.panel.ui.Flow
 import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
-import trio.panel.ui.Title
+import trio.panel.ui.ModeButton
+import trio.panel.ui.ModelButton
 import trio.panel.ui.Words
 import trio.panel.ui.px
+import trio.panel.ui.team.SeatIcon
 import trio.panel.ui.tip
 
 class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
@@ -19,9 +22,13 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
         Log<Any> {
             if (it is Change) ChangeCard(host, it)
             else if (it is Done) FinishCard(host, it)
+            else if (it is Planned) PlanCard(host, it)
+            else if (it === NewSince) NewLine()
             else if (it is ChatLine && it.trouble?.open == true) Way(host, it, it.trouble) else line(host, it as ChatLine)
         }
+    private val seen = Seen().also { watch(host, this, it) }
     private val busy = Busy(host)
+    private val waiting = Waiting(host) { box.putBack(it) }
     private val cards = CardLayout()
     private val middle = JPanel(cards).apply { isOpaque = false }
     val typing: JComponent
@@ -29,31 +36,80 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
 
     private fun line(host: Host, it: ChatLine): JComponent {
         val among = it.from != null && host.state.seat(it.to) != null && it.to != it.from
+        // What you wrote to one agent says so, unless its name already starts it.
+        val yours = it.from == null && host.state.seat(it.to)?.lead == false && !it.text.startsWith("@")
         return Bubble(
             host,
             it.from,
             if (among && !host.source.pretend) Marks.first(it.text) else it.text,
-            if (among) it.to else null,
+            if (among || yours || it.about != null) it.to else null,
             alarm = it.alarm,
+            back = it.back,
+            with = it.about?.let { a -> host.state.chat.firstOrNull { l -> l.id == a } }?.let { l -> host.state.seat(l.from)?.name },
+            hand = { at: JComponent -> toward.hand(it, at) }.takeIf { _ -> hands && host.state.seat(it.from) != null },
         )
     }
 
-    private val names = host.icons.onChange(host) { log.clear() }
+    /** Whether results can be handed on: you lead, and there is somebody to hand them to. */
+    private var hands = false
+
+    private val icons =
+        host.icons.onChange(host) {
+            log.clear()
+            toward.again()
+        }
     private val start = Start(host)
-    private val box =
-        MessageBox("Message the lead", "Message to the group", host.source::attach) { it, back -> host.source.say(it, null, back) }
+    private val mode = ModeButton(host, null)
+    private val model = ModelButton(host)
+    private val box: MessageBox =
+        MessageBox(
+            "Message the lead",
+            "Message to the group",
+            host.source::attach,
+            ::words,
+            mode.takeIf { !host.source.pretend },
+            model.takeIf { !host.source.pretend },
+        ) { it, back ->
+            log.latest()
+            toward.send(it, back)
+        }
+    private val toward: Toward = Toward(host, box, model)
+
+    fun toward(seat: String?) = toward.toward(seat)
+
+    /** Who can be written to, and what can be asked of the chat itself. */
+    private fun words() =
+        host.state.seats.map { Word("@" + it.handle, listOf(it.name, it.provider).distinct().joinToString(", "), SeatIcon(host, it)) } +
+            if (host.source.pretend) emptyList()
+            else
+                listOfNotNull(
+                    Word("/plan", "Then what you want: the lead proposes who does what"),
+                    Word("/go", "Starts the plan, or goes on with it").takeIf { host.state.plan?.waits == true },
+                    Word("/changes", "What the last change did"),
+                    Word("/review", "Has the work reviewed"),
+                    Word("/test", "Runs the project's tests"),
+                    Word("/hold", "Nobody begins anything new").takeIf { host.state.seats.none { it.held } },
+                    Word("/resume", "Those on hold go on").takeIf { host.state.seats.any { it.held } },
+                    Word("/undo", "Takes back the last change"),
+                    Word("/apply", "Puts the copy into your project").takeIf { host.state.copy != null },
+                )
 
     init {
         isOpaque = false
         minimumSize = Dimension(px(120), px(80))
-        add(Title("Group chat"), BorderLayout.NORTH)
         middle.add(log, "log")
         middle.add(start, "start")
         add(middle)
         add(
             JPanel(BorderLayout()).apply {
                 isOpaque = false
-                add(busy, BorderLayout.NORTH)
+                add(
+                    Column().apply {
+                        add(busy)
+                        add(waiting)
+                    },
+                    BorderLayout.NORTH,
+                )
                 add(box)
             },
             BorderLayout.SOUTH,
@@ -61,33 +117,49 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     }
 
     fun show(s: RoomState) {
-        start.note(s.chat.joinToString("\n\n") { it.text }.ifEmpty { null })
+        val now = s.mine && s.seats.size > 1
+        if (now != hands) log.clear()
+        hands = now
         busy.show(s)
-        cards.show(
-            middle,
-            if (s.seats.isNotEmpty() && s.chat.all { it.from == "trio" && !it.alarm } && s.changes.isEmpty() && s.tasks.isEmpty()) "start"
-            else "log",
-        )
-        box.field.emptyText.text = "Message the lead" + (s.seats.firstOrNull { !it.lead }?.let { ", or @${it.handle}" } ?: "")
+        waiting.show(s)
+        mode.show(s)
+        val new = s.seats.isNotEmpty() && s.changes.isEmpty() && s.tasks.isEmpty() && s.chat.all { it.from == "trio" && !it.alarm }
+        if (new) start.note(s.chat.joinToString("\n\n") { it.text }.ifEmpty { null })
+        cards.show(middle, if (new) "start" else "log")
+        toward.draw(s)
         val last = s.finishes.lastOrNull()?.id
-        val all: List<Any> =
-            if (s.changes.isEmpty()) s.chat
-            else
-                (s.chat.map { it.at to it } +
-                        s.changes.map { it.at to it } +
-                        s.finishes.map { it.at to Done(it, undone(s, it), s.copy != null, it.id != last) })
-                    .sortedBy { it.first }
-                    .map { it.second }
-        log.show(all)
+        val changes = s.changes.associateBy { it.id }
+        // Reviewed after it was done, the card comes again under the review. Above it nobody would see what was found.
+        val looked = s.tasks.filter { s.seat(it.seat)?.role == "review" }.mapNotNull { it.endedAt }.maxOrNull()
+        val lines = s.chat.mapNotNull { PlanCard.place(s, it) }
+        val at = s.chat.associate { it.id to it.at }
+        val all: List<Pair<java.time.Instant, Any>> =
+            (lines.map { (if (it is Planned) at.getValue(it.plan.says.last()) else (it as ChatLine).at) to it } +
+                    s.changes.map { it.at to it } +
+                    s.finishes.map {
+                        (if (it.id == last && looked != null) maxOf(it.at, looked) else it.at) to
+                            finished(s, it, undone(changes, it), it.id != last)
+                    })
+                .sortedBy { it.first }
+        seen.came(all.map { (at, it) -> at to (it is ChatLine && it.from == null) })
+        val news = seen.first?.let { from -> all.indexOfFirst { it.first >= from } } ?: -1
+        log.show(all.map { it.second }.let { if (news > 0) it.take(news) + NewSince + it.drop(news) else it })
     }
 
-    private fun undone(s: RoomState, f: Finish) =
-        f.changes.all { id -> s.changes.firstOrNull { it.id == id }?.let { it.undone.size >= it.files.size } == true }
+    /** What was found belongs to the last card, whoever found it and when. */
+    private fun finished(s: RoomState, f: Finish, undone: Boolean, old: Boolean): Done {
+        if (old || undone || f.accepted) return Done(f, undone, s.copy != null, old)
+        val looks = s.tasks.any { it.endedAt == null && s.seat(it.seat)?.role == "review" }
+        return Done(f, false, s.copy != null, false, s.findings, looks, f.check?.sent == true && s.tasks.any { it.endedAt == null })
+    }
+
+    private fun undone(changes: Map<String, Change>, f: Finish) =
+        f.changes.all { id -> changes[id]?.let { it.undone.size >= it.files.size } == true }
 }
 
 /** What a chat shows before the first message. It places its parts itself: where it is too low for all, what you can press stays. */
 private class Start(host: Host) : JPanel(null) {
-    private val title = Words("What should the team do?", Look.bold)
+    private val title = Words("What should the team do?", { Look.bold })
     private val more =
         Words(
             "Write it below. The lead does it, or gives parts of it to the agents you add. Every step and every change shows up here, and you can undo each one.",
