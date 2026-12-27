@@ -11,20 +11,17 @@
 
 use crate::team::store;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// A bigger file is not saved, so it is not undone either.
 const BIG_FILE: u64 = 10 << 20;
 /// More new files than this, or more bytes, and the folder is left alone.
 const MOST_FILES: usize = 30_000;
 const MOST_BYTES: u64 = 500 << 20;
-const BIG: &str = "this folder is too big to save";
-const SLOW: Duration = Duration::from_secs(90);
+pub(super) const BIG: &str = "this folder is too big to save";
 /// Never worth saving, also where nothing says so.
 pub(crate) const NEVER: &str = "\nnode_modules/\n.venv/\nvenv/\n__pycache__/\n.gradle/\n.idea/\n.trio/\n.DS_Store\n";
 
@@ -131,70 +128,6 @@ impl Snap {
         crate::base::sys::write_atomic(&f, text.as_bytes()).map_err(|e| format!("{}: {e}", f.display()))
     }
 
-    pub(crate) fn run(&self, args: &[&str], input: &[u8]) -> Result<(i32, Vec<u8>, String), String> {
-        #[cfg(test)]
-        STARTS.lock().unwrap().push(self.dir.clone());
-        let mut c = crate::base::sys::hidden("git");
-        for v in ["GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_NAMESPACE"] {
-            c.env_remove(v);
-        }
-        c.env("GIT_DIR", &self.store).env("GIT_INDEX_FILE", &self.index).env("GIT_OPTIONAL_LOCKS", "0");
-        if args[0] != "init" {
-            c.env("GIT_WORK_TREE", &self.dir);
-        }
-        for s in [
-            "core.autocrlf=false",
-            "core.safecrlf=false",
-            "core.fsmonitor=false",
-            "core.longpaths=true",
-            "core.fileMode=false",
-            "core.quotePath=false",
-            "core.untrackedCache=false",
-            "gc.auto=0",
-            "core.bare=false",
-        ] {
-            c.args(["-c", s]);
-        }
-        // A relative path here would be looked up in the project, and what is there would run.
-        c.arg("-c").arg(format!("core.hooksPath={}", self.store.join("no-hooks").display()));
-        c.args(args).current_dir(&self.dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = c.spawn().map_err(|e| format!("Git could not start: {e}"))?;
-        let (mut i, mut o, mut e) =
-            (child.stdin.take().ok_or("no stdin")?, child.stdout.take().ok_or("no stdout")?, child.stderr.take().ok_or("no stderr")?);
-        let input = input.to_vec();
-        std::thread::spawn(move || {
-            let _ = i.write_all(&input);
-        });
-        let out = std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = o.read_to_end(&mut b);
-            b
-        });
-        let err = std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = e.read_to_end(&mut b);
-            b
-        });
-        let until = Instant::now() + SLOW;
-        let code = loop {
-            match child.try_wait().map_err(|e| e.to_string())? {
-                Some(s) => break s.code().unwrap_or(255),
-                None if Instant::now() > until => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(BIG.into());
-                }
-                None => std::thread::sleep(Duration::from_millis(4)),
-            }
-        };
-        Ok((code, out.join().unwrap_or_default(), String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned()))
-    }
-
-    pub(crate) fn git(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
-        let (code, out, err) = self.run(args, input)?;
-        if code == 0 { Ok(out) } else { Err(format!("Git: {}", store::short(&err, 200))) }
-    }
-
     /// Save the folder as it is now. One that is too big is not tried again until Trio starts anew: finding out takes long.
     pub fn save(&self) -> Result<String, String> {
         let store = store_at(&self.store);
@@ -282,37 +215,61 @@ impl Snap {
         Ok(out)
     }
 
+    /// The change of these files between two states, as a diff.
+    pub(crate) fn text_of(&self, from: &str, to: &str, paths: &[String]) -> Result<String, String> {
+        let mut args =
+            vec!["diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-cr-at-eol", from, to, "--"];
+        args.extend(paths.iter().map(String::as_str));
+        Ok(String::from_utf8_lossy(&self.git(&args, b"")?).into_owned())
+    }
+
     /// One file as it was in a saved state.
     pub fn file(&self, state: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
-        let at = self.git(&["ls-tree", "-z", state, "--", path], b"")?;
-        let at = String::from_utf8_lossy(&at);
-        let Some(id) = at.split('\t').next().and_then(|h| h.split(' ').nth(2)).filter(|i| !i.is_empty()) else { return Ok(None) };
-        self.git(&["cat-file", "blob", id], b"").map(Some)
+        Ok(self.files(state, &[path.to_string()])?.remove(path))
     }
 
     /// The same for many files at once: starting Git for each one would take minutes.
     pub(crate) fn files(&self, state: &str, paths: &[String]) -> Result<HashMap<String, Vec<u8>>, String> {
-        let want: HashSet<&str> = paths.iter().map(String::as_str).collect();
-        let all = self.git(&["ls-tree", "-r", "-z", state], b"")?;
-        let found: Vec<(String, String)> = String::from_utf8_lossy(&all)
-            .split('\0')
-            .filter_map(|l| {
-                let (head, path) = l.split_once('\t').filter(|x| want.contains(x.1))?;
-                Some((path.to_string(), head.split(' ').nth(2)?.to_string()))
-            })
-            .collect();
-        let ids: String = found.iter().map(|f| format!("{}\n", f.1)).collect();
-        let text = if ids.is_empty() { Vec::new() } else { self.git(&["cat-file", "--batch"], ids.as_bytes())? };
-        let (mut rest, mut out) = (&text[..], HashMap::new());
-        for (path, id) in found {
-            // `<id> blob <size>`, the bytes, and an end of line.
-            let odd = || format!("Git: {path} cannot be read");
+        Ok(self.files_in(&[state], paths)?.remove(0))
+    }
+
+    /// The same in several states, still with one start of Git.
+    pub(crate) fn files_in(&self, states: &[&str], paths: &[String]) -> Result<Vec<HashMap<String, Vec<u8>>>, String> {
+        let mut out = vec![HashMap::new(); states.len()];
+        if paths.is_empty() {
+            return Ok(out);
+        }
+        // One question a line. No answer must never look like "that file was not there": then an undo would delete it.
+        if let Some(p) = paths.iter().find(|p| p.contains('\n')) {
+            return Err(format!("{p:?}: Trio cannot read a file with such a name"));
+        }
+        // First the state itself, as the empty path: one that was cleaned away is an error.
+        let asked: Vec<(usize, &str)> =
+            (0..states.len()).flat_map(|i| std::iter::once("").chain(paths.iter().map(String::as_str)).map(move |p| (i, p))).collect();
+        let ids: String = asked.iter().map(|(i, p)| format!("{}:{p}\n", states[*i])).collect();
+        let text = self.git(&["cat-file", "--batch"], ids.as_bytes())?;
+        let mut rest = &text[..];
+        for (i, path) in asked {
+            // `<id> <kind> <size>`, the bytes, and an end of line; or `<what was asked> missing`.
+            let odd = || format!("Git: {path:?} cannot be read");
             let end = rest.iter().position(|b| *b == b'\n').ok_or_else(odd)?;
-            let head = String::from_utf8_lossy(&rest[..end]);
-            let size: usize = head.strip_prefix(&format!("{id} blob ")).and_then(|n| n.parse().ok()).ok_or_else(odd)?;
-            let bytes = rest.get(end + 1..end + 1 + size).ok_or_else(odd)?.to_vec();
-            rest = rest.get(end + 2 + size..).ok_or_else(odd)?;
-            out.insert(path, bytes);
+            let head = String::from_utf8_lossy(&rest[..end]).into_owned();
+            rest = &rest[end + 1..];
+            // Not there, or a repository inside this one: there is nothing of it here.
+            if head.ends_with(" submodule") || head.ends_with(" missing") {
+                if path.is_empty() {
+                    return Err("Git: that state is not there any more".into());
+                }
+                continue;
+            }
+            let [_, kind, size] = head.split(' ').collect::<Vec<_>>()[..] else { return Err(odd()) };
+            let size: usize = size.parse().map_err(|_| odd())?;
+            let bytes = rest.get(..size).ok_or_else(odd)?.to_vec();
+            rest = rest.get(size + 1..).ok_or_else(odd)?;
+            // The name of a folder is no file.
+            if kind == "blob" {
+                out[i].insert(path.to_string(), bytes);
+            }
         }
         Ok(out)
     }
@@ -320,7 +277,7 @@ impl Snap {
 
 /// Where Git was started.
 #[cfg(test)]
-static STARTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+pub(super) static STARTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
 mod tests {
@@ -334,14 +291,19 @@ mod tests {
         (out, count() - before)
     }
 
-    #[test]
-    fn what_did_not_change_costs_one_look_and_what_did_is_never_missed() {
-        let root = std::env::temp_dir().join(format!("trio-look-{}", std::process::id()));
+    fn pretend(name: &str) -> (PathBuf, PathBuf, Snap) {
+        let root = std::env::temp_dir().join(format!("trio-{name}-{}", std::process::id()));
         let (dir, store) = (root.join("work"), root.join("store"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(store.join("info")).unwrap();
         let s = Snap { index: store.join("index-d"), store, dir: dir.clone() };
         s.git(&["init", "-q"], b"").unwrap();
+        (root, dir, s)
+    }
+
+    #[test]
+    fn what_did_not_change_costs_one_look_and_what_did_is_never_missed() {
+        let (root, dir, s) = pretend("look");
         let put = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
         put("a.txt", "one");
         put("b.txt", "two");
@@ -369,6 +331,27 @@ mod tests {
         assert_eq!(n, 1);
         let seen: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.how.as_str(), f.add, f.del)).collect();
         assert_eq!(seen, [("b.txt", "D", Some(0), Some(1)), ("c.bin", "A", None, None), ("new one.txt", "A", Some(2), Some(0))]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn files_of_two_states_come_with_one_start_and_a_folder_is_no_file() {
+        let (root, dir, s) = pretend("read");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let put = |n: &str, t: &[u8]| std::fs::write(dir.join(n), t).unwrap();
+        put("sub/a b.txt", b"one\n");
+        put("bytes", &[0, 10, 255, 10]);
+        let one = s.save().unwrap();
+        put("sub/a b.txt", b"");
+        put("\u{e9}.txt", b"new");
+        let two = s.save().unwrap();
+        let ask = ["sub/a b.txt", "bytes", "\u{e9}.txt", "sub", "none"].map(String::from);
+        let (got, n) = starts(&s, |s| s.files_in(&[&one, &two], &ask).unwrap());
+        assert_eq!(n, 1);
+        assert_eq!((got[0].len(), &got[0]["sub/a b.txt"][..], &got[0]["bytes"][..]), (2, &b"one\n"[..], &[0u8, 10, 255, 10][..]));
+        assert_eq!((got[1].len(), &got[1]["sub/a b.txt"][..], &got[1]["\u{e9}.txt"][..]), (3, &b""[..], &b"new"[..]));
+        assert!(s.files("0123456789012345678901234567890123456789", &ask).is_err(), "not a state without files");
+        assert!(s.files(&one, &["a\nb".to_string()]).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 }

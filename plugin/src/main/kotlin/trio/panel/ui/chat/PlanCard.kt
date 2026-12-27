@@ -31,6 +31,8 @@ data class Planned(
     val far: Map<String, Far>,
     val asks: List<String>,
     val note: String?,
+    /** Whether teammates write at the same time. None: it makes no difference to this plan. */
+    val side: Boolean?,
 )
 
 /** Who does what in which order, how far it is, and your word on it. */
@@ -89,10 +91,10 @@ class PlanCard(private val host: Host, d: Planned) : JPanel(BorderLayout()) {
                     d.note?.let { add(Words(it, color = Look.dim).apply { border = JBUI.Borders.emptyTop(4) }) }
                 },
             )
-            if (p.waits) add(answers(), BorderLayout.SOUTH)
+            if (p.waits) add(answers(d.side), BorderLayout.SOUTH)
         }
 
-    private fun answers() =
+    private fun answers(side: Boolean?) =
         Flow().apply {
             add(
                 JButton(if (p.state == Plan.State.PROPOSED) "Start" else "Go On").apply {
@@ -121,6 +123,14 @@ class PlanCard(private val host: Host, d: Planned) : JPanel(BorderLayout()) {
                     addActionListener { host.source.dropPlan(p.id, "") }
                 },
             )
+            if (side != null)
+                add(
+                    JCheckBox("Write side by side", side).apply {
+                        isOpaque = false
+                        toolTipText = "Each teammate works in its own copy, and what it did goes into your project when its turn ends"
+                        addActionListener { host.source.sideBySide(isSelected) }
+                    },
+                )
         }
 
     /** Its number, who does it, what it is, and how it stands. The text in the middle gets what the others leave. */
@@ -230,7 +240,15 @@ class PlanCard(private val host: Host, d: Planned) : JPanel(BorderLayout()) {
             val far = p.steps.mapNotNull { it.task }.mapNotNull { t -> s.tasks.firstOrNull { it.id == t }?.far?.let { t to it } }.toMap()
             val note =
                 if (p.state == Plan.State.HELD && p.says.size > 1) l.text.substringBefore("\n\n`/go`").substringBefore(" `/go`") else null
-            return Planned(p, s.seats.map { it.name to it.provider }, far, s.asks.filter { it.answeredAt == null }.map { it.seat }, note)
+            val side = s.side.takeIf { p.waits && p.together(s) }
+            return Planned(
+                p,
+                s.seats.map { it.name to it.provider },
+                far,
+                s.asks.filter { it.answeredAt == null }.map { it.seat },
+                note,
+                side,
+            )
         }
     }
 }

@@ -103,6 +103,8 @@ impl Hub {
             })
             .ok_or("That chat is gone")??;
         ended.iter().for_each(|a| a.stop());
+        // Who only reads needs no copy any more.
+        self.tidy(chat);
         wake.iter().for_each(|h| self.pump(chat, h));
         Ok(())
     }

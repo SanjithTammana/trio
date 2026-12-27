@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { rests } from './lib/chat.mjs';
+import { git } from './lib/git.mjs';
 import { FAKE, check, fails, folder, get, op, sleep, test } from './lib/world.mjs';
 import { smallest } from './lib/smallest.mjs';
 import { Window } from './lib/window.mjs';
@@ -93,6 +94,7 @@ const DO = {
       to: pick(c.seats, (n * 17) % 1).handle,
       text: (n * 31) % 1 < 0.5 ? '' : 'WRITE h.txt',
     }),
+  side: (chat, c, n) => op('side', { chat, on: n < 0.7 }),
   askAgain: (chat) => op('ask_again', { chat }),
   wait: (chat, c, n) => sleep(n * 900),
 };
@@ -169,6 +171,12 @@ let made = 0;
 async function run(steps) {
   const cwd = folder('any' + made++);
   fs.writeFileSync(path.join(cwd, 'mine.txt'), 'mine');
+  // Without Git nobody can have a copy, so both kinds are tried.
+  if (made % 2) {
+    git(cwd, 'init', '-q');
+    git(cwd, 'add', '.');
+    git(cwd, 'commit', '-qm', 'first');
+  }
   const chat = await op('new', { cwd, agent: FAKE, mode: 'auto' });
   await op('add', { chat, role: 'Builder' });
   const w = new Window(chat);

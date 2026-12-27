@@ -21,6 +21,14 @@ object Leads {
                 oneOf(name, source.state().mine == you) { source.whoLeads(you) }
             }
 
+    /** Whether one teammate waits for the other before it changes files. */
+    fun writing(source: RoomSource): List<AnAction> =
+        listOf(
+                false to "One at a Time  (all of them in the project itself)",
+                true to "Side by Side  (each in its own copy, put into the project when its turn ends)",
+            )
+            .map { (on, name) -> oneOf(name, source.state().side == on) { source.sideBySide(on) } }
+
     /** An agent on hold ends what it does and begins nothing new. */
     fun hold(source: RoomSource, seat: Seat): AnAction =
         DumbAwareAction.create(if (seat.held) "Let It Go On" else "Hold") { source.hold(seat.handle, !seat.held) }

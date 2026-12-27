@@ -15,13 +15,22 @@ use std::time::Instant;
 impl Hub {
     /// The seat's agent with an open session.
     pub(crate) fn agent(self: &Arc<Self>, chat: &str, seat: &str) -> Result<(Arc<dyn Agent>, String), String> {
+        self.own_copy(chat, seat)?;
         let (s, cwd, project, have) = self
             .with(chat, |r| {
+                let (cwd, team) = (r.spot(seat).to_string(), r.chat.place().to_string());
+                let s = r.chat.seat_mut(seat)?;
                 let d = r.desks.get_mut(seat)?;
+                // An agent stays in the folder it was started in. In another one it starts anew.
+                let moved = s.home.as_ref().unwrap_or(&team) != &cwd;
+                if moved {
+                    s.session = None;
+                }
+                s.home = Some(cwd.clone()).filter(|c| *c != team);
                 // With another mode or other tools it starts anew, unless the person just wrote in its own window.
-                let have = d.agent.clone().filter(|a| a.alive() && (!d.renew || a.begun()));
+                let have = d.agent.clone().filter(|a| a.alive() && !moved && (!d.renew || a.begun()));
                 d.renew &= have.is_some();
-                Some((r.chat.seat(seat)?.clone(), r.chat.place().to_string(), r.chat.cwd.clone(), have))
+                Some((r.chat.seat(seat)?.clone(), cwd, r.chat.cwd.clone(), have))
             })
             .flatten()
             .ok_or("It was removed")?;
@@ -111,21 +120,41 @@ impl Hub {
 
     pub(crate) fn turn(self: &Arc<Self>, chat: &str, seat: &str, notes: Vec<Note>) {
         let marks = Marks::before(self, chat, seat);
+        let mut apart = false;
         let result = self.agent(chat, seat).and_then(|(a, session)| {
+            // The person wrote in its own window: it is at work already.
+            let left = if a.begun() { None } else { self.up_to_date(chat, seat)? };
+            apart = self.with(chat, |r| r.apart(seat)) == Some(true);
             // Stopped while it was started and the files were looked at: there is nothing yet that an agent could stop.
             let go = self.with(chat, |r| (!r.desks.get(seat)?.stopping).then(|| r.prompt(seat, &notes, a.begun())));
             let (text, from) = go.ok_or("That chat is gone")?.ok_or("Stopped")?;
-            let why = a.prompt(&session, &text);
+            let owes = left.is_some();
+            let text = left.map_or(text.clone(), |l| format!("About your work from before, which did not get in. {l}\n\n---\n\n{text}"));
+            let mut why = a.prompt(&session, &text);
+            if owes {
+                self.has_put_in_again(chat, seat, &why);
+            }
+            for _ in 0..crate::team::saved::hand::AGAIN {
+                if !apart || why.is_err() || self.with(chat, |r| r.desks.get(seat).is_none_or(|d| d.stopping)) != Some(false) {
+                    break;
+                }
+                let Some(again) = self.hand_in(chat, seat)? else { break };
+                why = a.prompt(&session, &again);
+                self.has_put_in_again(chat, seat, &why);
+            }
             if let Some(now) = a.now_on() {
                 self.with(chat, |r| r.chat.seat_mut(seat).map(|s| s.session = Some(now)));
             }
             Ok((why?, from))
         });
         marks.after(self, chat, seat);
+        // What it has goes in, also when it was stopped or broke off.
+        let broke = result.is_err();
+        let result = if apart { self.last_hand_in(chat, seat, result) } else { result };
         let mut limit = true;
         let stop = result.as_ref().err().and_then(|e| {
             // One that just took over and cannot even start is as good as out: the next one tries.
-            let stands = || self.with(chat, |r| r.desks.get(seat).is_some_and(|d| d.stands)).unwrap_or(false);
+            let stands = || broke && self.with(chat, |r| r.desks.get(seat).is_some_and(|d| d.stands)).unwrap_or(false);
             let out = crate::agents::limits::limit_stop(e, chrono::Local::now());
             limit = out.is_some();
             out.or_else(|| {
@@ -153,6 +182,7 @@ impl Hub {
         }
         self.go_on(chat);
         self.wrap(chat);
+        self.tidy(chat);
     }
 }
 
@@ -174,7 +204,7 @@ impl Room {
         let (ok, end, words) = match result {
             _ if stopped => (false, "Stopped".to_string(), String::new()),
             Ok((why, from)) => {
-                let w = self.last_words(seat, *from);
+                let w = self.words_at_home(seat, &self.last_words(seat, *from));
                 match why.as_str() {
                     "end_turn" => (true, "Done".into(), w),
                     "refusal" => (false, "Declined to go on".into(), w),

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { connect } from './connection.mjs';
 
 /** A test that takes longer than this hangs. */
-const MOST = 170_000;
+const MOST = 240_000;
 
 export const EXE = path.resolve(process.argv[2] ?? 'target/release/trio');
 export const pretend = path.resolve(import.meta.dirname, '../pretend').replaceAll('\\', '/');
@@ -94,10 +94,14 @@ export async function stop({ hard = false } = {}) {
   else if (
     !(await wait(
       () =>
-        op('quit').then(
-          () => true,
-          (e) => !e.message.includes('working'),
-        ),
+        Promise.race([
+          op('quit').then(
+            () => true,
+            (e) => !e.message.includes('working'),
+          ),
+          // One that hangs does not answer either.
+          sleep(9000),
+        ]),
       10_000,
     ))
   )

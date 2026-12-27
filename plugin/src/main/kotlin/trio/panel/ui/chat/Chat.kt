@@ -157,8 +157,14 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     }
 
     /** What an agent changed stands under what it says about it. Both come at the end of its turn, in either order. */
-    private fun told(s: RoomState, c: Change) =
-        s.chat.firstOrNull { it.from == c.seat && it.at >= c.at && it.at <= c.at.plusSeconds(2) }?.at ?: c.at
+    private fun told(s: RoomState, c: Change): java.time.Instant {
+        val turn =
+            s.tasks.firstOrNull {
+                it.seat == c.seat && it.startedAt?.let { t -> t <= c.at } == true && it.endedAt?.let { t -> t >= c.at } == true
+            }
+        val end = turn?.endedAt ?: c.at
+        return s.chat.firstOrNull { it.from == c.seat && it.at >= c.at && it.at <= end.plusSeconds(2) }?.at ?: c.at
+    }
 
     /** What was found belongs to the last card, whoever found it and when. */
     private fun finished(s: RoomState, f: Finish, undone: Boolean, old: Boolean): Done {

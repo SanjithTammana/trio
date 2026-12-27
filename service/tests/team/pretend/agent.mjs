@@ -219,6 +219,41 @@ async function turn(text) {
     say('Wrote it anyway.');
     return 'end_turn';
   }
+  // Others changed the same lines: puts in below theirs what it had there.
+  const again = /```diff\n([\s\S]*?)\n```/.exec(text);
+  if (again) {
+    const files = again[1].split(/^diff --git /m).slice(1);
+    for (const f of files) {
+      const name = /^\+\+\+ b\/(.*)$/m.exec(f)[1];
+      const mine = [...f.matchAll(/^\+(?!\+\+)(.*)$/gm)].map((m) => m[1]);
+      fs.appendFileSync(name, mine.join('\n') + '\n');
+    }
+    say('Put it in again');
+    return 'end_turn';
+  }
+  if (last.includes('WHERE')) {
+    say(`${path.resolve('a.txt')} and file:///${path.resolve('a.txt').replaceAll('\\', '/')}`);
+    return 'end_turn';
+  }
+  // Changes one line, once a certain file is there.
+  const line = /LINE (\S+) (\d+) (\S+)(?: AFTER (\S+))?/.exec(last);
+  if (line) {
+    for (let i = 0; i < 600 && line[4] && !cancelled && !fs.existsSync(line[4]); i++) await sleep(50);
+    const all = fs.readFileSync(line[1], 'utf8').split('\n');
+    all[line[2] - 1] = line[3];
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'l' + next,
+      title: 'Edit',
+      kind: 'edit',
+      status: 'completed',
+      locations: [{ path: path.resolve(line[1]) }],
+    });
+    fs.writeFileSync(line[1], all.join('\n'));
+    if (last.includes('THEN STAY')) for (let i = 0; i < 300 && !cancelled; i++) await sleep(50);
+    say('Changed ' + line[1]);
+    return cancelled ? 'cancelled' : 'end_turn';
+  }
   const write = /WRITE (\S+) (.*)/.exec(last);
   if (write) {
     if (mode === 'plan' || mode === 'default') {

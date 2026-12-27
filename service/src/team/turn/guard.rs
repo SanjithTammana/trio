@@ -80,7 +80,7 @@ impl Hub {
         i.rooms.values().filter(|r| r.chat.id == chat || overlap(r.chat.place(), &place)).any(|r| {
             let me = |h: &str| r.chat.id == chat && h == seat;
             let writes = |h: &str| r.chat.seat(h).is_some_and(|s| s.mode != modes::READ);
-            r.desks.iter().any(|(h, d)| !me(h) && d.working && (d.writes || writes(h)))
+            r.desks.iter().any(|(h, d)| !me(h) && d.working && !d.apart && (d.writes || writes(h)))
                 || r.chat.changes.iter().any(|c| c.at >= from && !me(&c.seat))
         })
     }

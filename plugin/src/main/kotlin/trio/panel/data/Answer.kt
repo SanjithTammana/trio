@@ -59,9 +59,11 @@ internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
         )
     val seats = c.list("seats").map { seat(id, it) }
     val works = r["working"].asJsonArray.map { it.asString }.toSet()
-    val writer = seats.firstOrNull { it.handle in works && it.mode != "read" }?.handle
-    val writes = seats.filter { it.mode != "read" }.map { it.handle }.toSet()
-    // One writes at a time: who has work but does not start waits for the one that writes now.
+    val side = c.yes("side") == true
+    val writes = seats.filter { it.mode != "read" && (it.lead || !side) }.map { it.handle }
+    val writer = writes.firstOrNull { it in works }
+    // One writes in the project at a time, and whoever has a copy is in nobody's way: who has work but does not start waits for the one
+    // that writes now.
     val tasks =
         if (writer == null) lists.tasks
         else
@@ -97,6 +99,7 @@ internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
             r["settled"].asBoolean,
             c.yes("mine") == true,
             c("last"),
+            side,
         )
     return Answer(r["part"]?.asLong ?: 0, r["rev"].asLong, c("title")!!, state, lists, lines, works.isNotEmpty())
 }

@@ -168,6 +168,8 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
 
     override fun whoLeads(you: Boolean) = send("who_leads", "you" to you)
 
+    override fun sideBySide(on: Boolean) = send("side", "on" to on)
+
     override fun hold(seat: String?, on: Boolean) = send("hold", "seat" to seat, "on" to on)
 
     override fun handOver(say: String, to: String, text: String, failed: () -> Unit) =

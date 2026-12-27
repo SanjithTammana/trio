@@ -26,6 +26,10 @@ internal object ChatCommands : Commands {
                 live.whoLeads(rest == "you")
                 "ok"
             }
+            "side" -> {
+                live.sideBySide(rest != "off")
+                "ok"
+            }
             "hold" -> {
                 live.hold(a[0].takeIf { it != "all" }, a.getOrNull(1) != "off")
                 "ok"

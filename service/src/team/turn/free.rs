@@ -62,7 +62,7 @@ impl Room {
             && raw_command(call).is_none()
             && !d.full.get(id).is_some_and(|f| f.0)
             && !files.is_empty()
-            && files.iter().all(|f| stays(self.chat.place(), f))
+            && files.iter().all(|f| stays(self.spot(seat), f))
     }
 }
 

@@ -29,6 +29,8 @@ pub(crate) struct Desk {
     pub(crate) working: bool,
     /// This turn began with leave to change files.
     pub(crate) writes: bool,
+    /// It is in a copy of its own (`saved/side`).
+    pub(crate) apart: bool,
     pub(crate) stopping: bool,
     /// Its turn was ended only so that it reads something else first.
     pub(crate) redirected: bool,
@@ -78,6 +80,8 @@ pub(crate) struct Room {
     pub(crate) open: HashMap<String, Open>,
     /// Turns that ended and are still being summed up.
     pub(crate) wrapping: u32,
+    /// Seats whose copy is being put in order or taken away. Their next turn waits for that.
+    pub(crate) tidying: BTreeSet<String>,
     pub(crate) checking: crate::team::check::Checking,
     pub(crate) dirty: bool,
     pub(crate) unsaved: BTreeSet<(String, u64)>,
@@ -99,6 +103,7 @@ impl Room {
             alone: 0,
             open: HashMap::new(),
             wrapping: 0,
+            tidying: BTreeSet::new(),
             checking: Default::default(),
             dirty: false,
             unsaved: BTreeSet::new(),
@@ -109,14 +114,17 @@ impl Room {
     pub(crate) fn writer(&self, seat: &str) -> Option<&str> {
         let writes = |s: &&store::Seat| s.mode != crate::team::modes::READ;
         self.chat.seat(seat).filter(writes)?;
+        if self.apart(seat) {
+            return None;
+        }
         self.chat
             .seats
             .iter()
             .filter(writes)
             .map(|s| s.handle.as_str())
-            .find(|h| *h != seat && self.desks.get(*h).is_some_and(|d| d.working))
+            .find(|h| *h != seat && self.desks.get(*h).is_some_and(|d| d.working && !d.apart))
             // It began before it was set to only read or taken off the team, and may still be at it.
-            .or_else(|| self.desks.iter().find(|(h, d)| *h != seat && d.working && d.writes).map(|(h, _)| h.as_str()))
+            .or_else(|| self.desks.iter().find(|(h, d)| *h != seat && d.working && d.writes && !d.apart).map(|(h, _)| h.as_str()))
     }
 
     /// Whether `from` can give `to` work, and who that is.
@@ -268,8 +276,9 @@ impl Room {
     pub(crate) fn begin(&mut self, seat: &str, notes: &[Note]) {
         let writes = self.chat.seat(seat).is_some_and(|s| s.mode != crate::team::modes::READ);
         self.clear_trouble(|t| t.seat.as_deref().is_none_or(|s| s == seat));
+        let apart = self.apart(seat);
         let Some(d) = self.desks.get_mut(seat) else { return };
-        d.writes = writes;
+        (d.writes, d.apart) = (writes, apart);
         d.seen = None;
         (d.working, d.stopping, d.redirected, d.out, d.told) = (true, false, false, None, false);
         (d.trouble, d.full, d.away, d.files) = Default::default();

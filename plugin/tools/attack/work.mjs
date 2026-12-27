@@ -245,4 +245,18 @@ const ide = [
   ['id-kept', 'tab ', 'wait 1500', 'sweep'],
   ['ie-light', 'theme Light', 'wait 1500'],
 ];
-export default { review, steer, modes, plan, proof, lead, ide };
+// Two write at the same time: turned on from the plan card, both at work, the same line twice, and both in the project.
+const same = [step('builder', 'FAR 1 3 LONG WRITE both.md Names and dates'), step('tester', 'FAR 2 3 LONG WRITE both.md Numbers')];
+const side = [
+  ['s0-', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 6000'],
+  ['s0-team-', 'until 30 ok | sub Builder own:Beta', 'sub Tester own:Beta', 'wait 1500', 'mode all auto'],
+  ['s1-offered', `say PROPOSE ${JSON.stringify({ goal: 'Both parts at once', steps: same })}`, 'wait 5000', 'sweep'],
+  ['s2-on', 'press Write side by side', 'wait 1500', 'sweep'],
+  ['s3-menu', 'press Mode:', 'wait 900'],
+  ['s4-both', 'closemenus', 'press Start', 'wait 6000', 'sweep', 'states'],
+  ['s5-in', 'wait 12000', 'sweep', 'said'],
+  ['s6-again', 'click tester', 'wait 1500', 'sweep'],
+  ['s7-narrow', 'click tester', 'size 760 700', 'wait 1500', 'sweep'],
+  ['s8-light', 'size 1400 860', 'theme Light', 'wait 2000'],
+];
+export default { review, steer, modes, plan, proof, lead, ide, side };

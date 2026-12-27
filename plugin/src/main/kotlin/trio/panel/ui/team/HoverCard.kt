@@ -169,6 +169,7 @@ class HoverCard(private val host: Host) {
                 Look.ask,
             )
         else part("Now", now.text.replaceFirstChar { it.uppercase() })
+        if (s.apart(a)) part("Writes in", "Its own copy. What it did goes into your project when its turn ends.")
         val steps =
             log.mapNotNull {
                     when (it) {

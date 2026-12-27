@@ -53,6 +53,10 @@ pub(crate) enum Marks {
 impl Marks {
     pub(crate) fn before(hub: &Hub, chat: &str, seat: &str) -> Self {
         let Some(c) = hub.chat(chat) else { return Self::None };
+        // What is done in a copy of its own counts when it goes in (`side`).
+        if hub.with(chat, |r| r.apart(seat)) == Some(true) {
+            return Self::None;
+        }
         if c.seat(seat).is_none_or(|s| s.mode == modes::READ) {
             return Guard::before(&c.cwd, c.place()).map_or(Self::None, Self::Reads);
         }
@@ -129,7 +133,7 @@ impl Room {
     }
 
     /// Some agents call it asking and change files all the same. The person should know once.
-    fn unasked(&mut self, seat: &str) {
+    pub(crate) fn unasked(&mut self, seat: &str) {
         let Some(s) = self.chat.seat(seat).filter(|s| s.mode == modes::ASK) else { return };
         let since = self.chat.tasks.iter().filter(|t| t.seat == seat).filter_map(|t| t.started).max().unwrap_or(0);
         if self.chat.asks.iter().any(|a| a.seat == seat && a.at >= since) {
@@ -147,7 +151,13 @@ impl Room {
     pub(crate) fn still(&self) -> Result<(), String> {
         let busy =
             self.chat.seats.iter().find(|s| self.desks.get(&s.handle).is_some_and(|d| d.working && (d.writes || s.mode != modes::READ)));
-        busy.map_or(Ok(()), |s| Err(format!("{} is still working. Wait for it or stop it first.", s.name)))
+        if let Some(s) = busy {
+            return Err(format!("{} is still working. Wait for it or stop it first.", s.name));
+        }
+        let copy = self.tidying.first();
+        copy.map_or(Ok(()), |s| {
+            Err(format!("The work from {}'s copy is still going into the project. Try again in a moment.", self.chat.name(s)))
+        })
     }
 }
 
@@ -173,9 +183,7 @@ impl Hub {
     /// Keep a folder for an undo or for putting work into it. Not while somebody changes files there.
     pub(crate) fn hold(self: &Arc<Self>, place: &str) -> Result<Held, String> {
         let mut i = self.lock();
-        if let Some(r) =
-            i.rooms.values().find(|r| r.desks.values().any(|d| d.working && d.writes) && crate::team::place::overlap(r.chat.place(), place))
-        {
+        if let Some(r) = i.rooms.values().find(|r| r.writes_here() && crate::team::place::overlap(r.chat.place(), place)) {
             return Err(format!("The chat \"{}\" is changing files in the same folder. Wait for it or stop it first.", r.chat.title));
         }
         i.held.push(place.into());

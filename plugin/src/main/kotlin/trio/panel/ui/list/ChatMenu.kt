@@ -100,7 +100,10 @@ class ChatMenu(private val project: Project, private val rooms: TrioRooms, priva
                 )
             },
         )
-        if (i.seat == null && !src.pretend) group.add(DefaultActionGroup("Who Leads", true).apply { addAll(Leads.actions(src)) })
+        if (i.seat == null && !src.pretend) {
+            group.add(DefaultActionGroup("Who Leads", true).apply { addAll(Leads.actions(src)) })
+            group.add(DefaultActionGroup("Teammates Write", true).apply { addAll(Leads.writing(src)) })
+        }
         if (i.seat == null && AirDoor.here) {
             group.add(act("Open in Air") { AirDoor.open(project, i.room) })
             group.add(

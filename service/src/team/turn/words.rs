@@ -52,7 +52,6 @@ impl Room {
             "You are the lead. The person talks to you, sometimes from a phone, and expects you to run the team. \
              Do small things yourself. Give a teammate work with the `give_task` tool of the `trio` server when it fits their role; \
              say what to do, which files are theirs and what done looks like. Then end your turn: their result comes to you as a new message. \
-             Only one of you edits at a time: Trio lets the next one start when the one before is done. Those who only read can work beside them. \
              Never let someone review their own work. \
              When work has parts for several of you, or the person asks for a plan, propose it with `propose_plan` and end your turn: \
              the person starts it, and Trio hands out the steps in order. \
@@ -76,10 +75,18 @@ impl Room {
         } else {
             "Everyone works in this folder."
         };
+        let place = if self.apart(seat) {
+            "You work in a copy of the project that is only yours, so that several of you can write at the same time. Trio brings it up to date \
+             before each of your turns and puts what you changed into the project when the turn ends: do not commit, merge or push, and write \
+             nowhere else. What Git ignores, such as installed packages or `.env`, is not in it, and does not go into the project."
+        } else {
+            place
+        };
+        let place = if seat == LEAD { format!("{place} {}", self.at_once()) } else { place.into() };
         let place = if self.chat.seat(seat).is_some_and(|s| s.mode == crate::team::modes::READ) {
             format!("{place} You only read: change nothing.")
         } else {
-            place.to_string()
+            place
         };
         format!(
             "You are {name} ({role}), handle `{seat}`, in a Trio group chat called \"{}\". {place}\n{part}\n\n\
@@ -90,6 +97,16 @@ impl Room {
             self.chat.title,
             self.team()
         )
+    }
+
+    /// How many can write at once, for the one who hands out the work.
+    fn at_once(&self) -> &'static str {
+        if self.chat.side {
+            "Teammates can edit at the same time: each has a copy of the project, and what it did goes in when its turn ends. \
+             So give work that does not build on each other to several at once, each its own files."
+        } else {
+            "Only one of you edits at a time: Trio lets the next one start when the one before is done. Those who only read can work beside them."
+        }
     }
 
     /// Messages this seat has not seen, written by others. The newest ones win when there are many.

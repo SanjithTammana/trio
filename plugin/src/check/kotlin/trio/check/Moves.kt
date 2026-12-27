@@ -352,6 +352,7 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
             18 -> {
                 report.note("lead")
                 s.whoLeads(rnd.nextInt(3) > 0)
+                s.sideBySide(rnd.nextBoolean())
                 s.hold(seat, rnd.nextInt(3) == 0)
                 s.state().chat.randomOrNull(rnd)?.let { s.handOver(it.id, seat, Inputs.TYPED.random(rnd)) }
             }

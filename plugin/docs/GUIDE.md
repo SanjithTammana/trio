@@ -40,6 +40,7 @@ flowchart LR
 | Choose the model of an agent | The model's name beside the mode, in a message box that is wide enough. It is about whoever that box writes to. The list is there once the agent has run |
 | Agree on who does what first | Type `/plan` and what you want. The lead proposes steps; nothing begins before you press **Start** (or type `/go`) |
 | Lead the team yourself | **Ask ▾**, *Who Leads*, **You**. See *You lead* below |
+| Have several change files at once | **Ask ▾**, *Teammates Write*, **Side by Side**. See *Side by side* below |
 | Keep an agent from beginning anything new | Right-click it, **Hold**, or type `/hold builder`. **Let It Go On** or `/resume` ends that |
 | Say no and why | **⌄** beside **Reject**, *Reject and Say Why…*. The agent goes on with what you wrote |
 | Stop being asked about one command | **⌄** beside **Reject**, *Always Allow This Command in This Chat*. Take it back in **Ask ▾** |
@@ -64,10 +65,24 @@ flowchart LR
 ```
 
 - **⋯** on a step: change what to do, give it to somebody else, or leave it out. That works as long as nobody has begun it.
-- Steps that do not need each other can go at the same time, but only one agent at a time changes files. What comes later gets the results of what it builds on.
+- Steps that do not need each other can go at the same time. Those that change files still take turns, unless you tick **Write side by side** on the card. What comes later gets the results of what it builds on.
 - **2 of 5** on a step is the agent's own list of what it has to do. Claude Code in its terminal gives none.
 - **Stop** holds the plan. **Go On** tries what did not work again and keeps what is done.
 - You still answer for each agent as its mode says; saying yes to a plan allows nothing else.
+
+## Side by side
+
+```mermaid
+flowchart LR
+  P[Your project] --> A[Builder's copy] -- turn ends --> P2[Your project]
+  P --> B[Tester's copy] -- turn ends --> P2
+```
+
+- Each teammate that may change files gets a copy of the project, brought up to date before each turn. The lead works in the project itself, and those who only read look at it there.
+- Changes to different lines both go in. When two changed the same lines, the second one is shown both and puts its part in again. After two tries you are told, and its work is kept.
+- You still undo each agent's turn by itself.
+- It needs a Git project with at least one commit. What Git ignores, such as installed packages or `.env`, is not in the copies, so tests may not run there. **Run Tests** runs them in your project.
+- Turning it on or off starts the teammates' agents anew: they read the chat again, but forget what they had in mind.
 
 ## You lead
 ```mermaid
@@ -147,7 +162,7 @@ flowchart LR
 - **Alerts** are in Settings > Notifications > Trio.
 - **Always allow** holds for the very same command, word for word, in the usual folder, and in this chat only. What a script does can change while its command stays the same. Not every agent shows the command it will run; then you can only allow it once.
 - A new mode or model holds from the agent's next turn on; Read only is kept by Trio at once.
-- One agent at a time changes files in a folder. The others wait or read.
+- One agent at a time changes files in a folder. The others wait or read, or work in copies (*Side by side*).
 - **Claude Code on a Pro or Max plan:** Trio types messages into your own Claude Code, also those of other agents. Anthropic's published rules do not name that case; for tools like this they prefer an API key.
 - Dollars are what agents report. Codex and Claude Code in its terminal report none; the turn limit always works.
 - Files over 10 MB and files Git ignores are not in undo.

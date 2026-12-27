@@ -71,6 +71,8 @@ await test(async () => {
       (await op('list', { cwd: work })).some((c) => c.id === fresh.sessionId),
   );
   check('and holds in the chat', (await op('get', { chat: fresh.sessionId })).chat.mine === true);
+  const side = await editor.call('session/set_config_option', { sessionId: fresh.sessionId, configId: 'side', value: 'all' });
+  check('writing at once needs Git, and Air hears why', side.error?.message.includes('Git'), side);
   check('and can be changed later', (await leads('lead')) === 'lead' && !(await op('get', { chat: fresh.sessionId })).chat.mine);
   const s = Date.now();
   for (let i = 0; i < 20; i++) await editor.call('session/list', {});

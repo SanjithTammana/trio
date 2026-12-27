@@ -36,9 +36,10 @@ internal object WindowCommands : Commands {
                     Window.getWindows()
                         .filter { it.isShowing && it is RootPaneContainer }
                         .sortedBy { it is JFrame }
-                        .flatMap { UIUtil.findComponentsOfType((it as RootPaneContainer).rootPane, JButton::class.java) }
+                        .flatMap { UIUtil.findComponentsOfType((it as RootPaneContainer).rootPane, AbstractButton::class.java) }
                         .filter {
-                            it.isShowing &&
+                            (it is JButton || it is JCheckBox) &&
+                                it.isShowing &&
                                 it.isEnabled &&
                                 (it.text == rest || it.toolTipText == rest || it.accessibleContext.accessibleName?.startsWith(rest) == true)
                         }

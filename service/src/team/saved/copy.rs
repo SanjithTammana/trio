@@ -8,16 +8,28 @@ use crate::team::store::Copy;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Cut a copy of the project for a chat: a Git worktree on a branch of its own, from the last commit.
-pub(crate) fn cut(cwd: &str, chat: &str) -> Result<(Copy, String), String> {
+/// Whether copies of this project can be made.
+pub(crate) fn possible(cwd: &str) -> Result<String, String> {
     let at = Path::new(cwd);
     let repo = git_result(at, &["rev-parse", "--show-toplevel"])
         .map_err(|_| "A copy needs a Git project. Work in the project itself, or run `git init` first.")?;
     git_result(at, &["rev-parse", "--verify", "HEAD"]).map_err(|_| "A copy starts from your last commit, and there is none yet.")?;
+    Ok(repo)
+}
+
+/// Cut a copy of the project for a chat, or for one seat in it: a Git worktree on a branch of its own, from the last commit.
+pub(crate) fn cut(cwd: &str, chat: &str, seat: Option<&str>) -> Result<(Copy, String), String> {
+    let at = Path::new(cwd);
+    let repo = possible(cwd)?;
     let inside = git_result(at, &["rev-parse", "--show-prefix"])?;
     let short: String = chat.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
+    let short = seat.map_or(short.clone(), |s| format!("{short}-{s}"));
     let name = Path::new(&repo).file_name().map_or("project".into(), |n| n.to_string_lossy().into_owned());
     let path = crate::team::store::home()?.join("copies").join(&short).join(name);
+    if !path.exists() {
+        // Git may still know one there that somebody deleted by hand.
+        let _ = git_result(Path::new(&repo), &["worktree", "prune"]);
+    }
     let w = crate::git::write::Worktree::ensure(Path::new(&repo), path, "team", &short, "HEAD", chat)?;
     let work = w.path.join(inside.trim_end_matches('/'));
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
@@ -28,7 +40,7 @@ pub(crate) fn cut(cwd: &str, chat: &str) -> Result<(Copy, String), String> {
     if open > 0 {
         note += &format!(" {} you have not committed {} not in it.", count(open), if open == 1 { "is" } else { "are" });
     }
-    Ok((Copy { repo, path: w.path.display().to_string(), work, branch: w.branch, base }, note))
+    Ok((Copy { repo, path: w.path.display().to_string(), work, branch: w.branch, base, owed: Vec::new(), half: None }, note))
 }
 
 /// Take links out of a folder that is about to go, so that nothing behind one goes with it.
@@ -57,8 +69,22 @@ pub(crate) fn discard(c: &Copy) -> Result<(), String> {
     }
     // Its branch goes only when nothing on it would be lost.
     let _ = git_result(Path::new(&c.repo), &["branch", "-d", &c.branch]);
-    let _ = path.parent().map(std::fs::remove_dir);
+    if let Some(d) = path.parent() {
+        let _ = std::fs::remove_dir_all(d.join(crate::team::saved::hand::MINE));
+        let _ = std::fs::remove_dir(d);
+    }
     Ok(())
+}
+
+/// The same, when an agent that was just ended may still hold a file for a moment.
+pub(crate) fn discard_soon(c: &Copy) -> Result<(), String> {
+    for _ in 0..20 {
+        if discard(c).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    discard(c)
 }
 
 impl Hub {

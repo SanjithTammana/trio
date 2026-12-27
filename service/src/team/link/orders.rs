@@ -102,6 +102,7 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
         "run_tests" => hub.check(need("chat")?, false).map(done),
         "fix_check" => hub.fix_check(need("chat")?).map(done),
         "who_leads" => hub.who_leads(need("chat")?, m["you"] == true).map(done),
+        "side" => hub.side_by_side(need("chat")?, m["on"] == true).map(done),
         "hold" => hub.wait(need("chat")?, get("seat"), m["on"] == true).map(done),
         "hand_over" => hub.hand_over(need("chat")?, need("say")?, need("to")?, get("text").unwrap_or("")).map(Value::from),
         "accept" => hub.accept(need("chat")?, need("finish")?).map(done),

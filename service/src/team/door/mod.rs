@@ -153,8 +153,15 @@ impl Door {
             "session/new" => {
                 let cwd = p["cwd"].as_str().ok_or((-32602, "no cwd".to_string()))?;
                 let chat = crate::base::ids::uuid_v4();
-                let draft =
-                    Draft { cwd: cwd.into(), lead: choose::first().ok(), mode: modes::ASK.into(), copy: false, mine: false, team: None };
+                let draft = Draft {
+                    cwd: cwd.into(),
+                    lead: choose::first().ok(),
+                    mode: modes::ASK.into(),
+                    copy: false,
+                    mine: false,
+                    side: false,
+                    team: None,
+                };
                 let options = draft.options();
                 self.drafts.insert(chat.clone(), draft);
                 self.hub.hand(&chat, &p["mcpServers"]);
@@ -183,6 +190,12 @@ impl Door {
                         }
                         "mode" => d.mode = modes::known(to).map_err(bad)?.into(),
                         "leads" => d.mine = to == "you",
+                        "side" => {
+                            if to == "all" {
+                                crate::team::saved::copy::possible(&d.cwd).map_err(bad)?;
+                            }
+                            d.side = to == "all";
+                        }
                         "place" => d.copy = to == "copy",
                         _ => return Err(odd()),
                     }
@@ -192,6 +205,7 @@ impl Door {
                         "lead" => self.hub.switch(&chat, LEAD, to, None).map_err(bad)?,
                         "mode" => self.hub.mode(&chat, None, to).map_err(bad)?,
                         "leads" => self.hub.who_leads(&chat, to == "you").map_err(bad)?,
+                        "side" => self.hub.side_by_side(&chat, to == "all").map_err(bad)?,
                         _ => return Err(odd()),
                     }
                     json!({ "configOptions": of_chat(&self.look(&chat)?) })
@@ -212,6 +226,7 @@ impl Door {
                         None => self.hub.new_chat(&d.cwd, d.lead.as_deref(), Some(chat.clone()), Some(&d.mode), d.copy),
                     }
                     .and_then(|_| self.hub.who_leads(&chat, d.mine))
+                    .and_then(|()| self.hub.side_by_side(&chat, d.side))
                     .map_err(bad)?;
                     self.drafts.remove(&chat);
                     self.open.insert(chat.clone(), Shown::default());

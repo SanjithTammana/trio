@@ -65,6 +65,9 @@ interface RoomSource {
     /** Who gives out the work: you, or the lead again. */
     fun whoLeads(you: Boolean) {}
 
+    /** Whether teammates who change files each do it in a copy of their own, so that several can at once. */
+    fun sideBySide(on: Boolean) {}
+
     /** [seat] ends what it does and begins nothing new, until it may go on. */
     fun hold(seat: String?, on: Boolean) {}
 
@@ -225,7 +228,12 @@ data class RoomState(
     val mine: Boolean = false,
     /** Whom you wrote to last. */
     val last: String? = null,
+    /** Teammates write at the same time, each in a copy of its own. */
+    val side: Boolean = false,
 ) {
+    /** Whether [s] changes files in a copy of its own. Its work comes into the project when its turn ends. */
+    fun apart(s: Seat) = side && !s.lead && s.mode != "read"
+
     fun seat(handle: String?) = seats.firstOrNull { it.handle == handle }
 
     fun minutes(at: Instant) = java.time.Duration.between(startedAt, at).toMillis() / 60000.0

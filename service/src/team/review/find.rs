@@ -112,7 +112,7 @@ impl Room {
     fn take(&mut self, seat: &str, s: &Said, forgiven: &[String]) -> Result<String, String> {
         let began = self.began(seat);
         let seen = self.desks.get(seat).and_then(|d| d.seen.as_ref()).ok_or("Look at the changes first, with `what_changed`.")?;
-        let path = known(&seen.files, self.chat.place(), s.path).ok_or_else(|| {
+        let path = known(&seen.files, self.spot(seat), s.path).ok_or_else(|| {
             let some: Vec<&str> = seen.files.keys().take(20).map(String::as_str).collect();
             format!(
                 "{} is not in this change. If the change breaks it, report the changed line that does. Changed: {}",

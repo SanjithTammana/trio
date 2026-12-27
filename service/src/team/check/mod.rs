@@ -207,10 +207,10 @@ impl Hub {
 
     /// Whether a team changed something in this folder since `from`, or may be doing so.
     fn wrote_in(&self, dir: &str, from: i64) -> bool {
-        self.lock().rooms.values().any(|r| {
-            crate::team::place::overlap(dir, r.chat.place())
-                && (r.desks.values().any(|d| d.working && d.writes) || r.chat.changes.iter().any(|c| c.at >= from))
-        })
+        self.lock()
+            .rooms
+            .values()
+            .any(|r| crate::team::place::overlap(dir, r.chat.place()) && (r.writes_here() || r.chat.changes.iter().any(|c| c.at >= from)))
     }
 
     /// There is a new card: test it when the person wants that always, or had a failure fixed.

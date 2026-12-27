@@ -41,7 +41,7 @@ impl Ears for SeatEars {
             .hub
             .with_all(&self.chat, |r, others, _| {
                 // What the person types into the terminal is theirs, so it is not held back: only told.
-                if fresh && r.chat.seat(&self.seat).is_some_and(|s| s.mode != crate::team::modes::READ) {
+                if fresh && !r.apart(&self.seat) && r.chat.seat(&self.seat).is_some_and(|s| s.mode != crate::team::modes::READ) {
                     let other = r.writer(&self.seat).and_then(|h| r.chat.seat(h)).map(|s| s.name.clone());
                     let other = other.or_else(|| {
                         others.iter().find(|o| crate::team::place::overlap(&o.1, r.chat.place())).map(|o| format!("the chat \"{}\"", o.0))
@@ -161,11 +161,11 @@ impl Room {
         let path = u["locations"][0]["path"]
             .as_str()
             .or_else(|| ["filePath", "file_path", "path", "AbsolutePath"].iter().find_map(|k| u["rawInput"][k].as_str()))
-            .map(str::to_string)
+            .map(|p| self.at_home(seat, p))
             .or(old_path);
         let title = self.step_title(u, u["kind"].as_str().or(old_kind.as_deref()), path.as_deref());
         let runs = u["kind"].as_str().or(old_kind.as_deref()).is_none_or(|k| k == "execute");
-        let away = elsewhere(u, self.chat.place());
+        let away = elsewhere(u, self.spot(seat));
         if let Some(d) = self.desks.get_mut(seat) {
             if away {
                 d.away.insert(id.into());
@@ -293,7 +293,7 @@ impl Room {
             .unwrap_or_else(|| "use a tool".into());
         // Files read better from the project on. A shell command stays exactly as it would run.
         if call["kind"].as_str().is_some_and(|k| k != "execute") {
-            let here = self.chat.place().replace('/', "\\");
+            let here = self.spot(seat).replace('/', "\\");
             for from in [format!("{here}\\"), format!("{}/", here.replace('\\', "/"))] {
                 command = command.replace(&from, "");
             }
@@ -303,7 +303,7 @@ impl Room {
             }
         }
         // Never by a name for it, or when it runs somewhere else than usual.
-        let away = elsewhere(call, self.chat.place()) || call["toolCallId"].as_str().is_some_and(|id| d.away.contains(id));
+        let away = elsewhere(call, self.spot(seat)) || call["toolCallId"].as_str().is_some_and(|id| d.away.contains(id));
         let real = !away && (raw_command(call).is_some() || told.is_some_and(|t| t.0)) && seen(&command) == command;
         let lasting = !p["options"].as_array().is_some_and(|o| o.iter().any(|o| o["kind"] == "allow_once"));
         if lasting {

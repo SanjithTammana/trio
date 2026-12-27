@@ -28,6 +28,12 @@ pub struct Chat {
     /// The chat's own copy of the project. None: the team works in the project itself.
     #[serde(default)]
     pub copy: Option<Copy>,
+    /// Teammates who change files each do it in a copy of their own, so several can at once (`saved/side`).
+    #[serde(default)]
+    pub side: bool,
+    /// Those copies, by seat.
+    #[serde(default)]
+    pub copies: std::collections::BTreeMap<String, Copy>,
     /// What turns changed in the files, oldest first.
     #[serde(default)]
     pub changes: Vec<Change>,
@@ -61,7 +67,7 @@ pub struct Chat {
     pub reviewed: Option<String>,
 }
 
-/// A Git worktree of the project that belongs to one chat.
+/// A Git worktree of the project that belongs to one chat, or to one seat in it.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Copy {
     pub repo: String,
@@ -71,6 +77,32 @@ pub struct Copy {
     pub branch: String,
     /// The saved state (`snap`) up to which its changes are in the project.
     pub base: String,
+    /// What a seat has to put in again, because others changed the same lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owed: Vec<Owed>,
+    /// A step between the folder and a seat's copy that has begun. Written down before, so that the end of the service in the
+    /// middle of it loses nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub half: Option<Half>,
+}
+
+/// The change of these files between two saved states.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Owed {
+    pub from: String,
+    pub to: String,
+    pub files: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Half {
+    /// The copy, without work of its own, becomes this state of the folder.
+    Up(String),
+    /// Its work goes into the folder, which was in this state.
+    In(String),
+    /// Its work, up to this state, did not fit, and it takes the folder's lines there.
+    Again(String),
 }
 
 /// Files that changed during one turn, or when the person put the copy's work into the project.
@@ -118,6 +150,9 @@ pub struct Seat {
     pub under: Option<String>,
     /// The agent's own session, to continue after a restart.
     pub session: Option<String>,
+    /// The folder that session was opened in. None: the team's.
+    #[serde(default)]
+    pub home: Option<String>,
     /// A model the person picked. None: the agent's default, unless that is a metered one.
     pub model: Option<String>,
     /// The model it last ran on, as it reported.

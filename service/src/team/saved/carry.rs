@@ -49,11 +49,14 @@ impl Snap {
     /// written elsewhere in a file since then stays. If one file cannot take it, nothing is changed
     /// and the names of those files come back.
     pub fn carry(&self, from: &str, to: &str, paths: &[String]) -> Result<Vec<String>, String> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
         let (mut plan, mut stuck) = (Vec::new(), Vec::new());
         // `Foo` that became `foo` is one file on most Windows and Mac disks: what is there under the
         // new name is still the old one, which goes first.
         let mut going = HashSet::new();
-        let (mut was, mut will) = (self.files(from, paths)?, self.files(to, paths)?);
+        let [mut was, mut will] = <[_; 2]>::try_from(self.files_in(&[from, to], paths)?).map_err(|_| "Git: two states")?;
         let (gone, stay): (Vec<_>, Vec<_>) = paths
             .iter()
             .collect::<std::collections::BTreeSet<_>>()

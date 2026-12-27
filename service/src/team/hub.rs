@@ -53,6 +53,7 @@ impl Hub {
         // What a crash left of the files Claude Code starts with (`claude`).
         let _ = store::home().map(|h| std::fs::remove_dir_all(h.join("claude")));
         let mut inner = Inner::default();
+        let mut halves = Vec::new();
         for (mut chat, lines) in store::load() {
             // The service ended in the middle of something: say so instead of showing it as working.
             let cut: Vec<String> = chat.tasks.iter().filter(|t| t.ended.is_none()).map(|t| t.seat.clone()).collect();
@@ -64,6 +65,7 @@ impl Hub {
             chat.asks.iter_mut().filter(|a| a.answered.is_none()).for_each(|a| (a.answered, a.allowed) = (Some(at), Some(false)));
             chat.cut_plans();
             chat.cut_checks();
+            halves.extend(chat.copies.keys().map(|h| (chat.id.clone(), h.clone())));
             let mut room = Room::new(chat, lines);
             if !cut.is_empty() {
                 let who: BTreeSet<String> = cut.iter().map(|h| room.chat.name(h)).collect();
@@ -91,6 +93,7 @@ impl Hub {
                 h.back();
             }
         });
+        hub.after_a_start(halves);
         crate::team::stuck::watch(Arc::downgrade(&hub));
         let h = Arc::downgrade(&hub);
         std::thread::spawn(move || {
@@ -131,7 +134,7 @@ impl Hub {
         let others: Vec<(String, String)> = i
             .rooms
             .values()
-            .filter(|r| r.chat.id != chat && r.desks.values().any(|d| d.working && d.writes))
+            .filter(|r| r.chat.id != chat && r.writes_here())
             .map(|r| (r.chat.title.clone(), r.chat.place().to_string()))
             .collect();
         let out = f(i.rooms.get_mut(chat)?, &others, &i.held);
@@ -200,7 +203,7 @@ impl Hub {
 
     pub fn busy(&self) -> bool {
         let i = self.lock();
-        !i.held.is_empty() || i.rooms.values().any(|r| !r.settled())
+        !i.held.is_empty() || i.rooms.values().any(|r| !r.settled() || !r.tidying.is_empty())
     }
 
     /// The chats of a folder, or all of them, newest first.
@@ -231,10 +234,17 @@ impl Hub {
         let notes = self
             .with_all(chat, |r, others, held| {
                 let d = r.desks.get(seat)?;
-                if d.working || d.queue.is_empty() || d.out.is_some_and(|u| u > now() / 1000) || r.writer(seat).is_some() || r.held(seat) {
+                if d.working
+                    || d.queue.is_empty()
+                    || d.out.is_some_and(|u| u > now() / 1000)
+                    || r.writer(seat).is_some()
+                    || r.held(seat)
+                    || r.tidying.contains(seat)
+                {
                     return None;
                 }
-                let writes = r.chat.seat(seat).is_some_and(|s| s.mode != crate::team::modes::READ);
+                // In a copy of its own nobody is in its way.
+                let writes = r.chat.seat(seat).is_some_and(|s| s.mode != crate::team::modes::READ) && !r.apart(seat);
                 // Tried again as soon as that is done.
                 if writes && held.iter().any(|h| overlap(h, r.chat.place())) {
                     return None;

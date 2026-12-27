@@ -69,6 +69,15 @@ pub(crate) fn both_ends(text: &str) -> String {
 }
 
 impl Room {
+    /// Where a file of the seat's own copy is in the team's folder: the copy goes away, and nobody looks there.
+    pub(crate) fn at_home(&self, seat: &str, path: &str) -> String {
+        let f = |s: &str| s.replace('\\', "/");
+        let (p, own) = (f(path), f(self.spot(seat)) + "/");
+        let inside =
+            self.apart(seat) && p.get(..own.len()).is_some_and(|h| if cfg!(windows) { h.eq_ignore_ascii_case(&own) } else { h == own });
+        if inside { format!("{}/{}", self.chat.place(), &p[own.len()..]) } else { path.to_string() }
+    }
+
     /// `path` as the person knows it: from the chat's folder.
     pub(crate) fn near(&self, path: &str) -> String {
         let f = |s: &str| s.replace('\\', "/").trim_start_matches('/').to_string();

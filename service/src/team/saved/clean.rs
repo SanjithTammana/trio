@@ -62,7 +62,8 @@ impl Hub {
         for c in self.list(None).into_iter().chain(gone) {
             let k = keep.entry(snap::name(&c.cwd)).or_default();
             k.states.extend(c.changes.iter().flat_map(|x| [x.before.clone(), x.after.clone()]));
-            k.states.extend(c.copy.iter().map(|c| c.base.clone()));
+            k.states.extend(c.copy.iter().chain(c.copies.values()).flat_map(|c| c.states()));
+            k.dirs.extend(c.copies.values().map(|c| snap::name(&c.work)));
             k.dirs.extend([snap::name(&c.cwd), snap::name(c.place())]);
         }
         keep::clean(&home.join("snaps"), &keep)
