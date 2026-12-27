@@ -22,6 +22,8 @@ data class IconChoice(var kind: String = LIBRARY, var name: String = "", var fil
 class Saved {
     var tree = false
     var layout = "all"
+    /** The list of chats got its first width in this project. */
+    var placed = false
     /** The agent the last chat was started with. */
     var agent = ""
     /** Whether new chats also open in Air; null until the person was asked. */

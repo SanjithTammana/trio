@@ -11,11 +11,12 @@ object Marks {
 
     fun read(text: String): List<Span> {
         val out = ArrayList<Span>()
-        var fence = false
+        var fence = 0
         var first = true
         for (l in text.trim().replace(Regex("\\n{3,}"), "\n\n").lines()) {
-            if (l.trimStart().startsWith("```")) {
-                fence = !fence
+            val f = fence(l)
+            if (f > 0 && (fence == 0 || f >= fence)) {
+                fence = if (fence == 0) f else 0
                 continue
             }
             if (!first) out += Span("\n")
@@ -23,7 +24,7 @@ object Marks {
             val head = HEAD.find(l)
             val point = POINT.find(l)
             when {
-                fence || l.trimStart().startsWith("|") -> out += Span(l, code = true)
+                fence > 0 || l.trimStart().startsWith("|") -> out += Span(l, code = true)
                 head != null -> inline(head.groupValues[1], true, out)
                 point != null -> {
                     out += Span(point.groupValues[1] + "•  ")
@@ -33,6 +34,25 @@ object Marks {
             }
         }
         return out.filter { it.text.isNotEmpty() }
+    }
+
+    /** How many backticks a line that begins or ends quoted code starts with. A quote ends with at least as many as it began with. */
+    private fun fence(l: String) = l.trimStart().takeWhile { it == '`' }.length.takeIf { it >= 3 } ?: 0
+
+    /** Words and quoted code in turn, without what fences the code. True for code. */
+    fun parts(text: String): List<Pair<String, Boolean>> {
+        val out = ArrayList<Pair<ArrayList<String>, Boolean>>()
+        var fence = 0
+        for (l in text.lines()) {
+            val f = fence(l)
+            if (f > 0 && (fence == 0 || f >= fence)) fence = if (fence == 0) f else 0
+            else {
+                if (out.isEmpty() || out.last().second != fence > 0) out += ArrayList<String>() to (fence > 0)
+                out.last().first += l
+            }
+        }
+        return out.map { (l, code) -> l.joinToString("\n").let { if (out.size > 1) it.trim('\n') else it } to code }
+            .filter { out.size == 1 || it.first.isNotEmpty() }
     }
 
     private fun inline(s: String, bold: Boolean, out: MutableList<Span>) {

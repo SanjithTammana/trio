@@ -1,13 +1,12 @@
 package trio.check
 
 import com.intellij.openapi.components.service
-import java.awt.*
-import java.awt.event.*
 import java.io.File
 import javax.swing.*
 import trio.panel.data.*
 import trio.panel.icons.*
 import trio.panel.ui.IconPicker
+import trio.panel.ui.choice
 
 /** Icons, and the window to choose one. */
 internal object IconCommands : Commands {
@@ -55,20 +54,10 @@ internal object IconCommands : Commands {
                 picker!!.search.text = rest
                 picker!!.list.model.let { m -> "${m.size}: " + (0 until minOf(8, m.size)).joinToString { i -> m.getElementAt(i).name } }
             }
-            "pick" -> {
-                picker!!.list.selectedIndex = rest.toInt()
-                picker!!.choice.toString()
-            }
-            "take" -> picker!!.take(File(rest)) ?: "taken"
-            "ok" -> {
-                picker!!.doOKAction()
-                "ok"
-            }
             "cancel" -> {
                 picker!!.close(1)
                 "ok"
             }
-            "shotpicker" -> shot(SwingUtilities.getRootPane(picker!!.contentPane), rest)
             else -> null
         }
 }
