@@ -20,6 +20,7 @@ class AgentTab(override val project: Project, private val room: Room, private va
     JPanel(BorderLayout()), Host {
     override val source = room.source
     override val icons = project.service<IconStore>()
+    override val pieces = room.pieces
     override var state = source.state()
     override val opened: List<String>
         get() = listOf(handle)

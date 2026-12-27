@@ -10,11 +10,16 @@ import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.file.Files
 import javax.swing.*
+import trio.panel.ide.Piece
 import trio.panel.ui.Flow
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.noHtml
+import trio.panel.ui.tip
 import trio.panel.ui.wear
+
+/** One thing that goes with a message: what the agent reads, what the box calls it, and what tells more about it. */
+class With(val words: String, val name: String, val about: String = "", val piece: Piece? = null)
 
 /**
  * The files that go with the next message: chosen, dropped on the box or pasted into it. [send] gets a path and answers with the line that
@@ -23,12 +28,14 @@ import trio.panel.ui.wear
 class Attached(
     private val field: javax.swing.text.JTextComponent,
     private val changed: () -> Unit,
+    /** What came from the IDE is done with, as it went along or was left out. Or not after all, as it came back. */
+    private val piece: (Piece, Boolean) -> Unit = { _, _ -> },
     private val send: (String, (String) -> Unit) -> Unit,
 ) : JPanel(java.awt.BorderLayout()) {
     /** Files on their way to the service, and what waits for them. */
     private var coming = 0
     private var then: (() -> Unit)? = null
-    private val lines = ArrayList<String>()
+    private val lines = ArrayList<With>()
     private val row = Flow(false, 6, 28)
     /** Whether a file goes with the message, or is about to. */
     val any
@@ -100,11 +107,18 @@ class Attached(
 
     private fun took(line: String) {
         // One did not make it, and you were told: the message stays in the box, so you decide.
-        if (line.isNotEmpty()) lines += line else then = null
+        if (line.isNotEmpty()) lines += With(line, called(line)) else then = null
         coming--
         draw()
         if (coming == 0) then?.also { then = null }?.invoke()
     }
+
+    fun add(p: Piece) {
+        lines += With(p.words(), p.name, p.note.ifEmpty { p.code.trimEnd().lines().take(12).joinToString("\n") }, p)
+        draw()
+    }
+
+    private fun called(line: String) = line.substringAfterLast('/').substringAfterLast('\\').replace(Regex("^\\d{8}-\\d{6}-(\\d+-)?"), "")
 
     /** Now, or as soon as every file has arrived: a message must not leave without its files. */
     fun ready(f: () -> Unit) {
@@ -115,17 +129,18 @@ class Attached(
         row.removeAll()
         isVisible = lines.isNotEmpty()
         for (l in lines) row.add(
-            JButton(l.substringAfterLast('/').substringAfterLast('\\').replace(Regex("^\\d{8}-\\d{6}-(\\d+-)?"), ""), Mark("x", 12)).apply {
+            JButton(l.name, Mark("x", 12)).apply {
                 val name = text
                 text = ""
                 noHtml()
                 text = name
                 isOpaque = false
                 horizontalTextPosition = SwingConstants.LEFT
-                toolTipText = "Leave it out"
+                toolTipText = tip(listOf(l.about, "Click to leave it out").filter { it.isNotEmpty() }.joinToString("\n"))
                 wear { Look.small }
                 addActionListener {
                     lines -= l
+                    l.piece?.let { piece(it, true) }
                     draw()
                 }
             },
@@ -137,14 +152,16 @@ class Attached(
         }
     }
 
-    /** The lines that name the files. Empties the list. */
-    fun take(): List<String> =
+    /** Everything that goes along. Empties the list. */
+    fun take(): List<With> =
         lines.toList().also {
+            it.forEach { w -> w.piece?.let { piece(it, true) } }
             lines.clear()
             draw()
         }
 
-    fun give(back: List<String>) {
+    fun give(back: List<With>) {
+        back.forEach { w -> w.piece?.let { piece(it, false) } }
         lines.addAll(0, back)
         draw()
     }

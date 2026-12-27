@@ -6,6 +6,7 @@ import com.intellij.openapi.project.Project
 import javax.swing.*
 import trio.panel.data.*
 import trio.panel.icons.*
+import trio.panel.ide.Pieces
 import trio.panel.ui.team.HoverCard
 
 /** What every view needs from the panel around it. */
@@ -13,6 +14,8 @@ interface Host : Disposable {
     val project: Project
     val source: RoomSource
     val icons: IconStore
+    /** What you picked in the IDE for this chat. */
+    val pieces: Pieces
     var state: RoomState
     val opened: List<String>
     val hover: HoverCard

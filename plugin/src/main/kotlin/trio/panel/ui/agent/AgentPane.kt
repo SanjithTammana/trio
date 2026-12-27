@@ -21,6 +21,7 @@ import trio.panel.ui.chat.Bubble
 import trio.panel.ui.chat.Log
 import trio.panel.ui.chat.MessageBox
 import trio.panel.ui.chat.Rich
+import trio.panel.ui.chat.Suggest
 import trio.panel.ui.key
 import trio.panel.ui.px
 import trio.panel.ui.team.SeatIcon
@@ -53,9 +54,13 @@ class AgentPane(private val host: Host, private val handle: String, closable: Bo
     private val middle = JPanel(cards).apply { isOpaque = false }
     private val term = tool("Open its terminal", "terminal-2") { host.ownTab(handle + TERMINAL) }
     val box =
-        MessageBox("Message ${called()}", "Message to ${called()}", host.source::attach, model = model.takeIf { !host.source.pretend }) {
-            it,
-            back ->
+        MessageBox(
+            "Message ${called()}",
+            "Message to ${called()}",
+            host.source::attach,
+            { begun, again -> Suggest.fitting(emptyList(), begun, Suggest.files(host, begun, again)) },
+            model = model.takeIf { !host.source.pretend },
+        ) { it, back ->
             log.latest()
             host.source.say(it, handle, back)
         }

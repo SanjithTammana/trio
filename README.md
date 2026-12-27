@@ -18,6 +18,7 @@ flowchart LR
 - **No dead stops:** when an agent runs out of usage, the next one you listed goes on in its place.
 - **One card at the end:** what changed, how your tests ended when Trio ran them, who reviewed it and what they found. Have it fixed, accept it or take it all back, by turn or by file.
 - **Shared tools:** one list of MCP servers for the whole team, each used only after you say yes.
+- **At home in the IDE:** ask about lines you select, write notes on a change line by line, name files with `@`, and commit in the IDE's own window.
 - **Speak instead of typing:** dictation on your own computer; nothing you say leaves it.
 - **Your teams:** keep a team and start chats with it.
 - **Limits:** the team pauses after as many turns or dollars as you allow.

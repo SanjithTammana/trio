@@ -19,6 +19,7 @@ import javax.swing.*
 import javax.swing.border.EmptyBorder
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
+import trio.panel.ide.Piece
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.ModeButton
@@ -39,10 +40,11 @@ class MessageBox(
     hint: String,
     name: String,
     attach: (String, (String) -> Unit) -> Unit,
-    words: () -> List<Word> = { emptyList() },
+    words: (String, () -> Unit) -> List<Word> = { _, _ -> emptyList() },
     /** Stands before Send: what they may do with what you write. */
     private val mode: ModeButton? = null,
     private val model: ModelButton? = null,
+    piece: (Piece, Boolean) -> Unit = { _, _ -> },
     private val send: (String, () -> Unit) -> Unit,
 ) : JPanel(BorderLayout()) {
     val field =
@@ -92,7 +94,7 @@ class MessageBox(
 
             override fun getMinimumSize() = Dimension(px(40), px(26))
         }
-    private val files = Attached(field, ::ready, attach)
+    private val files = Attached(field, ::ready, piece, attach)
     private val go = SendButton(::submit)
     private val cards = CardLayout()
     private val deck = JPanel(cards).apply { isOpaque = false }
@@ -219,6 +221,11 @@ class MessageBox(
         voice.addFocusListener(edge)
     }
 
+    /** Lines you picked in the IDE, or the path of a whole file. */
+    fun with(what: Any) {
+        if (what is Piece) files.add(what) else files.add(what as String)
+    }
+
     /** A message you took back stands here again, before what you began since. */
     fun putBack(text: String) {
         field.text = listOf(text, field.text.trim()).filter { it.isNotEmpty() }.joinToString("\n\n")
@@ -255,7 +262,7 @@ class MessageBox(
         files.ready {
             val typed = field.text
             val with = files.take()
-            val all = (listOf(typed.trim()) + with).filter { it.isNotEmpty() }.joinToString("\n\n")
+            val all = (listOf(typed.trim()) + with.map { it.words }).filter { it.isNotEmpty() }.joinToString("\n\n")
             // What did not arrive comes back, unless you wrote something else by then.
             if (all.isNotEmpty() || bare) {
                 field.text = ""

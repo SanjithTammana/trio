@@ -89,7 +89,7 @@ class ChangeCard(private val host: Host, private val c: Change) : JPanel(BorderL
                     toolTipText = tip("${f.path}: show what changed")
                     if (off) text = "$text, undone"
                     else if (f.how == "A") text = "$text, new" else if (f.how == "D") text = "$text, deleted"
-                    hand { Diffs.show(host.project, host.source, c.id, c.files, i, "After") }
+                    hand { Diffs.show(host, c.id, c.files, i, "After", seat = c.seat) }
                 }
             // In a narrow panel the name gives way, not the button.
             add(name.apply { minimumSize = java.awt.Dimension(0, 0) })

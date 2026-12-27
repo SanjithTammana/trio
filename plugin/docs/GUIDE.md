@@ -32,6 +32,10 @@ flowchart LR
 | See what an agent does | Click it. In a chat with one agent: the list button at the top |
 | Send something again | Up, in the empty message box |
 | Attach files or pictures | Paper clip, drop them on the message box, or paste a picture |
+| Name a file of the project | Type `@` and part of its name, and pick it. Its path stands in your message then |
+| Ask about some lines | Select them, right-click, **Ask Trio**. They go with what you write next. On files in the project's list it works too |
+| Say something about a change, line by line | In the comparison (click a changed file): select, right-click, **Add Note for Trio…**. All notes go together with your next message, to whoever made the change |
+| Commit | **Commit…** beside *Accepted* opens the IDE's own commit window, with these files ticked and your request as the message. You read them and commit; Trio never does |
 | Decide what agents may do | **Ask ▾** in the message box: Read only, Ask, Edit freely (changes files, asks before commands), Auto. Ctrl+Shift+O steps through |
 | Choose the model of an agent | The model's name beside the mode, in a message box that is wide enough. It is about whoever that box writes to. The list is there once the agent has run |
 | Agree on who does what first | Type `/plan` and what you want. The lead proposes steps; nothing begins before you press **Start** (or type `/go`) |

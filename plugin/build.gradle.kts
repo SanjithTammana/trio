@@ -20,6 +20,10 @@ dependencies {
         // The IDE on this machine when there is one; a downloaded one elsewhere, for example on GitHub.
         val here = providers.gradleProperty("ideHome").orNull?.takeIf { it.isNotBlank() && file(it).isDirectory }
         if (here != null) local(here) else pycharm(providers.gradleProperty("ideVersion"))
+        bundledPlugin("com.intellij.platform.vcs")
+        bundledModule("intellij.platform.vcs.core")
+        bundledModule("intellij.platform.vcs.shared")
+        bundledModule("intellij.platform.vcs.impl.shared")
         pluginVerifier()
         zipSigner()
     }

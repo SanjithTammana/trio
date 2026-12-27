@@ -4,6 +4,7 @@ import com.intellij.util.ui.JBUI
 import java.awt.*
 import javax.swing.*
 import trio.panel.data.*
+import trio.panel.ide.Commits
 import trio.panel.ui.Column
 import trio.panel.ui.Flow
 import trio.panel.ui.Host
@@ -49,7 +50,8 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                 }
             else Raised()
         val files = if (f.files.size == 1) "1 file" else "${f.files.size} files"
-        if (over)
+        if (over) {
+            Commits.of(host.project)?.takeIf { f.accepted && !d.undone && !d.old }?.let { box.add(commit(it), BorderLayout.EAST) }
             box.add(
                 link(
                     Plain(
@@ -64,7 +66,7 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
                         },
                 ),
             )
-        else {
+        } else {
             box.add(Plain("Ready for you").apply { wear { Look.bold } }, BorderLayout.NORTH)
             box.add(
                 Column(3).apply {
@@ -203,7 +205,34 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
             else -> "Tests passed"
         }
 
-    private fun see() = Diffs.show(host.project, host.source, f.id, f.files, 0, "After")
+    /** The IDE's own commit window, with everything you accepted and did not commit. */
+    private fun commit(with: Commits) =
+        JButton("Commit…").apply {
+            isOpaque = false
+            toolTipText = "Opens the commit window with these files ticked. You read them and commit."
+            addActionListener {
+                val all = host.state.finishes.filter { it.accepted }.flatMap { it.files }.map { it.path }.distinct()
+                saved { with.open(all, title()) }
+            }
+        }
+
+    /** To begin with: what you asked for before this work was done. */
+    private fun title(): String {
+        val s = host.state
+        val first = s.changes.filter { it.id in f.changes }.minOfOrNull { it.at } ?: f.at
+        val asked = s.chat.lastOrNull { it.from == null && it.at <= first }?.text ?: s.request
+        return Marks.first(asked.trim().replace(Regex("^@\\w+\\s+"), ""), 72)
+    }
+
+    private fun see() =
+        Diffs.show(
+            host,
+            f.id,
+            f.files,
+            0,
+            "After",
+            seat = host.state.changes.filter { it.id in f.changes }.map { it.seat }.distinct().singleOrNull(),
+        )
 
     private fun link(l: JLabel) = l.apply {
         toolTipText = tip("${l.text}\nClick to see what changed.")

@@ -26,7 +26,7 @@ internal interface Commands {
 
 object PanelCommands {
     private val groups =
-        listOf(ChatCommands, ListCommands, WindowCommands, PretendCommands, IconCommands, ReachCommands, AliveCommands, Speech)
+        listOf(ChatCommands, ListCommands, WindowCommands, PretendCommands, IconCommands, ReachCommands, AliveCommands, IdeCommands, Speech)
 
     fun run(p: Project, word: String, rest: String): String {
         val at = At(p, rest)

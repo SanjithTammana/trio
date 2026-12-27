@@ -4,6 +4,7 @@ import com.intellij.util.ui.JBUI
 import java.awt.*
 import javax.swing.*
 import trio.panel.data.*
+import trio.panel.ide.Piece
 import trio.panel.ui.Column
 import trio.panel.ui.Flow
 import trio.panel.ui.Host
@@ -69,6 +70,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
             ::words,
             mode.takeIf { !host.source.pretend },
             model.takeIf { !host.source.pretend },
+            { p, done -> if (done) host.pieces.done(p) else host.pieces.back(p) },
         ) { it, back ->
             log.latest()
             toward.send(it, back)
@@ -76,6 +78,14 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
     private val toward: Toward = Toward(host, box, model)
 
     fun toward(seat: String?) = toward.toward(seat)
+
+    /** What came from an editor or a comparison. Lines of a change go to whoever made it, while the box is still empty. */
+    fun with(what: Any) {
+        (what as? Piece)?.seat?.let(toward::toward)
+        box.with(what)
+    }
+
+    private fun words(begun: String, again: () -> Unit) = Suggest.fitting(words(), begun, Suggest.files(host, begun, again))
 
     /** Who can be written to, and what can be asked of the chat itself. */
     private fun words() =
@@ -135,7 +145,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
         val at = s.chat.associate { it.id to it.at }
         val all: List<Pair<java.time.Instant, Any>> =
             (lines.map { (if (it is Planned) at.getValue(it.plan.says.last()) else (it as ChatLine).at) to it } +
-                    s.changes.map { it.at to it } +
+                    s.changes.map { told(s, it) to it } +
                     s.finishes.map {
                         (if (it.id == last && looked != null) maxOf(it.at, looked) else it.at) to
                             finished(s, it, undone(changes, it), it.id != last)
@@ -145,6 +155,10 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
         val news = seen.first?.let { from -> all.indexOfFirst { it.first >= from } } ?: -1
         log.show(all.map { it.second }.let { if (news > 0) it.take(news) + NewSince + it.drop(news) else it })
     }
+
+    /** What an agent changed stands under what it says about it. Both come at the end of its turn, in either order. */
+    private fun told(s: RoomState, c: Change) =
+        s.chat.firstOrNull { it.from == c.seat && it.at >= c.at && it.at <= c.at.plusSeconds(2) }?.at ?: c.at
 
     /** What was found belongs to the last card, whoever found it and when. */
     private fun finished(s: RoomState, f: Finish, undone: Boolean, old: Boolean): Done {

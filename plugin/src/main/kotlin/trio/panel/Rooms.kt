@@ -12,6 +12,7 @@ import com.intellij.openapi.util.Disposer
 import trio.panel.air.AirDoor
 import trio.panel.data.*
 import trio.panel.icons.Everywhere
+import trio.panel.ide.Pieces
 import trio.panel.ui.TrioPanel
 import trio.panel.ui.words
 
@@ -23,6 +24,8 @@ class Room(val source: RoomSource) {
     val title
         get() = source.title
 
+    /** What you picked in the IDE for its next message. */
+    val pieces = Pieces()
     private var seen = -1
     private val said
         get() = source.state().let { s -> s.chat.count { it.from != null } + s.finishes.size }
@@ -273,6 +276,23 @@ class TrioRooms(private val project: Project) : Disposable {
                 (it.component as? TrioPanel)?.reveal(seat)
             }
         }
+    }
+
+    /** Opens a group chat for you to write in. */
+    fun write(room: Room) {
+        open(room)
+        project.whenFree {
+            FileEditorManager.getInstance(project).getEditors(TrioFiles.file(project, room.id, null, "")).forEach {
+                (it.component as? TrioPanel)?.write()
+            }
+        }
+    }
+
+    /** The chat you see, else one that has a tab, else the newest. */
+    fun near(): Room? {
+        val m = FileEditorManager.getInstance(project)
+        val tabs = (m.selectedFiles.toList() + m.openFiles.reversed()).filterIsInstance<TrioFile>()
+        return tabs.firstNotNullOfOrNull { f -> all.firstOrNull { it.id == f.chat } } ?: all.firstOrNull()
     }
 
     /** The chat in the front tab, if it is one of ours. */

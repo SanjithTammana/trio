@@ -26,6 +26,7 @@ import trio.panel.ui.team.TeamView
 class TrioPanel(override val project: Project, val room: Room, parent: Disposable) : JPanel(BorderLayout()), Host, UiDataProvider {
     override val source: RoomSource = room.source
     override val icons = project.service<IconStore>()
+    override val pieces = room.pieces
     override var state = source.state()
     private var wanted = if (source.pretend) listOf("builder", "tester") else emptyList()
     /** The agents you can see below right now. A narrow panel shows fewer, and widening it brings the others back. */
@@ -102,6 +103,8 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
             redraw()
         }
         redraw()
+        val stop = pieces.to(chat::with)
+        Disposer.register(this) { stop() }
     }
 
     private fun controls(): Flow {
@@ -251,6 +254,12 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
     fun reveal(seat: String) {
         if (seat !in opened) toggle(seat)
         if (saved.layout == "chat") layout("all")
+    }
+
+    /** You go on writing in the group chat. */
+    fun write() {
+        if (saved.layout == "agents") layout("all")
+        SwingUtilities.invokeLater { chat.typing.requestFocusInWindow() }
     }
 
     fun backToTeam(seat: String) = team.focus(seat)

@@ -259,7 +259,7 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
         val r = rooms.all.randomOrNull(rnd) ?: return
         val s = r.source
         val seat = s.state().seats.randomOrNull(rnd)?.handle ?: return
-        when (rnd.nextInt(20)) {
+        when (rnd.nextInt(21)) {
             in 0..5 -> {
                 report.note("say")
                 s.say((if (rnd.nextBoolean()) "@$seat " else "") + Inputs.ASKED.random(rnd))
@@ -318,7 +318,7 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
                 val p = s.state().plans.lastOrNull()
                 when (rnd.nextInt(6)) {
                     0,
-                    1 -> s.say("PROPOSE " + proposal(seats), "lead")
+                    1 -> s.say("PROPOSE " + Inputs.proposal(rnd, seats), "lead")
                     2,
                     3 -> s.go(p?.id ?: "p0")
                     4 -> s.dropPlan(p?.id ?: "p0", if (rnd.nextBoolean()) "" else Inputs.TYPED.random(rnd))
@@ -355,19 +355,16 @@ internal class Moves(private val project: Project, private val rnd: Random, priv
                 s.hold(seat, rnd.nextInt(3) == 0)
                 s.state().chat.randomOrNull(rnd)?.let { s.handOver(it.id, seat, Inputs.TYPED.random(rnd)) }
             }
+            19 -> {
+                report.note("from the IDE")
+                IdeCommands.pick(project, r, seat, rnd)
+            }
             else -> {
                 report.note("finish")
                 s.state().finishes.randomOrNull(rnd)?.let { if (rnd.nextBoolean()) s.undoFinish(it.id) else s.accept(it.id) }
             }
         }
     }
-
-    private fun proposal(seats: List<String>) =
-        List(1 + rnd.nextInt(4)) { i ->
-                val task = listOf("WRITE p.txt x", "SLOW", "FAR 1 3", "hello", "FAILS").random(rnd)
-                """{"to":"${seats.random(rnd)}","task":"$task","after":[${if (i > 0 && rnd.nextBoolean()) i else ""}]}"""
-            }
-            .joinToString(",", """{"goal":"Any order","steps":[""", "]}")
 
     private fun home() = File(System.getenv("TRIO_HOME"), "team")
 

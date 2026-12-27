@@ -13,10 +13,10 @@ import com.intellij.diff.util.Side
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.WriteIntentReadAction
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.progress.ProgressIndicator
-import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Pair
 import com.intellij.openapi.util.UserDataHolder
 import java.awt.*
@@ -24,10 +24,16 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.*
 import trio.panel.data.*
+import trio.panel.ide.NoteBox
+import trio.panel.ide.Shown
+import trio.panel.ui.Host
+import trio.panel.whenFree
 
 /** Before and after, in the IDE's own diff window, with all files of the change to step through. */
 object Diffs {
-    fun show(project: Project, source: RoomSource, change: String, files: List<Changed>, at: Int, after: String, line: Int = 0) {
+    /** [seat] made the change, where it was one agent alone. Notes on its lines go to that one. */
+    fun show(host: Host, change: String, files: List<Changed>, at: Int, after: String, line: Int = 0, seat: String? = null) {
+        val (project, source) = host.project to host.source
         val all = files.mapIndexed { i, f ->
             object : DiffRequestProducer {
                 override fun getName() = f.path
@@ -41,8 +47,14 @@ object Diffs {
                         }
                     val type = FileTypeManager.getInstance().getFileTypeByFileName(f.path.substringAfterLast('/'))
                     val make = DiffContentFactory.getInstance()
-                    fun side(t: String?) = if (t == null) make.createEmpty() else make.create(project, t, type)
-                    return SimpleDiffRequest(f.path, side(a), side(b), "Before", after).apply {
+                    fun side(t: String?, before: Boolean) =
+                        if (t == null) make.createEmpty()
+                        else
+                            make.create(project, t, type).also {
+                                it.document.putUserData(Shown.KEY, Shown(source.id, change, f.path, before, seat))
+                                marks(host, it.document, change, f.path, before)
+                            }
+                    return SimpleDiffRequest(f.path, side(a, true), side(b, false), "Before", after).apply {
                         if (i == at && line > 0) putUserData(DiffUserDataKeys.SCROLL_TO_LINE, Pair.create(Side.RIGHT, line - 1))
                     }
                 }
@@ -52,6 +64,12 @@ object Diffs {
             DiffManager.getInstance().showDiff(project, SimpleDiffRequestChain.fromProducers(all, at), DiffDialogHints.DEFAULT)
         }
     }
+}
+
+/** Notes that did not go with a message yet stand beside their lines again. */
+private fun marks(host: Host, d: Document, change: String, file: String, before: Boolean) {
+    val here = host.pieces.notes.filter { it.change == change && it.file == file && it.before == before && it.note.isNotEmpty() }
+    if (here.isNotEmpty()) host.project.whenFree { here.forEach { p -> NoteBox.mark(host.project, d, p).let { host.pieces.also(p, it) } } }
 }
 
 /** What you typed and did not save yet counts too. */

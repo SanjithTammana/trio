@@ -1,5 +1,6 @@
 package trio.panel.ui.chat
 
+import com.intellij.openapi.components.service
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.ui.popup.JBPopupListener
@@ -15,15 +16,18 @@ import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.*
+import trio.panel.ide.ProjectFiles
+import trio.panel.ui.Host
 import trio.panel.ui.Look
+import trio.panel.ui.Mark
 import trio.panel.ui.Plain
 import trio.panel.ui.px
 
 /** Something you can put into a message: what is written, and what it is. */
-data class Word(val text: String, val about: String, val icon: Icon? = null)
+data class Word(val text: String, val about: String, val icon: Icon? = null, val put: String = text)
 
-/** While you type `@` or `/`, the agents and orders that fit, right above it. Up, Down, Enter and Tab as in the editor. */
-internal class Suggest(private val field: JTextArea, private val words: () -> List<Word>) {
+/** While you type `@` or `/`, the agents, files and orders that fit, right above it. Up, Down, Enter and Tab as in the editor. */
+internal class Suggest(private val field: JTextArea, private val words: (String, () -> Unit) -> List<Word>) {
     private val model = DefaultListModel<Word>()
     private val list =
         JBList(model).apply {
@@ -84,9 +88,9 @@ internal class Suggest(private val field: JTextArea, private val words: () -> Li
         if (putting || !field.isShowing || !field.isFocusOwner) return hide()
         val at = field.caretPosition
         val begun = begun(field.text.take(at)) ?: return hide()
-        val fit = fitting(words(), begun)
+        val fit = words(begun, ::look)
         // Nothing left to say once it is written in full.
-        if (fit.isEmpty() || fit.size == 1 && fit[0].text == begun) return hide()
+        if (fit.isEmpty() || fit.size == 1 && fit[0].put == begun) return hide()
         from = at - begun.length
         // Not the icons: they are made anew each time.
         if (fit.map { it.text } != (0 until model.size()).map { model[it].text }) {
@@ -132,7 +136,7 @@ internal class Suggest(private val field: JTextArea, private val words: () -> Li
         hide()
         putting = true
         field.select(from, field.caretPosition)
-        field.replaceSelection(w.text + " ")
+        field.replaceSelection(w.put + " ")
         putting = false
     }
 
@@ -141,6 +145,24 @@ internal class Suggest(private val field: JTextArea, private val words: () -> Li
         fun begun(before: String): String? =
             before.takeLastWhile { !it.isWhitespace() }.takeIf { it.startsWith("@") || it.startsWith("/") && it == before }
 
-        fun fitting(all: List<Word>, begun: String) = all.filter { it.text.startsWith(begun, true) }.take(8)
+        /** At most [MOST]: agents and orders by how they begin, then files, however the name has it. */
+        fun fitting(all: List<Word>, begun: String, files: List<String> = emptyList()) =
+            (all.filter { it.text.startsWith(begun, true) } + files.map(::file)).take(MOST)
+
+        /** The project's files that fit what is typed after `@`. */
+        fun files(host: Host, begun: String, again: () -> Unit) =
+            if (begun.startsWith("@") && !host.source.pretend) host.project.service<ProjectFiles>().find(begun.drop(1), again)
+            else emptyList()
+
+        const val MOST = 8
+
+        /** By its name, and where it is. The message says the path, which every agent understands, and never `@`, which is for agents. */
+        private fun file(path: String) =
+            Word(
+                path.substringAfterLast('/'),
+                path.substringBeforeLast('/', "").let { if (it.length > 60) "…" + it.takeLast(59) else it },
+                Mark("file", 16),
+                if (path.any { it.isWhitespace() }) "`$path`" else path,
+            )
     }
 }

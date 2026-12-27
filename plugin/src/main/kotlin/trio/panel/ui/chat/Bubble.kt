@@ -4,6 +4,7 @@ import com.intellij.util.ui.JBUI
 import java.awt.*
 import javax.swing.*
 import trio.panel.data.*
+import trio.panel.ui.Column
 import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
@@ -86,11 +87,16 @@ private fun plain(text: String) = text.replace("`", "")
 /** Your own words: a box as wide as they are, at the right. A very long message shows its start. */
 internal class Yours(text: String, faint: Boolean = false) : JPanel(null) {
     private val long = text.length > 1500 || text.lines().size > 16
-    private val words =
-        Words(
-            if (long) text.lines().take(12).joinToString("\n").take(1200).trimEnd() + "…" else text,
-            color = if (faint) Look.dim else Look.ink,
-        )
+    private val color = if (faint) Look.dim else Look.ink
+    private val words = Column(6)
+
+    private fun say(t: String) {
+        words.removeAll()
+        // Code you quoted looks like code. Everything else stands as you typed it.
+        for ((part, code) in Marks.parts(t)) words.add(Words(part, { if (code) Look.mono else Look.text }, color))
+        if (words.componentCount == 0) words.add(Words(t, color = color))
+    }
+
     internal val box =
         object : JPanel(BorderLayout(0, px(4))) {
             init {
@@ -102,7 +108,7 @@ internal class Yours(text: String, faint: Boolean = false) : JPanel(null) {
                         Plain("Show all of it").apply {
                             foreground = Look.dim
                             hand {
-                                words.text = text
+                                say(text)
                                 this@apply.isVisible = false
                                 this@Yours.revalidate()
                                 this@Yours.repaint()
@@ -122,16 +128,21 @@ internal class Yours(text: String, faint: Boolean = false) : JPanel(null) {
 
     init {
         isOpaque = false
+        say(if (long) text.lines().take(12).joinToString("\n").take(1200).trimEnd() + "…" else text)
         add(box)
     }
 
     override fun doLayout() {
-        val m = words.getFontMetrics(words.font)
         val most = maxOf(px(40), width - px(36))
-        val w = minOf(most, (words.text.lineSequence().maxOfOrNull { m.stringWidth(it.take(2000)) } ?: 0) + px(24))
+        val w = minOf(most, words.components.maxOf { wide(it as Words) } + px(24))
         box.setSize(w, maxOf(1, box.height))
         box.doLayout()
         box.setBounds(width - w, 0, w, box.preferredSize.height)
+    }
+
+    private fun wide(w: Words): Int {
+        val m = w.getFontMetrics(w.font)
+        return w.text.lineSequence().maxOfOrNull { m.stringWidth(it.take(2000)) } ?: 0
     }
 
     override fun getPreferredSize(): Dimension {

@@ -1,13 +1,20 @@
 package trio.panel.ui
 
-import javax.swing.JTextArea
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import trio.panel.ui.chat.Yours
 
 /** Your own message always gets the room its text needs, in whatever order its bubble was measured before. */
 class BubbleRoomTest {
-    private val texts = listOf("a", "1\n2\n\n3", "\n\n\n", "word ".repeat(80).trim(), "x".repeat(300), "one\n" + "long line ".repeat(30))
+    private val texts =
+        listOf(
+            "a",
+            "1\n2\n\n3",
+            "\n\n\n",
+            "word ".repeat(80).trim(),
+            "x".repeat(300),
+            "one\n" + "long line ".repeat(30),
+        )
 
     @Test
     fun theTextHasRoomAtEveryWidth() {
@@ -22,8 +29,9 @@ class BubbleRoomTest {
             y.setSize(width, y.preferredSize.height)
             y.doLayout()
             y.box.doLayout()
-            val a = y.box.components.filterIsInstance<JTextArea>().single()
-            if (a.height < a.preferredSize.height)
+            val all = y.box.components.first() as Column
+            all.doLayout()
+            for (a in all.components) if (a.height < a.preferredSize.height)
                 wrong += "${t.take(12)} at $width after $before: ${a.height} of ${a.preferredSize.height}"
         }
         assertEquals("", wrong.joinToString("\n"))

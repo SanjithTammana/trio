@@ -1,5 +1,7 @@
 package trio.check
 
+import kotlin.random.Random
+
 internal object Inputs {
     /** What a person could write into any box. */
     val TYPED =
@@ -58,4 +60,12 @@ internal object Inputs {
             "hello",
             "WRITE a.txt " + "long|".repeat(300),
         )
+
+    /** A plan as a lead would propose it, of steps that end in every way. */
+    fun proposal(rnd: Random, seats: List<String>) =
+        List(1 + rnd.nextInt(4)) { i ->
+                val task = listOf("WRITE p.txt x", "SLOW", "FAR 1 3", "hello", "FAILS").random(rnd)
+                """{"to":"${seats.random(rnd)}","task":"$task","after":[${if (i > 0 && rnd.nextBoolean()) i else ""}]}"""
+            }
+            .joinToString(",", """{"goal":"Any order","steps":[""", "]}")
 }

@@ -206,4 +206,43 @@ const lead = [
   ['l9a-narrow', 'click builder', 'size 760 700', 'wait 1500', 'sweep'],
   ['l9b-light', 'size 1400 860', 'theme Light', 'wait 2000'],
 ];
-export default { review, steer, modes, plan, proof, lead };
+// What starts in the rest of the IDE: files after @, lines you ask about, notes on a change, and the commit window.
+const ide = [
+  ['i0-', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 6000'],
+  ['i0-team-', 'until 30 ok | sub Builder own:Beta', 'wait 1200', 'mode all auto'],
+  ['i1-names-', 'types @rea', 'wait 2500', 'types @read', 'wait 700'],
+  ['i1-names', 'menus'],
+  [
+    'i2-work',
+    'say @builder WRITE src/price.py def total(items):|    return sum(items) / len(items)|def tax(x):|    return x * 0.0825|',
+    'until 40 Wrote | said',
+    'wait 3500',
+  ],
+  ['i3-asked', 'editor src/price.py 1 2', 'act Trio.Ask', 'wait 1800', 'sweep'],
+  ['i4-sent', 'typed Can the list be empty?', 'press Send', 'until 30 be empty | said', 'wait 3000', 'sweep'],
+  ['i5-diff', 'presslabel price.py', 'wait 2500', 'compared src/price.py 4 4', 'act Trio.Note', 'wait 900'],
+  ['i6-note', 'note Tax depends on the state.', 'wait 500'],
+  ['i7-noted', 'press Add Note', 'wait 900', 'until 5 1 | marks'],
+  ['i8-chips', 'tab ', 'wait 1200', 'sweep'],
+  ['i9-gone', 'press Send', 'until 30 depends on the state | said', 'wait 2500', 'until 5 0 | marks'],
+  ['ia-accepted', 'press Accept', 'wait 1500', 'sweep'],
+  ['ib-commit', 'press Commit…', 'until 15 price.py | commit', 'wait 1500'],
+  ['ic-own-words', 'commitwords My own words', 'press Commit…', 'wait 3000', 'until 5 [My own words] | commit'],
+  // Closed with a note in its box, the chat has it again when it opens. Lines that are gone and many lines do no harm.
+  [
+    'id-kept-',
+    'presslabel price.py',
+    'wait 1500',
+    'compared src/price.py 1 1',
+    'act Trio.Note',
+    'wait 700',
+    'note Say what it returns.',
+    'press Add Note',
+    'wait 600',
+    'closeall',
+    'wait 900',
+  ],
+  ['id-kept', 'tab ', 'wait 1500', 'sweep'],
+  ['ie-light', 'theme Light', 'wait 1500'],
+];
+export default { review, steer, modes, plan, proof, lead, ide };

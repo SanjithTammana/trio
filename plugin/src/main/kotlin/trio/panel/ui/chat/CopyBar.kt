@@ -23,7 +23,7 @@ class CopyBar(private val host: Host) : JPanel(BorderLayout()) {
     private val show: JButton =
         JButton("Review").apply {
             isOpaque = false
-            addActionListener { if (found.isNotEmpty()) Diffs.show(host.project, host.source, "copy", found, 0, "In the copy") }
+            addActionListener { if (found.isNotEmpty()) Diffs.show(host, "copy", found, 0, "In the copy") }
         }
     private val put: JButton =
         JButton("Put into Project…").apply {

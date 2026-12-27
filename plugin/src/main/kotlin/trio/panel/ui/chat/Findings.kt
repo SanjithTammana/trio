@@ -162,7 +162,7 @@ class Findings(private val host: Host, private val finish: Finish, private val a
         val (id, files) =
             if (finish.files.any { it.path == f.path }) finish.id to finish.files
             else s.changes.lastOrNull { c -> c.files.any { it.path == f.path } }?.let { it.id to it.files } ?: return
-        Diffs.show(host.project, host.source, id, files, files.indexOfFirst { it.path == f.path }, "After", f.line)
+        Diffs.show(host, id, files, files.indexOfFirst { it.path == f.path }, "After", f.line)
     }
 
     private companion object {

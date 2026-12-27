@@ -284,10 +284,11 @@ impl Room {
 
     /// The person's latest request to the lead.
     pub(crate) fn request(&mut self, text: &str) {
+        let own = own(text);
         if self.chat.request.is_empty() && self.chat.title == "New chat" {
-            self.chat.title = short(text, 48);
+            self.chat.title = short(own, 48);
         }
-        self.chat.request = short(text, 300);
+        self.chat.request = short(own, 300);
         // Without this, work that ended a moment ago would never be summed up.
         let owed = !self.loose_changes().is_empty();
         self.chat.since = if owed { self.chat.owed_since() } else { now() };
@@ -367,5 +368,24 @@ impl Room {
         let waiting: Vec<String> = d.queue.drain(..).map(|n| n.task).collect();
         self.end_tasks(&waiting, End::Stopped);
         self.clear_trouble(|t| t.seat.as_deref() == Some(seat));
+    }
+}
+
+/// Your own words in a message. What you attach or quote stands below them.
+fn own(text: &str) -> &str {
+    let first = text.trim().split("\n\n").next().unwrap_or("");
+    first.split("\n```").next().unwrap_or(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_you_attach_is_no_title() {
+        assert_eq!(own("Can it be empty?\n\na.py, line 1:\n```\nx\n```"), "Can it be empty?");
+        assert_eq!(own("a.py, line 1:\n```\nx\n```"), "a.py, line 1:");
+        assert_eq!(own("one\ntwo"), "one\ntwo");
+        assert_eq!(own("  "), "");
     }
 }
