@@ -107,6 +107,7 @@ impl Hub {
 
     /// Put the copy's work into the project. `state` is what the person looked at; anything else is refused.
     pub fn apply(self: &Arc<Self>, chat: &str, state: &str) -> Result<String, String> {
+        self.when_tidy(chat);
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         self.with(chat, |r| r.still()).ok_or("That chat is gone")??;
         let c = self.chat(chat).ok_or("That chat is gone")?;

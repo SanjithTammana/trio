@@ -101,9 +101,9 @@ await test(async () => {
     back.state === 'open' && back.note.includes('Builder did not change'),
     back,
   );
-  op('fix', { chat, findings: [first.id] }).catch(() => {});
-  await until(chat, (x) => x.chat.findings.find((f) => f.id === first.id).state === 'sent', 5000);
-  check('a second click sends nothing', (await fails(op('fix', { chat, findings: [first.id] })))?.includes('nothing left'));
+  // Both at once: a fast agent has answered the first one before a later click.
+  const clicks = await Promise.all([1, 2].map(() => fails(op('fix', { chat, findings: [first.id] }))));
+  check('a second click sends nothing', clicks.filter((c) => c?.includes('nothing left')).length === 1 && clicks.includes(null), clicks);
   await op('say', { chat, to: 'builder', text: `WRITE src/a.py ${lines.replace('1 / n', '1 / max(n, 1)')}` });
   await finish(chat, 2);
   r = await uses(

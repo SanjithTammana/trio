@@ -197,6 +197,7 @@ impl Hub {
 
     /// Take a turn's change back, or with `again` do it again. Without `paths`, all of it.
     pub fn undo(self: &Arc<Self>, chat: &str, id: &str, paths: Option<Vec<String>>, again: bool) -> Result<String, String> {
+        self.when_tidy(chat);
         // Requests run side by side: pressed twice, the second sees what the first did.
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let c = self.with(chat, |r| r.still().map(|()| r.chat.clone())).ok_or("That chat is gone")??;

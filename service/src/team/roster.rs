@@ -174,6 +174,7 @@ impl Hub {
 
     /// `even_so`: also when the chat's copy has work that is not in the project.
     pub fn delete(&self, chat: &str, even_so: bool) -> Result<(), String> {
+        self.when_tidy(chat);
         let copy = self.chat(chat).and_then(|c| c.copy);
         if copy.is_some() && !even_so {
             self.with(chat, |r| r.still()).unwrap_or(Ok(()))?;

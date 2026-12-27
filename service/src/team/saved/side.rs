@@ -12,6 +12,7 @@ use crate::team::store::{Chat, Copy, Half, LEAD, Trouble};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 impl Copy {
     /// The saved states it needs.
@@ -129,6 +130,16 @@ impl Hub {
         let left = if gone { None } else { Snap::of(&c.cwd, &own.work).and_then(|s| s.save()).ok() };
         // One that did not go whole has no work of anybody in it, whatever is missing.
         let _ = self.on_copy(chat, seat, |c| *c = c.take().zip(left).map(|(c, base)| Copy { base, ..c }));
+    }
+
+    /// Work on its way out of a copy is in after a moment. What the person asked for waits for that, and is refused only if it takes long.
+    pub(crate) fn when_tidy(&self, chat: &str) {
+        for _ in 0..100 {
+            if self.with(chat, |r| r.tidying.is_empty()) != Some(false) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// Work in the seats' copies that is not in the folder: whose, and where.
