@@ -43,11 +43,7 @@ fn python(d: &Path) -> Option<String> {
     if !known && !tests(d) && !tests(&d.join("tests")) {
         return None;
     }
-    // The project's own Python has what its tests need.
-    let own =
-        if cfg!(windows) { [".venv\\Scripts\\python.exe", "venv\\Scripts\\python.exe"] } else { [".venv/bin/python", "venv/bin/python"] };
-    let python = own.into_iter().find(|p| d.join(p).is_file()).unwrap_or(if cfg!(windows) { "python" } else { "python3" });
-    Some(format!("{python} -m pytest -q"))
+    Some(format!("{} -m pytest -q", crate::base::programs::python(d)))
 }
 
 fn of(d: &Path) -> Vec<String> {
@@ -65,8 +61,8 @@ fn of(d: &Path) -> Vec<String> {
     if has("go.mod") {
         out.push("go test ./...".into());
     }
-    if has(if cfg!(windows) { "gradlew.bat" } else { "gradlew" }) {
-        out.push(if cfg!(windows) { "gradlew.bat test" } else { "./gradlew test" }.into());
+    if let Some(gradle) = crate::base::programs::script(d, "gradlew") {
+        out.push(format!("{gradle} test"));
     } else if has("pom.xml") {
         out.push("mvn test".into());
     }

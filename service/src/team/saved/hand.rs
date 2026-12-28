@@ -5,14 +5,16 @@
 //!                        └── the folder's lines, and what it wanted there ◀──┘   (it puts that in again)
 //!
 //! `Copy::base` is the state of the copy up to which its work is in the folder: what the copy has beyond that is not in
-//! yet. `Copy::owed` is work the folder's lines took the place of. `Copy::half` is a step that has begun. All three are on
-//! the disk before a file changes, so work is neither lost nor counted twice when the service ends in between.
+//! yet. `Copy::owed` is work the folder's lines took the place of. Whatever changes files is a `Step`: what the folder or the
+//! copy becomes, and what is true then. It is on the disk before the first file changes and goes when the last one has, with
+//! what is true then, in one write. So work is neither lost nor counted twice, wherever the service ends (`proofs.md`).
 
 use crate::team::hub::Hub;
-use crate::team::saved::changes::{ONE, all};
+use crate::team::saved::carry::Laid;
+use crate::team::saved::changes::ONE;
 use crate::team::saved::copy;
 use crate::team::saved::snap::Snap;
-use crate::team::store::{Chat, Copy, Half, Owed};
+use crate::team::store::{Chat, Copy, Owed, Step};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,13 +30,13 @@ pub(crate) const MINE: &str = "mine";
 pub(super) enum Put {
     /// All of it is in.
     In,
-    /// Others changed the same lines of these files.
-    Stuck(Vec<String>),
+    /// Others changed the same lines. This is what the copy becomes then: the folder as it is, with the work that fits.
+    Stuck(Step),
 }
 
 impl Hub {
     /// The seat's copy, made when it has none. None: it works in the team's folder.
-    pub(crate) fn own_copy(&self, chat: &str, seat: &str) -> Result<Option<Copy>, String> {
+    pub(crate) fn own_copy(self: &Arc<Self>, chat: &str, seat: &str) -> Result<Option<Copy>, String> {
         let c = loop {
             let c = self.with(chat, |r| if r.tidying.contains(seat) { Err(()) } else { Ok(r.apart(seat).then(|| r.chat.clone())) });
             if self.with(chat, |r| r.desks.get(seat).is_none_or(|d| d.stopping)) == Some(true) {
@@ -48,6 +50,10 @@ impl Hub {
         };
         if let Some(own) = c.copies.get(seat).filter(|o| Path::new(&o.work).is_dir()) {
             return Ok(Some(own.clone()));
+        }
+        // Somebody deleted it by hand. What was on its way into the folder is not in it any more, and still gets there.
+        if c.copies.contains_key(seat) {
+            self.mend(chat, seat)?;
         }
         let (own, _) = copy::cut(&c.cwd, chat, Some(seat))?;
         // One that somebody deleted by hand may still owe something.
@@ -67,15 +73,14 @@ impl Hub {
         if self.own_copy(chat, seat)?.is_none() {
             return Ok(None);
         }
-        if let Put::Stuck(files) = self.put_in(chat, seat)? {
-            self.over_again(chat, seat, &files)?;
+        if let Put::Stuck(step) = self.put_in(chat, seat)? {
+            self.over_again(chat, seat, step)?;
             return self.owes(chat, seat);
         }
         let (c, own) = self.with_copy(chat, seat)?;
         let now = Snap::of(&c.cwd, c.place())?.save()?;
         if now != own.base {
-            self.begin_half(chat, seat, Half::Up(now))?;
-            self.mend(chat, seat)?;
+            self.go_through(chat, seat, &Step { folder: false, from: own.base, to: now.clone(), base: now, owed: None })??;
         }
         self.owes(chat, seat)
     }
@@ -85,8 +90,8 @@ impl Hub {
         match self.put_in(chat, seat)? {
             // Also what it was not shown yet, because the person wrote in its own window.
             Put::In => self.owes(chat, seat),
-            Put::Stuck(files) => {
-                self.over_again(chat, seat, &files)?;
+            Put::Stuck(step) => {
+                self.over_again(chat, seat, step)?;
                 self.owes(chat, seat)
             }
         }
@@ -110,7 +115,8 @@ impl Hub {
                 }
                 _ => return result,
             },
-            Ok(Put::Stuck(files)) => {
+            Ok(Put::Stuck(step)) => {
+                let files = step.owed.map(|o| o.files).unwrap_or_default();
                 format!("Others changed the same lines in {} again, so its work is not in the project yet", files.join(", "))
             }
             Err(e) => format!("Its work did not get into the project yet: {e}"),
@@ -138,97 +144,61 @@ impl Hub {
             r.touch();
         })
         .ok_or("That chat is gone")?;
-        self.save();
-        Ok(())
+        // Another thread may have written it just now. If that failed, it is tried once more here, and this is the answer.
+        self.save_all().into_iter().find(|n| n.0 == chat).map_or(Ok(()), |n| Err(n.1))
     }
 
-    fn begin_half(&self, chat: &str, seat: &str, half: Half) -> Result<(), String> {
-        self.on_copy(chat, seat, |c| c.iter_mut().for_each(|c| c.half = Some(half.clone())))
-    }
-
-    /// Finish what was begun with the copy, or take it back. Work that was on its way into the folder is `put_in`'s.
-    fn mend(&self, chat: &str, seat: &str) -> Result<(), String> {
+    /// Do a step that was written down, for the first time or `again`. Who changes the team's folder has to hold it. Err inside: it
+    /// did not go, and all is as before.
+    fn lay(&self, chat: &str, seat: &str, step: &Step, again: bool) -> Result<Result<(), String>, String> {
         let (c, own) = self.with_copy(chat, seat)?;
-        let (to, up) = match &own.half {
-            Some(Half::Up(to)) => (to, true),
-            Some(Half::Again(to)) => (to, false),
-            _ => return Ok(()),
-        };
-        let mine = Snap::of(&c.cwd, &own.work)?;
-        let state = replace(&mine, &mine.save()?, to, None)?;
-        self.on_copy(chat, seat, |c| {
-            c.iter_mut().for_each(|c| {
-                c.half = None;
-                if up {
-                    c.base.clone_from(&state);
-                }
-            })
-        })
-    }
-
-    pub(super) fn put_in(self: &Arc<Self>, chat: &str, seat: &str) -> Result<Put, String> {
-        self.mend(chat, seat)?;
-        let (c, own) = self.with_copy(chat, seat)?;
-        let mine = Snap::of(&c.cwd, &own.work)?;
-        let done = mine.save()?;
-        let changed = mine.changed(&own.base, &done)?;
-        let files = all(&changed);
-        if files.is_empty() {
-            if done != own.base || own.half.is_some() {
-                self.on_copy(chat, seat, |c| c.iter_mut().for_each(|c| (c.base, c.half) = (done.clone(), None)))?;
+        let snap = Snap::of(&c.cwd, if step.folder { c.place() } else { &own.work })?;
+        let others = match snap.lay(&step.from, &step.to, again)? {
+            Laid::Done(others) => others,
+            Laid::Back(e) => {
+                self.on_copy(chat, seat, |c| c.iter_mut().for_each(|c| c.step = None))?;
+                return Ok(Err(e));
             }
-            return Ok(Put::In);
-        }
-        let folder = Snap::of(&c.cwd, c.place())?;
-        // Trio ended while it went in: what was there before that is what an undo goes back to.
-        let mut was = if let Some(Half::In(b)) = &own.half { Some(b.clone()) } else { None };
-        let (mut waited, mut missed) = (0u32, 0);
-        loop {
+            Laid::Broken(e) => return Err(e),
+        };
+        let mut new = if step.folder { snap.changed(&step.from, &step.to)? } else { Vec::new() };
+        // Whether its part is in there nobody can tell any more. The agent looks.
+        new.retain(|f| !others.contains(&f.path));
+        let unsure = (step.folder && !others.is_empty()).then(|| Owed { from: step.from.clone(), to: step.to.clone(), files: others });
+        // All at once, so that no work counts twice.
+        self.with(chat, |r| {
+            if let Some(c) = r.chat.copies.get_mut(seat) {
+                (c.base, c.step) = (step.base.clone(), None);
+                c.owed.extend(step.owed.iter().chain(&unsure).cloned());
+            }
+            r.touch();
+            if !new.is_empty() {
+                r.unasked(seat);
+                let project = r.chat.copy.is_none();
+                r.changed(seat, step.from.clone(), step.to.clone(), new, project);
+            }
+        });
+        self.save();
+        Ok(Ok(()))
+    }
+
+    fn go_through(&self, chat: &str, seat: &str, step: &Step) -> Result<Result<(), String>, String> {
+        self.on_copy(chat, seat, |c| c.iter_mut().for_each(|c| c.step = Some(step.clone())))?;
+        self.lay(chat, seat, step, false)
+    }
+
+    /// Do `f` while nobody else changes files in the team's folder, as often as it takes until it has an answer.
+    fn in_folder<T>(self: &Arc<Self>, chat: &str, seat: &str, mut f: impl FnMut() -> Result<Option<T>, String>) -> Result<T, String> {
+        for waited in 0u32.. {
             {
                 let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-                if let Ok(_held) = self.hold(c.place()) {
-                    // Who deletes the chat now has to wait. Who did it before leaves nothing to put in.
-                    self.with_copy(chat, seat)?;
-                    let now = folder.save()?;
-                    let before = was.get_or_insert_with(|| now.clone()).clone();
-                    self.begin_half(chat, seat, Half::In(before.clone()))?;
-                    match folder.carry(&own.base, &done, &files) {
-                        Ok(stuck) if stuck.is_empty() => {
-                            // Nobody else changed anything: then the folder is now what the copy is, and Git need not look again.
-                            let (after, mut new) = if before == own.base && now == before {
-                                (done.clone(), changed)
-                            } else {
-                                let after = folder.save()?;
-                                let new = folder.changed(&before, &after)?;
-                                (after, new)
-                            };
-                            new.retain(|f| files.contains(&f.path));
-                            // Both at once, so that no work counts twice.
-                            self.with(chat, |r| {
-                                r.chat.copies.get_mut(seat).into_iter().for_each(|c| (c.base, c.half) = (done.clone(), None));
-                                r.touch();
-                                if !new.is_empty() {
-                                    r.unasked(seat);
-                                    let project = r.chat.copy.is_none();
-                                    r.changed(seat, before, after, new, project);
-                                }
-                            });
-                            self.save();
-                            return Ok(Put::In);
-                        }
-                        // It changed nothing.
-                        Ok(stuck) => {
-                            self.on_copy(chat, seat, |c| c.iter_mut().for_each(|c| c.half = None))?;
-                            return Ok(Put::Stuck(stuck));
-                        }
-                        // You may be saving the very file. Some of it can be in: `half` still says so.
-                        Err(e) if missed >= 5 => return Err(e),
-                        Err(_) => missed += 1,
-                    }
+                // Who deletes the chat now has to wait. Who did it before leaves nothing to put in.
+                let (c, _) = self.with_copy(chat, seat)?;
+                if let Ok(_held) = self.hold(c.place())
+                    && let Some(t) = f()?
+                {
+                    return Ok(t);
                 }
-            }
-            if !self.lock().rooms.contains_key(chat) {
-                return Err("That chat is gone".into());
             }
             if waited == 5 {
                 self.with(chat, |r| {
@@ -238,33 +208,60 @@ impl Hub {
                     })
                 });
             }
-            waited += 1;
             std::thread::sleep(Duration::from_millis(200));
+        }
+        unreachable!("it goes on until there is an answer")
+    }
+
+    /// Finish what was cut off.
+    pub(super) fn mend(self: &Arc<Self>, chat: &str, seat: &str) -> Result<(), String> {
+        let own = self.with_copy(chat, seat)?.1;
+        match own.step.clone() {
+            None => Ok(()),
+            Some(s) if s.folder => self.in_folder(chat, seat, || self.lay(chat, seat, &s, true)?.map(Some)),
+            // Somebody deleted the copy. There is nothing to finish in it.
+            Some(s) if !Path::new(&own.work).is_dir() => self.on_copy(chat, seat, |c| {
+                c.iter_mut().for_each(|c| (c.step, c.owed) = (None, c.owed.iter().chain(&s.owed).cloned().collect()))
+            }),
+            Some(s) => self.lay(chat, seat, &s, true)?,
         }
     }
 
-    /// Others changed the same lines of `files`: the copy takes the folder's version of those and keeps the rest of its own
-    /// work. What it wanted there it owes from now on, until it has put that in again.
-    fn over_again(&self, chat: &str, seat: &str, files: &[String]) -> Result<(), String> {
+    pub(super) fn put_in(self: &Arc<Self>, chat: &str, seat: &str) -> Result<Put, String> {
+        self.mend(chat, seat)?;
         let (c, own) = self.with_copy(chat, seat)?;
         let mine = Snap::of(&c.cwd, &own.work)?;
         let done = mine.save()?;
-        let now = Snap::of(&c.cwd, c.place())?.save()?;
-        self.begin_half(chat, seat, Half::Again(done.clone()))?;
-        let taken = theirs(&mine, &own.base, &done, &now, files);
-        let stuck = match taken {
-            Ok(s) => s,
-            // As it was: all of its work is there, and can be tried again.
-            Err(e) => return self.mend(chat, seat).and(Err(e)),
-        };
-        // From here on its work is what it has beyond the folder as it is now.
-        let owed = Owed { from: own.base.clone(), to: done, files: stuck.clone() };
-        self.on_copy(chat, seat, |c| {
-            c.iter_mut().for_each(|c| {
-                (c.base, c.half) = (now.clone(), None);
-                c.owed.push(owed.clone());
-            })
-        })?;
+        let files = mine.names(&own.base, &done)?;
+        if files.is_empty() {
+            return Ok(Put::In);
+        }
+        let folder = Snap::of(&c.cwd, c.place())?;
+        let mut missed = 0;
+        self.in_folder(chat, seat, || {
+            let now = folder.save()?;
+            let (to, stuck) = folder.merged(&now, &own.base, &done, &files)?;
+            if !stuck.is_empty() {
+                let owed = Some(Owed { from: own.base.clone(), to: done.clone(), files: stuck });
+                return Ok(Some(Put::Stuck(Step { folder: false, from: done.clone(), to, base: now, owed })));
+            }
+            match self.go_through(chat, seat, &Step { folder: true, from: now, to, base: done.clone(), owed: None })? {
+                Ok(()) => Ok(Some(Put::In)),
+                // You may be saving the very file.
+                Err(e) if missed >= 5 => Err(e),
+                Err(_) => {
+                    missed += 1;
+                    Ok(None)
+                }
+            }
+        })
+    }
+
+    /// Others changed the same lines: the copy takes the folder's version of those files and keeps the rest of its own work. What
+    /// it wanted there it owes from now on, until it has put that in again.
+    fn over_again(&self, chat: &str, seat: &str, step: Step) -> Result<(), String> {
+        self.go_through(chat, seat, &step)??;
+        let stuck = step.owed.map(|o| o.files).unwrap_or_default();
         self.with(chat, |r| {
             let text = format!(
                 "Meanwhile {} changed the same lines in {}. It puts its part in again.",
@@ -291,7 +288,7 @@ impl Hub {
         }
         let mut wanted = String::new();
         for o in &own.owed {
-            wanted += &mine.text_of(&o.from, &o.to, &o.files)?;
+            wanted += &mine.diff(&o.from, &o.to, &o.files)?;
         }
         // Too long to show, or not text: then its own version lies beside the copy.
         let mut whole = String::new();
@@ -313,34 +310,4 @@ impl Hub {
             crate::base::text::prune_detail(&wanted, SHOWN)
         )))
     }
-}
-
-/// Make the copy what `to` says, in these files or in all. Nobody works in it.
-fn replace(mine: &Snap, from: &str, to: &str, files: Option<&[String]>) -> Result<String, String> {
-    let files = files.map_or_else(|| mine.changed(from, to).map(|f| all(&f)), |f| Ok(f.to_vec()))?;
-    if files.is_empty() {
-        return Ok(from.into());
-    }
-    let stuck = mine.carry(from, to, &files)?;
-    if !stuck.is_empty() {
-        return Err(format!("Its copy could not be brought up to date: {}", stuck.join(", ")));
-    }
-    mine.save()
-}
-
-/// Bring what others did into the copy: around its own work where that fits, and instead of it in `stuck` and wherever else
-/// it does not. The answer is where.
-fn theirs(mine: &Snap, base: &str, done: &str, now: &str, stuck: &[String]) -> Result<Vec<String>, String> {
-    let new = all(&mine.changed(base, now)?);
-    let mut stuck = stuck.to_vec();
-    loop {
-        let rest: Vec<String> = new.iter().filter(|p| !stuck.contains(p)).cloned().collect();
-        let more = mine.carry(base, now, &rest)?;
-        if more.is_empty() {
-            break;
-        }
-        stuck.extend(more);
-    }
-    replace(mine, done, now, Some(&stuck))?;
-    Ok(stuck)
 }

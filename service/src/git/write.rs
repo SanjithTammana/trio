@@ -64,11 +64,7 @@ impl Worktree {
         // Git and the agents' CLIs take the plain form, not Windows' `\\?\` one.
         let path = PathBuf::from(crate::base::paths::display(&path));
         let repo = PathBuf::from(crate::base::paths::display(repo));
-        // A wake fills {…} in its arguments, and Codex reads the path inside a TOML '…' string.
         let shown = path.display().to_string();
-        if shown.contains(['{', '}', '\'']) {
-            return Err(format!("{shown}: a worktree path cannot hold {{, }} or '"));
-        }
         let wt = Self { repo, path, branch: Self::branch_for(handle, item)? };
         let exists = git_result(&wt.repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", wt.branch)]).is_ok();
         if exists {

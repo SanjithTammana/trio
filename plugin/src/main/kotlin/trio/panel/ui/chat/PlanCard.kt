@@ -1,9 +1,7 @@
 package trio.panel.ui.chat
 
-import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.project.DumbAwareAction
-import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.util.ui.JBUI
 import java.awt.*
 import javax.swing.*
@@ -17,6 +15,7 @@ import trio.panel.ui.Plain
 import trio.panel.ui.Raised
 import trio.panel.ui.Words
 import trio.panel.ui.main
+import trio.panel.ui.menu
 import trio.panel.ui.px
 import trio.panel.ui.team.SeatIcon
 import trio.panel.ui.tip
@@ -221,13 +220,10 @@ class PlanCard(private val host: Host, d: Planned) : JPanel(BorderLayout()) {
             )
         val out = s.state == Step.State.SKIPPED
         all.add(action(if (out) "Put It Back In" else "Leave It Out") { host.source.step(p.id, i, skip = !out) })
-        JBPopupFactory.getInstance()
-            .createActionGroupPopup(
+        menu(
+                at,
                 null,
                 all,
-                DataManager.getInstance().getDataContext(at),
-                JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
-                false,
             )
             .showUnderneathOf(at)
     }

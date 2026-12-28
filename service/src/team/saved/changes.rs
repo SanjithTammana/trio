@@ -6,6 +6,7 @@
 use crate::team::hub::Hub;
 use crate::team::modes;
 use crate::team::room::Room;
+use crate::team::saved::carry::Carried;
 use crate::team::saved::snap::{File, Snap};
 use crate::team::store::{Change, Chat, LEAD, now};
 use crate::team::turn::guard::Guard;
@@ -183,7 +184,7 @@ impl Hub {
     /// Keep a folder for an undo or for putting work into it. Not while somebody changes files there.
     pub(crate) fn hold(self: &Arc<Self>, place: &str) -> Result<Held, String> {
         let mut i = self.lock();
-        if let Some(r) = i.rooms.values().find(|r| r.writes_here() && crate::team::place::overlap(r.chat.place(), place)) {
+        if let Some(r) = i.rooms.values().find(|r| r.writes_here() && crate::base::disk::overlap(r.chat.place(), place)) {
             return Err(format!("The chat \"{}\" is changing files in the same folder. Wait for it or stop it first.", r.chat.title));
         }
         i.held.push(place.into());
@@ -192,7 +193,7 @@ impl Hub {
     }
 
     pub(crate) fn chat(&self, chat: &str) -> Option<Chat> {
-        self.lock().rooms.get(chat).map(|r| r.chat.clone())
+        self.lock().rooms.peek(chat).map(|r| r.chat.clone())
     }
 
     /// Take a turn's change back, or with `again` do it again. Without `paths`, all of it.
@@ -214,9 +215,8 @@ impl Hub {
                 .collect(),
         };
         let (from, to) = if again { (&ch.before, &ch.after) } else { (&ch.after, &ch.before) };
-        let stuck = snap.carry(from, to, &paths)?;
-        if !stuck.is_empty() {
-            return Err(same_lines(&stuck, "again since then"));
+        if let Carried::Stuck(files) = snap.carry(from, to, &paths)? {
+            return Err(same_lines(&files, "again since then"));
         }
         self.with(chat, |r| {
             let name = r.chat.name(&ch.seat);

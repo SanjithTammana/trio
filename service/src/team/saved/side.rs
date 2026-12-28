@@ -8,7 +8,7 @@ use crate::team::saved::copy;
 use crate::team::saved::hand::Put;
 use crate::team::saved::snap::Snap;
 use crate::team::seat::Agent;
-use crate::team::store::{Chat, Copy, Half, LEAD, Trouble};
+use crate::team::store::{Chat, Copy, LEAD, Trouble};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,10 +17,9 @@ use std::time::Duration;
 impl Copy {
     /// The saved states it needs.
     pub(crate) fn states(&self) -> Vec<String> {
-        let half = self.half.iter().map(|h| match h {
-            Half::Up(s) | Half::In(s) | Half::Again(s) => s,
-        });
-        self.owed.iter().flat_map(|o| [&o.from, &o.to]).chain(half).chain([&self.base]).cloned().collect()
+        let step = self.step.iter().flat_map(|s| [&s.from, &s.to, &s.base]);
+        let owed = self.owed.iter().chain(self.step.iter().filter_map(|s| s.owed.as_ref()));
+        owed.flat_map(|o| [&o.from, &o.to]).chain(step).chain([&self.base]).cloned().collect()
     }
 }
 
@@ -49,13 +48,14 @@ impl Room {
         if own == team {
             return text.into();
         }
+        let one = crate::base::disk::one_case(own);
         // As Windows writes it, as links do, and as code does.
         let ways: [fn(&str) -> String; 3] = [|s| s.replace('/', "\\"), |s| s.replace('\\', "/"), |s| s.replace(['/', '\\'], "\\\\")];
-        let names = crate::team::turn::steps::names(own);
+        let names = crate::base::disk::names(own);
         names
             .iter()
             .flat_map(|own| ways.iter().map(move |way| (way(own), way(team))))
-            .fold(text.to_string(), |t, (own, team)| path_in(&t, &own, &team))
+            .fold(text.to_string(), |t, (own, team)| path_in(&t, &own, &team, one))
     }
 
     /// Whether somebody changes files in the team's folder itself now.
@@ -118,7 +118,9 @@ impl Hub {
         }
         let Ok((c, own)) = self.with_copy(chat, seat) else { return };
         let there = Path::new(&own.work).is_dir();
-        if !own.owed.is_empty() || there && !matches!(self.put_in(chat, seat), Ok(Put::In)) {
+        if !own.owed.is_empty()
+            || !matches!(if there { self.put_in(chat, seat) } else { self.mend(chat, seat).map(|()| Put::In) }, Ok(Put::In))
+        {
             self.with(chat, |r| r.not_in(seat));
             return;
         }
@@ -146,7 +148,7 @@ impl Hub {
     pub(crate) fn left_apart(&self, c: &Chat) -> Vec<(String, String)> {
         let has = |own: &Copy| {
             let s = Snap::of(&c.cwd, &own.work)?;
-            Ok::<_, String>(!s.changed(&own.base, &s.save()?)?.is_empty())
+            Ok::<_, String>(own.step.is_some() || s.save()? != own.base)
         };
         // One that cannot be looked at counts, unless it is gone.
         let left = c.copies.iter().filter(|(_, o)| !o.owed.is_empty() || Path::new(&o.work).is_dir() && has(o).unwrap_or(true));
@@ -162,7 +164,7 @@ impl Hub {
         std::thread::spawn(move || {
             for (chat, seat) in copies {
                 let there = hub.with_copy(&chat, &seat).is_ok_and(|(_, c)| Path::new(&c.work).is_dir());
-                match if there { hub.put_in(&chat, &seat) } else { Ok(Put::In) } {
+                match if there { hub.put_in(&chat, &seat) } else { hub.mend(&chat, &seat).map(|()| Put::In) } {
                     Ok(Put::In) => {}
                     // It stays in the copy, and is the first thing in the seat's next turn.
                     Ok(Put::Stuck(_)) => drop(hub.with(&chat, |r| r.not_in(&seat))),
@@ -177,8 +179,8 @@ impl Hub {
 }
 
 /// `text` with the folder `new` wherever it names `old` or something in it, and not a longer name that begins the same.
-fn path_in(text: &str, old: &str, new: &str) -> String {
-    let same = |s: &str| if cfg!(windows) { s.to_ascii_lowercase() } else { s.to_string() };
+fn path_in(text: &str, old: &str, new: &str, one_case: bool) -> String {
+    let same = |s: &str| if one_case { s.to_ascii_lowercase() } else { s.to_string() };
     let (low, old) = (same(text), same(old));
     let (mut out, mut from) = (String::new(), 0);
     while let Some(n) = low[from..].find(&old) {
@@ -233,10 +235,10 @@ mod tests {
 
     #[test]
     fn a_path_is_the_projects_and_longer_names_are_left_alone() {
-        let f = |t: &str| path_in(t, "C:/c/m", "D:/p");
+        let f = |t: &str| path_in(t, "C:/c/m", "D:/p", true);
         assert_eq!(f("in C:/c/m/a.rs, C:/c/m and (C:/c/m)."), "in D:/p/a.rs, D:/p and (D:/p).");
         assert_eq!(f("C:/c/mine/a.rs C:/c/m-2 é C:/c/m/é"), "C:/c/mine/a.rs C:/c/m-2 é D:/p/é");
         assert_eq!(f("nothing"), "nothing");
-        assert_eq!(f("c:/C/M/x") == "D:/p/x", cfg!(windows));
+        assert_eq!((f("c:/C/M/x"), path_in("c:/C/M/x", "C:/c/m", "D:/p", false)), ("D:/p/x".into(), "c:/C/M/x".into()));
     }
 }

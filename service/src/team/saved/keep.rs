@@ -1,12 +1,25 @@
 //! Which saved states a chat can still ask for. The others go.
 
-use crate::team::saved::snap::{Snap, hash, store_at};
+use crate::team::saved::clean::older;
+use crate::team::saved::snap::{Snap, hash, said, store_at, tree};
+use git2::Index;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// A store nobody uses goes when it is older than this.
 const OLD: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 24 * 3600 });
+
+/// How long a new object is left alone.
+const LOOSE: Duration = Duration::from_secs(2 * 3600);
+
+/// They are written so that nobody changes them, and Windows then does not let them go.
+fn remove(f: &Path) -> Result<(), String> {
+    let mut m = std::fs::metadata(f).map_err(|e| e.to_string())?.permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    m.set_readonly(false);
+    std::fs::set_permissions(f, m).and_then(|()| std::fs::remove_file(f)).map_err(|e| format!("{}: {e}", f.display()))
+}
 
 /// What must stay of a store: the states chats refer to, and the folders (`name`) still in use.
 #[derive(Default)]
@@ -43,11 +56,11 @@ pub fn clean(all: &Path, keep: &HashMap<String, Keep>) -> Result<(), String> {
 }
 
 impl Snap {
-    /// Give every state that must stay a name in the store, then let Git drop the rest. If anything
+    /// Put every state that must stay in one pack, then drop the rest. If anything
     /// is odd, nothing goes.
     pub(crate) fn shrink(&self, keep: &Keep, recent: Vec<String>) -> Result<(), String> {
-        let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
         let mut states: HashSet<String> = keep.states.iter().cloned().chain(recent).collect();
+        let repo = self.repo()?;
         for f in std::fs::read_dir(&self.store).map_err(|e| e.to_string())?.flatten().map(|f| f.path()) {
             let Some(dir) = f
                 .file_name()
@@ -60,8 +73,7 @@ impl Snap {
             };
             if keep.dirs.contains(&dir) {
                 // The next save builds on this index, so what it names must stay too.
-                let at = Self { store: self.store.clone(), dir: self.dir.clone(), index: f };
-                states.insert(text(at.git(&["write-tree"], b"")?).trim().to_string());
+                states.insert(Index::open(&f).and_then(|mut i| i.write_tree_to(&repo)).map_err(said)?.to_string());
             } else {
                 std::fs::remove_file(&f).map_err(|e| e.to_string())?;
             }
@@ -74,18 +86,26 @@ impl Snap {
         if std::fs::read_to_string(&done).is_ok_and(|t| t == sum) {
             return Ok(());
         }
-        let there: Vec<String> = text(self.git(&["cat-file", "--batch-check=%(objectname) %(objecttype)"], ask.as_bytes())?)
-            .lines()
-            .filter_map(|l| l.strip_suffix(" tree").map(str::to_string))
-            .collect();
-        let mut refs: String = there.iter().map(|s| format!("update refs/keep/{s} {s}\n")).collect();
-        for r in text(self.git(&["for-each-ref", "--format=%(refname)", "refs/keep"], b"")?).lines() {
-            if !there.iter().any(|s| r.ends_with(s.as_str())) {
-                refs += &format!("delete {r}\n");
-            }
+        // All of them in one new pack. Then the older ones have nothing that is still wanted.
+        let mut pack = repo.packbuilder().map_err(said)?;
+        for t in all.iter().filter_map(|s| tree(&repo, s).ok()) {
+            pack.insert_tree(t.id()).map_err(said)?;
         }
-        self.git(&["update-ref", "--stdin"], refs.as_bytes())?;
-        self.git(&["gc", "--quiet", "--prune=2.hours.ago"], b"")?;
+        let (objects, mut new) = (self.store.join("objects"), None);
+        if pack.object_count() > 0 {
+            pack.write(&objects.join("pack"), 0).map_err(said)?;
+            new = Some(format!("pack-{}", pack.name().map_err(said)?.unwrap_or_default()));
+        }
+        drop(pack);
+        drop(repo);
+        let of = |d: PathBuf| std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path());
+        for f in of(objects.join("pack")).filter(|f| f.file_stem().map(|s| s.to_string_lossy()) != new.as_deref().map(Into::into)) {
+            remove(&f)?;
+        }
+        // One written just now may belong to a state that is not finished.
+        for d in of(objects).filter(|d| d.file_name().is_some_and(|n| n.len() == 2)) {
+            of(d).filter(|f| older(f, LOOSE)).try_for_each(|f| remove(&f))?;
+        }
         std::fs::write(&done, sum).map_err(|e| e.to_string())
     }
 }
@@ -100,9 +120,8 @@ mod tests {
         let (dir, all) = (root.join("work"), root.join("snaps"));
         let store = all.join("p");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::create_dir_all(store.join("info")).unwrap();
         let s = Snap { index: store.join("index-d"), store: store.clone(), dir: dir.clone() };
-        s.git(&["init", "-q"], b"").unwrap();
+        s.init().unwrap();
         // Saved without `save`, so that they do not count as recent; made old, as after a day.
         let state = |t: &str| {
             std::fs::write(dir.join("a.txt"), t).unwrap();

@@ -3,7 +3,7 @@
 use crate::team::check::How;
 use std::collections::VecDeque;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,25 +23,6 @@ pub(crate) struct End {
     pub(crate) how: How,
     pub(crate) secs: u64,
     pub(crate) output: String,
-}
-
-/// The person wrote it as in a terminal, so a shell reads it.
-fn shell(command: &str) -> Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-        let mut c = crate::base::sys::command(std::path::Path::new(&root).join("System32").join("cmd.exe"));
-        // As cmd wants it: everything between the outer quotes is the command.
-        c.raw_arg("/D /S /C \"").raw_arg(command).raw_arg("\"");
-        c
-    }
-    #[cfg(not(windows))]
-    {
-        let mut c = crate::base::sys::command("/bin/sh");
-        c.arg("-c").arg(command);
-        c
-    }
 }
 
 /// Tests are code the agents wrote, and have no business with your keys.
@@ -106,7 +87,7 @@ impl Run {
     pub(crate) fn go(&self, command: &str, dir: &str, limit: Duration) -> End {
         let from = Instant::now();
         let end = |how, output: String| End { how, secs: from.elapsed().as_secs(), output };
-        let mut c = shell(command);
+        let mut c = crate::base::programs::shell(command);
         c.current_dir(dir).env("NO_COLOR", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         for (k, _) in std::env::vars_os().filter(|(k, _)| secret(&k.to_string_lossy())) {
             c.env_remove(k);

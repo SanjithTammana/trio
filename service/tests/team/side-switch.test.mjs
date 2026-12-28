@@ -1,10 +1,11 @@
 // Writing side by side: a change too long to show, modes and copies switched while somebody works, and leaving the team.
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { rests, until } from './lib/chat.mjs';
 import { git } from './lib/git.mjs';
 import { lines, team } from './lib/side.mjs';
-import { check, get, op, read, test, wait } from './lib/world.mjs';
+import { check, get, op, read, sleep, test, wait } from './lib/world.mjs';
 
 await test(async () => {
   const t = await team();
@@ -58,4 +59,23 @@ await test(async () => {
     !git(t.d, 'worktree', 'list').includes('builder') && !git(t.d, 'branch').includes('builder'),
     git(t.d, 'branch'),
   );
+
+  // ---- Another program stands in the copy when it should go. Later nothing does, and then it goes.
+  const next = await op('add', { chat: t.chat, role: 'Builder' });
+  await t.to(next, 'LINE a.txt 8 EIGHT');
+  g = await rests(t.chat);
+  const held = g.chat.copies[next];
+  const other = spawn(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { cwd: held.path });
+  await new Promise((r) => other.stdout.once('data', r));
+  await op('remove', { chat: t.chat, seat: next });
+  await sleep(6000);
+  const ended = new Promise((r) => other.once('exit', r));
+  other.kill();
+  await ended;
+  // Any turn that ends looks again.
+  await t.to('lead', 'hello');
+  await rests(t.chat);
+  check('a copy that was held goes later', !!(await wait(async () => !fs.existsSync(held.path) && !(await get(t.chat)).chat.copies[next])));
+  check('also for Git', !git(t.d, 'worktree', 'list').includes(next) && !git(t.d, 'branch').includes(next), git(t.d, 'branch'));
+  check('and its work is in', lines(t.d)[7] === 'EIGHT', lines(t.d));
 });

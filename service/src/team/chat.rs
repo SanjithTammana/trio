@@ -80,10 +80,9 @@ pub struct Copy {
     /// What a seat has to put in again, because others changed the same lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owed: Vec<Owed>,
-    /// A step between the folder and a seat's copy that has begun. Written down before, so that the end of the service in the
-    /// middle of it loses nothing.
+    /// What is being done between the folder and the seat's copy. Written down before the first file changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub half: Option<Half>,
+    pub step: Option<Step>,
 }
 
 /// The change of these files between two saved states.
@@ -94,15 +93,17 @@ pub struct Owed {
     pub files: Vec<String>,
 }
 
+/// A folder becomes another state. All of it is known before a file changes, so it can be finished after it was cut off.
 #[derive(Clone, Serialize, Deserialize, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum Half {
-    /// The copy, without work of its own, becomes this state of the folder.
-    Up(String),
-    /// Its work goes into the folder, which was in this state.
-    In(String),
-    /// Its work, up to this state, did not fit, and it takes the folder's lines there.
-    Again(String),
+pub struct Step {
+    /// The team's folder gets the seat's work. Otherwise the seat's copy gets what is in the team's folder.
+    pub folder: bool,
+    pub from: String,
+    pub to: String,
+    /// `Copy::base` afterwards, and what is owed then.
+    pub base: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owed: Option<Owed>,
 }
 
 /// Files that changed during one turn, or when the person put the copy's work into the project.

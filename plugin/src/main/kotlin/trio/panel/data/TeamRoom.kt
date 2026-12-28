@@ -32,7 +32,16 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
 
     override fun state() = if (working) shown.copy(now = Instant.now()) else shown
 
-    override fun journal(seat: String): List<JournalLine> = journals[seat]?.values?.toList().orEmpty()
+    /** Somebody looks at what an agent did. Until then a chat nobody works in stays on the disk, in the service and here. */
+    private var opened = false
+
+    override fun journal(seat: String): List<JournalLine> {
+        if (!opened) {
+            opened = true
+            later { fetch() }
+        }
+        return journals[seat]?.values?.toList().orEmpty()
+    }
 
     override fun onChange(parent: Disposable, listener: () -> Unit) {
         listeners += listener
@@ -64,7 +73,8 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
         val now = after.toList()
         after.clear()
         val before = had
-        engine.ask("get", "chat" to id, "after" to (before?.rev ?: 0L), "part" to (before?.part ?: 0L)).whenComplete { r, e ->
+        val asked = arrayOf("chat" to id, "after" to (before?.rev ?: 0L), "part" to (before?.part ?: 0L), "still" to !opened)
+        engine.ask("get", *asked).whenComplete { r, e ->
             val read = r?.asJsonObject?.let { runCatching { answer(id, it, before) }.getOrNull() }
             later {
                 asking = false

@@ -11,7 +11,8 @@ export const lines = (dir) => (read(dir, 'a.txt') ?? '').split('\n');
 let made = 0;
 /** A Git project, and a chat in it whose Builder and Tester both write. */
 export async function team() {
-  const d = folder('p' + made++);
+  // A name that is trouble in a command line and in many a file of settings.
+  const d = folder(`it's-{p${made++}}`);
   git(d, 'init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(d, 'a.txt'), TEN.join('\r\n') + '\r\n');
   fs.writeFileSync(path.join(d, '.gitignore'), 'secret.txt\n');

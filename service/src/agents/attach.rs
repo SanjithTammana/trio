@@ -81,14 +81,7 @@ pub struct Incoming {
 /// Refuse a folder that is a link: a symlink or junction would send attachments outside the project.
 fn plain_dir(dir: &Path) -> Result<(), String> {
     let m = std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    #[cfg(windows)]
-    let linked = {
-        use std::os::windows::fs::MetadataExt;
-        m.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT: symlinks and junctions
-    };
-    #[cfg(not(windows))]
-    let linked = m.file_type().is_symlink();
-    if linked || !m.is_dir() {
+    if crate::base::sys::is_reparse_meta(&m) || !m.is_dir() {
         return Err(format!("{} is a link or not a folder: attachments stay inside the project", dir.display()));
     }
     Ok(())

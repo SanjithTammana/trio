@@ -53,6 +53,15 @@ pub fn is_reparse_or_symlink(path: &Path) -> bool {
 /// - at the real file when `path` is a symlink (a dotfiles link stays a link);
 /// - with the permissions the file had (a private file stays private).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_whole(path, bytes, true)
+}
+
+/// The same for a file of the person's own project: a new one is as open as their other files are.
+pub fn write_atomic_open(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_whole(path, bytes, false)
+}
+
+fn write_whole(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     let target = real_target(path);
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
@@ -61,7 +70,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         if let Ok(meta) = std::fs::metadata(&target) {
             f.set_permissions(meta.permissions())?;
-        } else {
+        } else if private {
             private_by_default(&f)?;
         }
         f.write_all(bytes)?;
@@ -92,6 +101,18 @@ pub fn temp_beside(path: &Path) -> PathBuf {
     let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(format!(".{}.{}.{nanos}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     path.with_file_name(name)
+}
+
+/// Files that `write_atomic` left beside `path` because the computer failed in the middle. Only while nobody writes it.
+pub fn clear_left(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().map(|n| n.to_string_lossy().to_string())) else { return };
+    let left = |n: &str| {
+        let mid = n.strip_prefix(&name).and_then(|n| n.strip_prefix('.')).and_then(|n| n.strip_suffix(".tmp"));
+        mid.is_some_and(|m| m.split('.').count() == 3 && m.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
+    };
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| left(&f.file_name().to_string_lossy())) {
+        let _ = std::fs::remove_file(f.path());
+    }
 }
 
 /// The file a symlink points to (followed to the end), else `path` itself.
@@ -148,6 +169,19 @@ mod sys_tests {
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).expect("whole, never torn");
         assert!(v["writer"].is_u64());
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temp files left behind");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn only_what_was_left_behind_is_cleared() {
+        let d = dir("left");
+        let p = d.join("a.txt");
+        for f in ["a.txt", "a.txt.tmp", "a.txt.1.2.tmp", "a.txt.1.x.3.tmp", "b.txt.1.2.3.tmp"] {
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        std::fs::write(temp_beside(&p), "half").unwrap();
+        clear_left(&p);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 5);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

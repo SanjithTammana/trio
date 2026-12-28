@@ -6,6 +6,7 @@ import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.ui.popup.ListPopup
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.ui.JBUI
 import java.awt.Dimension
@@ -112,6 +113,17 @@ object StandIns {
     }
 }
 
+/** The choices of a button. Typing finds one. */
+internal fun menu(at: JComponent, title: String?, all: ActionGroup): ListPopup =
+    JBPopupFactory.getInstance()
+        .createActionGroupPopup(
+            title,
+            all,
+            DataManager.getInstance().getDataContext(at),
+            JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
+            false,
+        )
+
 /** In the message box there is nothing below a button. */
 internal fun JBPopup.showAbove(at: JComponent) {
     val d = content.preferredSize
@@ -131,8 +143,8 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
         foreground = Look.dim
         addActionListener {
             val now = mode(host.state)
-            JBPopupFactory.getInstance()
-                .createActionGroupPopup(
+            menu(
+                    this,
                     if (seat == null) "The Whole Team" else null,
                     DefaultActionGroup(Modes.actions(now) { host.source.mode(seat, it) }).apply {
                         if (seat == null && !host.source.pretend) {
@@ -156,9 +168,6 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
                             addAll(StandIns.actions(host))
                         }
                     },
-                    DataManager.getInstance().getDataContext(this),
-                    JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
-                    false,
                 )
                 .let { if (seat != null) it.showUnderneathOf(this) else it.showAbove(this) }
         }

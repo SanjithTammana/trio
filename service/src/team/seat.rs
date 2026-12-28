@@ -26,8 +26,9 @@ pub trait Ears: Send + Sync {
 pub trait Agent: Send + Sync {
     /// Continue `earlier` when the agent can, else open a new session.
     fn session(self: Arc<Self>, earlier: Option<&str>, tools: Value, wanted: Option<&str>) -> Result<Session, String>;
-    /// One turn. Returns why it ended.
-    fn prompt(&self, session: &str, text: &str) -> Result<String, String>;
+    /// One turn. Returns why it ended. It asks `stopped` once a `cancel` would reach this turn: one that came earlier
+    /// had nothing to stop yet, and none can fall in between.
+    fn prompt(&self, session: &str, text: &str, stopped: &dyn Fn() -> bool) -> Result<String, String>;
     fn cancel(&self, session: &str);
     /// Once more, for one that may not have heard it. Not in a terminal, where a second Esc means something else.
     fn cancel_again(&self, _session: &str) {}
@@ -36,6 +37,10 @@ pub trait Agent: Send + Sync {
     fn stop(&self);
     /// The person already started the turn that `prompt` is about to be called for.
     fn begun(&self) -> bool {
+        false
+    }
+    /// It can go on in its session after it was ended.
+    fn resumes(&self) -> bool {
         false
     }
     /// Somebody has its window open.

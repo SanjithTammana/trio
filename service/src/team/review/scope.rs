@@ -38,12 +38,8 @@ impl Room {
 
 /// The diff between two states, for these files.
 pub(crate) fn diff(c: &Chat, place: &str, before: &str, after: &str, files: &[File]) -> Result<String, String> {
-    let snap = Snap::of(&c.cwd, place)?;
-    let mut args = vec!["diff-tree", "-r", "-p", "-U3", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-cr-at-eol"];
-    args.extend(["--src-prefix=a/", "--dst-prefix=b/", before, after, "--"]);
-    let named: Vec<String> = files.iter().take(MOST).map(|f| format!(":(literal){}", f.path)).collect();
-    args.extend(named.iter().map(String::as_str));
-    Ok(String::from_utf8_lossy(&snap.git(&args, b"")?).into_owned())
+    let named: Vec<String> = files.iter().take(MOST).map(|f| f.path.clone()).collect();
+    Snap::of(&c.cwd, place)?.diff(before, after, &named)
 }
 
 pub(crate) fn scope(hub: &Hub, chat: &str, seat: &str, all: bool) -> Result<Scope, String> {

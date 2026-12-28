@@ -7,9 +7,9 @@
 
 mod lists;
 
+use crate::base::disk::same_folder;
 use crate::team::hub::Hub;
 use crate::team::mcp::lists::{antigravity, claude_file, codex, read};
-use crate::team::place::same_folder;
 use crate::team::store;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -89,7 +89,7 @@ fn ready(name: &str, def: &Value) -> Result<Value, String> {
     let program = if Path::new(&command).is_absolute() {
         Some(PathBuf::from(&command)).filter(|p| p.is_file())
     } else {
-        crate::agents::registry::which(&command)
+        crate::base::programs::which(&command)
     };
     let program = program.ok_or_else(|| format!("{command} was not found on this computer"))?;
     let args = def["args"]

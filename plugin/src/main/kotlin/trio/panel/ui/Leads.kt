@@ -1,9 +1,7 @@
 package trio.panel.ui
 
-import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.*
 import com.intellij.openapi.project.DumbAwareAction
-import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.ui.awt.RelativePoint
 import java.awt.Point
 import javax.swing.JComponent
@@ -52,14 +50,11 @@ object Leads {
                     }
                 }
         val popup =
-            JBPopupFactory.getInstance()
-                .createActionGroupPopup(
-                    title,
-                    DefaultActionGroup(all),
-                    DataManager.getInstance().getDataContext(at),
-                    JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
-                    false,
-                )
+            menu(
+                at,
+                title,
+                DefaultActionGroup(all),
+            )
         if (above) popup.show(RelativePoint(at, Point(0, -popup.content.preferredSize.height - px(4)))) else popup.showUnderneathOf(at)
     }
 }

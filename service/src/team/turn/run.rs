@@ -121,6 +121,7 @@ impl Hub {
     pub(crate) fn turn(self: &Arc<Self>, chat: &str, seat: &str, notes: Vec<Note>) {
         let marks = Marks::before(self, chat, seat);
         let mut apart = false;
+        let stopped = || self.with(chat, |r| r.desks.get(seat).is_none_or(|d| d.stopping)) != Some(false);
         let result = self.agent(chat, seat).and_then(|(a, session)| {
             // The person wrote in its own window: it is at work already.
             let left = if a.begun() { None } else { self.up_to_date(chat, seat)? };
@@ -130,16 +131,16 @@ impl Hub {
             let (text, from) = go.ok_or("That chat is gone")?.ok_or("Stopped")?;
             let owes = left.is_some();
             let text = left.map_or(text.clone(), |l| format!("About your work from before, which did not get in. {l}\n\n---\n\n{text}"));
-            let mut why = a.prompt(&session, &text);
+            let mut why = a.prompt(&session, &text, &stopped);
             if owes {
                 self.has_put_in_again(chat, seat, &why);
             }
             for _ in 0..crate::team::saved::hand::AGAIN {
-                if !apart || why.is_err() || self.with(chat, |r| r.desks.get(seat).is_none_or(|d| d.stopping)) != Some(false) {
+                if !apart || why.is_err() || stopped() {
                     break;
                 }
                 let Some(again) = self.hand_in(chat, seat)? else { break };
-                why = a.prompt(&session, &again);
+                why = a.prompt(&session, &again, &stopped);
                 self.has_put_in_again(chat, seat, &why);
             }
             if let Some(now) = a.now_on() {
@@ -161,7 +162,6 @@ impl Hub {
                 stands().then(|| crate::agents::limits::Stop {
                     until: chrono::Utc::now().timestamp() + crate::team::turn::stand::BROKEN,
                     reason: e.clone(),
-                    model_only: false,
                 })
             })
         });

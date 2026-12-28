@@ -68,32 +68,41 @@ pub fn save(chat: &Chat, lines: &[Line]) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// Every saved chat with its lines. One that cannot be read is left alone and reported.
-pub fn load() -> Vec<(Chat, Vec<Line>)> {
+/// Every saved chat, without its lines. One that cannot be read is left alone and reported.
+pub fn load() -> Vec<Chat> {
     let Ok(all) = home().and_then(|h| std::fs::read_dir(h.join("chats")).map_err(|e| e.to_string())) else { return Vec::new() };
     let mut out = Vec::new();
     for d in all.flatten().map(|d| d.path()) {
         let chat = std::fs::read_to_string(d.join("chat.json"))
             .map_err(|e| e.to_string())
             .and_then(|t| serde_json::from_str::<Chat>(&t).map_err(|e| e.to_string()));
-        let chat = match chat {
-            Ok(c) if d.file_name().is_some_and(|f| f.to_string_lossy() == c.id) => c,
-            Ok(_) => continue,
-            Err(e) => {
-                eprintln!("trio team: {} was skipped: {e}", d.display());
-                continue;
-            }
-        };
-        let mut lines: BTreeMap<(String, u64), Line> = BTreeMap::new();
-        // A line cut off by a crash is dropped; the ones around it stay.
-        for l in
-            std::fs::read_to_string(d.join("lines.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<Line>(l).ok())
-        {
-            lines.insert((l.seat.clone(), l.n), l);
+        match chat {
+            Ok(c) if d.file_name().is_some_and(|f| f.to_string_lossy() == c.id) => out.push(c),
+            Ok(_) => {}
+            Err(e) => eprintln!("trio team: {} was skipped: {e}", d.display()),
         }
-        out.push((chat, lines.into_values().collect()));
     }
     out
+}
+
+/// What each agent did in a chat. A line cut off by a crash is dropped; the ones around it stay.
+pub fn lines(id: &str) -> Result<Vec<Line>, String> {
+    let mut lines: BTreeMap<(String, u64), Line> = BTreeMap::new();
+    let file = dir(id)?.join("lines.jsonl");
+    let read = || match std::fs::read(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        r => r,
+    };
+    // Another program can have it open for a moment.
+    let again = |_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        read()
+    };
+    let bytes = read().or_else(again).or_else(again).map_err(|e| format!("{}: {e}", file.display()))?;
+    for l in bytes.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Line>(l).ok()) {
+        lines.insert((l.seat.clone(), l.n), l);
+    }
+    Ok(lines.into_values().collect())
 }
 
 /// Take a chat off the list. Its files are kept in `removed`, so nothing is lost for good.

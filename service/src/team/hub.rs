@@ -4,11 +4,12 @@
 //! a teammate; when that teammate's turn ends, its last message goes back to whoever gave the work.
 //! A chat has settled when nobody works and nothing is queued.
 
-use crate::team::place::{overlap, same_folder};
+use crate::base::disk::{overlap, same_folder};
 use crate::team::room::{Note, Room};
+use crate::team::rooms::Rooms;
 use crate::team::seat::Agent;
 use crate::team::store::{self, Chat, End, Line, Trouble, now};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -17,12 +18,14 @@ use std::time::Duration;
 pub(crate) const ONLY_TALK: u32 = 3;
 /// The longest message a prompt carries whole. The middle of a longer one is left out: errors stand at the end.
 pub(crate) const LONGEST: usize = 6000;
-/// An agent nobody needs is stopped after this, and continued on its next message.
-const IDLE: Duration = Duration::from_secs(15 * 60);
+/// An agent nobody needs is stopped after this. Each takes some 300 MB, and one that goes on in its session loses nothing.
+const IDLE: Duration = Duration::from_secs(3 * 60);
+/// One that cannot has forgotten all of it afterwards.
+const IDLE_FORGETS: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Default)]
 pub(crate) struct Inner {
-    pub(crate) rooms: BTreeMap<String, Room>,
+    pub(crate) rooms: Rooms,
     ears: Vec<Sender<String>>,
     /// Agents out of usage, in any chat, and until when (epoch seconds). True: it could not start.
     pub(crate) out: HashMap<String, (i64, bool)>,
@@ -54,10 +57,10 @@ impl Hub {
         let _ = store::home().map(|h| std::fs::remove_dir_all(h.join("claude")));
         let mut inner = Inner::default();
         let mut halves = Vec::new();
-        for (mut chat, lines) in store::load() {
+        for mut chat in store::load() {
             // The service ended in the middle of something: say so instead of showing it as working.
             let cut: Vec<String> = chat.tasks.iter().filter(|t| t.ended.is_none()).map(|t| t.seat.clone()).collect();
-            let at = now();
+            let (at, id) = (now(), chat.id.clone());
             chat.tasks
                 .iter_mut()
                 .filter(|t| t.ended.is_none())
@@ -66,8 +69,10 @@ impl Hub {
             chat.cut_plans();
             chat.cut_checks();
             halves.extend(chat.copies.keys().map(|h| (chat.id.clone(), h.clone())));
-            let mut room = Room::new(chat, lines);
-            if !cut.is_empty() {
+            inner.rooms.insert(Room::new(chat, true));
+            if !cut.is_empty()
+                && let Some(room) = inner.rooms.get_mut(&id)
+            {
                 let who: BTreeSet<String> = cut.iter().map(|h| room.chat.name(h)).collect();
                 for h in cut.iter().collect::<HashSet<_>>() {
                     room.line(h, "end", |l| {
@@ -82,7 +87,6 @@ impl Hub {
                     Trouble::paused(),
                 );
             }
-            inner.rooms.insert(room.chat.id.clone(), room);
         }
         let hub = Arc::new(Self { inner: Mutex::new(inner), turned: Condvar::new(), saving: Mutex::new(()) });
         let h = hub.clone();
@@ -103,6 +107,8 @@ impl Hub {
                 if let Err(e) = h.clean(false) {
                     eprintln!("trio team: cleaning up: {e}");
                 }
+                // A copy that somebody still held when it should go.
+                h.list(None).iter().filter(|c| !c.copies.is_empty()).for_each(|c| h.tidy(&c.id));
             }
         });
         hub
@@ -154,6 +160,11 @@ impl Hub {
     }
 
     pub fn save(&self) {
+        self.save_all();
+    }
+
+    /// The same. The answer is what could not be written: those are tried again on the next round.
+    pub(crate) fn save_all(&self) -> Vec<(String, String)> {
         // First, so that an older state never lands on top of a newer one.
         let _writing = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let mut idle: Vec<Arc<dyn Agent>> = Vec::new();
@@ -166,11 +177,14 @@ impl Hub {
                     .filter(|d| {
                         !d.working
                             && d.queue.is_empty()
-                            && d.used.is_some_and(|u| u.elapsed() > IDLE)
-                            && d.agent.as_ref().is_some_and(|a| !a.watched())
+                            && d.agent.as_ref().is_some_and(|a| {
+                                let most = if a.resumes() { IDLE } else { IDLE_FORGETS };
+                                !a.watched() && d.used.is_some_and(|u| u.elapsed() > most)
+                            })
                     })
                     .filter_map(|d| d.agent.take()),
             );
+            i.rooms.rest();
             i.rooms
                 .values_mut()
                 .filter_map(|r| std::mem::take(&mut r.dirty).then_some(r))
@@ -185,6 +199,7 @@ impl Hub {
         };
         // Ending one can take seconds, and nobody has to wait for that.
         std::thread::spawn(move || idle.iter().for_each(|a| a.stop()));
+        let mut not = Vec::new();
         for (chat, lines) in work {
             if !self.lock().rooms.contains_key(&chat.id) {
                 continue;
@@ -197,8 +212,10 @@ impl Hub {
                     r.dirty = true;
                     r.unsaved.extend(lines.into_iter().map(|l| (l.seat, l.n)));
                 }
+                not.push((chat.id, e));
             }
         }
+        not
     }
 
     pub fn busy(&self) -> bool {
@@ -214,19 +231,14 @@ impl Hub {
         out
     }
 
+    /// The chat with the lines newer than `after`.
     pub fn look(&self, chat: &str, after: u64) -> Option<Look> {
-        let i = self.lock();
-        let r = i.rooms.get(chat)?;
-        let mut lines: Vec<Line> = r
-            .chat
-            .seats
-            .iter()
-            .filter_map(|s| r.desks.get(&s.handle))
-            .flat_map(|d| d.lines.iter().filter(|l| l.rev > after).cloned())
-            .collect();
-        lines.sort_by_key(|l| l.rev);
-        let working = r.chat.seats.iter().filter(|s| r.desks.get(&s.handle).is_some_and(|d| d.working)).map(|s| s.handle.clone()).collect();
-        Some(Look { chat: r.chat.clone(), lines, rev: r.rev, settled: r.settled(), working })
+        self.lock().rooms.get(chat).map(|r| r.look(after))
+    }
+
+    /// The same, but a chat that sleeps goes on sleeping. Its lines are still to come then: `rev` stays what it was.
+    pub fn glance(&self, chat: &str, after: u64) -> Option<Look> {
+        self.lock().rooms.peek(chat).map(|r| if r.asleep { Look { rev: after, ..r.look(after) } } else { r.look(after) })
     }
 
     /// Start the seat's next turn if it is free and something waits for it.
@@ -284,7 +296,7 @@ impl Hub {
             self.pump(chat, &h);
         }
         // Another chat may have waited for this folder.
-        let here = self.lock().rooms.get(chat).map(|r| r.chat.place().to_string());
+        let here = self.lock().rooms.peek(chat).map(|r| r.chat.place().to_string());
         self.go_on_at(here.as_deref());
     }
 

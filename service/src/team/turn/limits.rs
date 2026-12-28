@@ -125,8 +125,9 @@ impl Hub {
         let due: Vec<(String, String)> = {
             let mut i = self.lock();
             i.rooms
-                .iter_mut()
-                .flat_map(|(c, r)| {
+                .values_mut()
+                .flat_map(|r| {
+                    let c = &r.chat.id;
                     r.desks
                         .iter_mut()
                         .filter(|(_, d)| d.out.is_some_and(|u| u <= now() / 1000))

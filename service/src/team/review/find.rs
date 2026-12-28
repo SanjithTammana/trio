@@ -1,5 +1,6 @@
 //! One problem somebody found, and what became of it.
 
+use crate::base::disk;
 use crate::team::hub::Hub;
 use crate::team::review::hunks::Shown;
 use crate::team::review::{rules, scope};
@@ -86,13 +87,9 @@ impl Chat {
 
 /// A name for the file as this project has it, however the agent wrote it.
 fn known(files: &BTreeMap<String, Shown>, place: &str, path: &str) -> Option<String> {
-    let clean = |p: &str| p.trim().trim_matches('`').replace('\\', "/");
-    let p = clean(path);
-    let root = clean(place);
-    let p = match p.get(..root.len()) {
-        Some(head) if head.eq_ignore_ascii_case(&root) => p[root.len()..].trim_start_matches('/').to_string(),
-        _ => p.trim_start_matches("./").to_string(),
-    };
+    let p = disk::plain(path.trim().trim_matches('`'));
+    let inside = disk::names(place).iter().find_map(|d| disk::below(&p, d).map(String::from));
+    let p = inside.unwrap_or_else(|| p.trim_start_matches("./").to_string());
     files.get_key_value(&p).map(|(k, _)| k.clone())
 }
 

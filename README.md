@@ -50,4 +50,4 @@ Every change to `main` is tested on Windows, macOS and Linux and becomes a relea
 
 Want to change something? [Working on Trio](plugin/docs/DEVELOP.md) says where things are and how to check them.
 
-Apache-2.0. Icons: Tabler, MIT, licence included with the plugin. Speech: whisper.cpp and OpenAI's Whisper model, MIT, likewise.
+Apache-2.0. Icons: Tabler, MIT, licence included with the plugin. Speech: whisper.cpp and OpenAI's Whisper model, MIT, likewise. Saved states: libgit2, GPL 2 with an exception that lets any program link it, likewise.

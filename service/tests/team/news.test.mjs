@@ -38,4 +38,18 @@ await test(async () => {
   await settled(chat);
   const d = await old.differs();
   check('put together it is the whole chat', !d, d);
+
+  // ---- A window that only lists a chat does not wake it.
+  await stop();
+  await start();
+  const listed = await op('get', { chat, after: 0, part: 0, still: true });
+  check('it knows the chat, and that its lines are to come', listed.chat.title && !listed.lines.length && listed.rev === 0, listed.rev);
+  const opened = await op('get', { chat, after: listed.rev, part: listed.part, still: false });
+  check('opened, it has all of them', opened.lines.length > 5, opened.lines.length);
+  const n = opened.lines.length;
+  await op('say', { chat, text: 'WRITE c.txt three' });
+  await settled(chat);
+  const all = (await op('get', { chat, after: 0 })).lines;
+  const ids = all.map((l) => l.seat + l.n);
+  check('and new ones come after them', all.length > n && new Set(ids).size === ids.length, [n, all.length]);
 });

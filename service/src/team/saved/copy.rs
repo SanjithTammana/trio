@@ -2,6 +2,7 @@
 
 use crate::git::gitwatch::git_result;
 use crate::team::hub::Hub;
+use crate::team::saved::carry::Carried;
 use crate::team::saved::changes::{ONE, all, count, same_lines};
 use crate::team::saved::snap::{File, Snap};
 use crate::team::store::Copy;
@@ -40,7 +41,7 @@ pub(crate) fn cut(cwd: &str, chat: &str, seat: Option<&str>) -> Result<(Copy, St
     if open > 0 {
         note += &format!(" {} you have not committed {} not in it.", count(open), if open == 1 { "is" } else { "are" });
     }
-    Ok((Copy { repo, path: w.path.display().to_string(), work, branch: w.branch, base, owed: Vec::new(), half: None }, note))
+    Ok((Copy { repo, path: w.path.display().to_string(), work, branch: w.branch, base, owed: Vec::new(), step: None }, note))
 }
 
 /// Take links out of a folder that is about to go, so that nothing behind one goes with it.
@@ -64,9 +65,10 @@ pub(crate) fn discard(c: &Copy) -> Result<(), String> {
         return Err(format!("{} is not one of Trio's copies", c.path));
     }
     if path.exists() {
-        unlink(path).map_err(|e| format!("The copy stays at {}: {e}", c.path))?;
-        git_result(Path::new(&c.repo), &["worktree", "remove", "--force", &c.path])?;
+        // Not Git: what it cannot take away whole it does not know any more afterwards, so it cannot try again.
+        unlink(path).and_then(|()| std::fs::remove_dir_all(path)).map_err(|e| format!("The copy stays at {}: {e}", c.path))?;
     }
+    let _ = git_result(Path::new(&c.repo), &["worktree", "remove", "--force", &c.path]);
     // Its branch goes only when nothing on it would be lost.
     let _ = git_result(Path::new(&c.repo), &["branch", "-d", &c.branch]);
     if let Some(d) = path.parent() {
@@ -76,7 +78,7 @@ pub(crate) fn discard(c: &Copy) -> Result<(), String> {
     Ok(())
 }
 
-/// The same, when an agent that was just ended may still hold a file for a moment.
+/// The same, when an agent that was just ended may still hold a file for a moment. What stays all the same goes with the next `tidy`.
 pub(crate) fn discard_soon(c: &Copy) -> Result<(), String> {
     for _ in 0..20 {
         if discard(c).is_ok() {
@@ -122,12 +124,10 @@ impl Hub {
         let c = self.chat(chat).ok_or("That chat is gone")?;
         let copy = c.copy.as_ref().ok_or("This chat has no copy")?;
         let snap = Snap::of(&c.cwd, &c.cwd)?;
-        let before = snap.save()?;
-        let stuck = snap.carry(&copy.base, state, &all(&files))?;
-        if !stuck.is_empty() {
-            return Err(same_lines(&stuck, "in your project too"));
-        }
-        let after = snap.save()?;
+        let (before, after) = match snap.carry(&copy.base, state, &all(&files))? {
+            Carried::To(before, after) => (before, after),
+            Carried::Stuck(files) => return Err(same_lines(&files, "in your project too")),
+        };
         let done = snap.changed(&before, &after)?;
         self.with(chat, |r| {
             if let Some(x) = r.chat.copy.as_mut() {

@@ -13,7 +13,7 @@ const DAY: Duration = Duration::from_secs(24 * 3600);
 /// A chat you removed can be brought back by hand for this long.
 const REMOVED: Duration = Duration::from_secs(30 * 24 * 3600);
 
-fn older(p: &Path, than: Duration) -> bool {
+pub(crate) fn older(p: &Path, than: Duration) -> bool {
     std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e > than)
 }
 

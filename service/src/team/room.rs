@@ -75,6 +75,9 @@ pub(crate) struct Room {
     pub(crate) chat: Chat,
     pub(crate) desks: HashMap<String, Desk>,
     pub(crate) rev: u64,
+    /// Its lines are only on the disk (`rooms`), and when somebody last asked for it.
+    pub(crate) asleep: bool,
+    pub(crate) asked: Instant,
     pub(crate) alone: u32,
     /// Open questions: the agent and its request, and what allows and refuses it.
     pub(crate) open: HashMap<String, Open>,
@@ -88,18 +91,15 @@ pub(crate) struct Room {
 }
 
 impl Room {
-    pub(crate) fn new(chat: Chat, lines: Vec<Line>) -> Self {
-        let mut desks: HashMap<String, Desk> = chat.seats.iter().map(|s| (s.handle.clone(), Desk::default())).collect();
-        let mut rev = 0;
-        for mut l in lines {
-            rev += 1;
-            l.rev = rev;
-            desks.entry(l.seat.clone()).or_default().lines.push(l);
-        }
+    /// A new chat has no lines. Of one that was there before they are on the disk: it is asleep.
+    pub(crate) fn new(chat: Chat, asleep: bool) -> Self {
+        let desks = chat.seats.iter().map(|s| (s.handle.clone(), Desk::default())).collect();
         Self {
             chat,
             desks,
-            rev,
+            rev: 0,
+            asleep,
+            asked: Instant::now(),
             alone: 0,
             open: HashMap::new(),
             wrapping: 0,

@@ -13,9 +13,6 @@ const UNREACHABLE_MIN: i64 = 5;
 pub struct Stop {
     pub until: i64,
     pub reason: String,
-    /// Only this agent's model is out (its server answers, but does not serve it): agents on
-    /// other models of the same server stay in. Otherwise the whole account is out.
-    pub model_only: bool,
 }
 
 /// A usage-limit stop from a failed run's text, if it names one. The reset time is read from
@@ -23,10 +20,6 @@ pub struct Stop {
 /// lasts COOLDOWN_MIN minutes.
 pub fn limit_stop(text: &str, now: DateTime<Local>) -> Option<Stop> {
     let lower = text.to_ascii_lowercase();
-    // The preflight's own verdict comes first: a model id can contain quota words.
-    if lower.contains(MODEL_NOT_SERVED) {
-        return unreachable(text, &lower, now);
-    }
     let hit = lower.contains("usage limit") || (lower.contains("hit your") && lower.contains("limit")) || lower.contains("limit reached") || lower.contains("rate_limit_exceeded") || lower.contains("rate limit exceeded") || lower.contains("quota exceeded") || lower.contains("resource_exhausted") || lower.contains("resource has been exhausted")
         // Out of paid credit (OpenAI-compatible servers: Ollama Cloud's 402, OpenAI's insufficient_quota, OpenRouter).
         || lower.contains("usage credits")
@@ -45,12 +38,8 @@ pub fn limit_stop(text: &str, now: DateTime<Local>) -> Option<Stop> {
     Some(Stop {
         until,
         reason: if reset.is_some() { reason } else { format!("{reason} (no reset time given; retry in {COOLDOWN_MIN} min)") },
-        model_only: false,
     })
 }
-
-/// What `local::preflight` says when the server answers without the agent's model.
-pub const MODEL_NOT_SERVED: &str = "does not serve model ";
 
 /// A run that failed because its model server took no connection (a local server that is not
 /// running, a network that is down): out for UNREACHABLE_MIN, then tried again.
@@ -59,26 +48,11 @@ fn unreachable(text: &str, lower: &str, now: DateTime<Local>) -> Option<Stop> {
     if !hit {
         return None;
     }
-    // The server answered but does not serve this model (`local::preflight`): only the model
-    // is out, not every agent on the server.
-    if lower.contains(MODEL_NOT_SERVED) {
-        let name = text
-            .lines()
-            .find_map(|l| l.split_once(MODEL_NOT_SERVED).map(|(_, n)| n.split_whitespace().next().unwrap_or("").to_string()))
-            .unwrap_or_default();
-        let name: String = name.chars().take(80).collect();
-        return Some(Stop {
-            until: now.timestamp() + UNREACHABLE_MIN * 60,
-            reason: format!("its server does not serve {name} now (retry in {UNREACHABLE_MIN} min)"),
-            model_only: true,
-        });
-    }
     let line = text.lines().find(|l| ["refused", "connect"].iter().any(|k| l.to_ascii_lowercase().contains(k))).unwrap_or(text).trim();
     let line: String = line.chars().take(80).collect();
     Some(Stop {
         until: now.timestamp() + UNREACHABLE_MIN * 60,
         reason: format!("its model server did not answer: {line} (retry in {UNREACHABLE_MIN} min)"),
-        model_only: false,
     })
 }
 
@@ -209,12 +183,6 @@ mod tests {
         assert_eq!(s.until, now.timestamp() + 3600);
         assert!(limit_stop("Error 429: insufficient_quota", now).is_some());
         // A local server that is not running: out for a few minutes, not an hour.
-        let m = limit_stop(
-            "Cannot connect to API: the local server on 127.0.0.1:8000 (trio-x) does not serve model rate_limit_exceeded-7b now",
-            now,
-        )
-        .unwrap();
-        assert!(m.model_only, "a model id with quota words is still only that model: {m:?}");
         let s = limit_stop("session/prompt: Internal error (Cannot connect to API: connect ECONNREFUSED 127.0.0.1:11434)", now).unwrap();
         assert_eq!(s.until, now.timestamp() + 300);
         assert!(s.reason.starts_with("its model server did not answer"), "{}", s.reason);

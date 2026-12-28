@@ -1,14 +1,14 @@
 //! Which agents of the registry are on this computer already.
 
 use crate::agents::registry::*;
+use crate::base::programs::which;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// An ACP agent whose own command is installed on this machine: found by matching the registry
 /// against PATH, so nothing is downloaded and no one has to type the command. Finding one never
 /// runs it: a name on PATH can belong to an unrelated program (`goose` is also a database
-/// migration tool), so it is started only when the person adds it, by `trio bind`, which checks
-/// it speaks ACP and can keep a session.
+/// migration tool), so it is started only when the person adds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub id: String,
@@ -50,7 +50,7 @@ pub(super) fn installed_in(registry: &Value, find: &dyn Fn(&str) -> Option<PathB
 
 /// The entry's own command, if it is installed: a download's command on PATH, or an npm package
 /// installed globally (its command on PATH *and* the package beside it, so a different program
-/// that happens to share the name is never taken for it). uvx agents are left to `--agent`.
+/// that happens to share the name is never taken for it). uvx agents are not looked for.
 pub(super) fn local(entry: &Value, which: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Found> {
     let id = entry.get("id").and_then(Value::as_str)?.to_string();
     let name = entry.get("name").and_then(Value::as_str).unwrap_or(&id).to_string();

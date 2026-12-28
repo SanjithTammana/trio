@@ -16,7 +16,10 @@ use std::sync::Arc;
 
 pub(crate) fn look(m: &Value, hub: &Arc<Hub>) -> Result<Look, String> {
     let chat = m["chat"].as_str().ok_or("chat is missing")?;
-    hub.look(chat, m["after"].as_u64().unwrap_or(0)).ok_or_else(|| "That chat is gone".into())
+    let after = m["after"].as_u64().unwrap_or(0);
+    // A window that only lists the chat does not wake it. It gets the lines when it asks for them.
+    let l = if m["still"] == true { hub.glance(chat, after) } else { hub.look(chat, after) };
+    l.ok_or_else(|| "That chat is gone".into())
 }
 
 pub(crate) fn shown(l: &Look, chat: Value) -> Value {

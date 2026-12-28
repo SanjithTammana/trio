@@ -1,14 +1,13 @@
 package trio.panel.ui.list
 
-import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.*
 import com.intellij.openapi.project.DumbAwareAction
-import com.intellij.openapi.ui.popup.JBPopupFactory
 import java.awt.event.*
 import javax.swing.*
 import trio.panel.Room
 import trio.panel.data.*
 import trio.panel.ui.key
+import trio.panel.ui.menu
 import trio.panel.ui.words
 
 internal fun act(name: String, run: () -> Unit) =
@@ -50,28 +49,22 @@ object Adding {
 
     /** Who could take the place of [seat]. */
     fun other(room: Room, seat: String, at: JComponent) =
-        JBPopupFactory.getInstance()
-            .createActionGroupPopup(
-                "Go On With",
-                DefaultActionGroup(
-                    agentActions(
-                        room.source.agents.filter { it.name != room.source.state().seats.firstOrNull { s -> s.handle == seat }?.provider },
-                    ) {
-                        room.source.switch(seat, it)
-                    },
-                ),
-                DataManager.getInstance().getDataContext(at),
-                JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
-                false,
-            )
+        menu(
+            at,
+            "Go On With",
+            DefaultActionGroup(
+                agentActions(
+                    room.source.agents.filter { it.name != room.source.state().seats.firstOrNull { s -> s.handle == seat }?.provider },
+                ) {
+                    room.source.switch(seat, it)
+                },
+            ),
+        )
 
     fun popup(room: Room, under: Seat?, at: JComponent, then: (String, String?) -> Unit) =
-        JBPopupFactory.getInstance()
-            .createActionGroupPopup(
-                if (under == null) "Add to This Chat" else words("Add Below ${under.name}"),
-                DefaultActionGroup(actions(room, under, then)),
-                DataManager.getInstance().getDataContext(at),
-                JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
-                false,
-            )
+        menu(
+            at,
+            if (under == null) "Add to This Chat" else words("Add Below ${under.name}"),
+            DefaultActionGroup(actions(room, under, then)),
+        )
 }

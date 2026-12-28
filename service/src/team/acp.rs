@@ -154,7 +154,10 @@ impl Acp {
     }
 
     fn call(&self, method: &str, params: Value, wait: Option<Duration>) -> Result<Value, String> {
-        let rx = self.ask(method, params)?;
+        self.answer(&self.ask(method, params)?, wait)
+    }
+
+    fn answer(&self, rx: &Receiver<Value>, wait: Option<Duration>) -> Result<Value, String> {
         let m = match wait {
             Some(w) => rx.recv_timeout(w).map_err(|e| {
                 if e == RecvTimeoutError::Timeout { format!("{} did not answer in {} s", self.name, w.as_secs()) } else { self.gone() }
@@ -299,13 +302,21 @@ impl Acp {
 }
 
 impl Agent for Acp {
+    fn resumes(&self) -> bool {
+        self.can.lock().unwrap()["sessionCapabilities"].get("resume").is_some_and(|r| !r.is_null())
+    }
+
     fn session(self: Arc<Self>, earlier: Option<&str>, tools: Value, wanted: Option<&str>) -> Result<Session, String> {
         self.greet()?;
         self.open(earlier, &tools, wanted)
     }
 
-    fn prompt(&self, session: &str, text: &str) -> Result<String, String> {
-        let r = self.call("session/prompt", json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] }), None)?;
+    fn prompt(&self, session: &str, text: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+        let rx = self.ask("session/prompt", json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] }))?;
+        if stopped() {
+            self.cancel(session);
+        }
+        let r = self.answer(&rx, None)?;
         Ok(r["stopReason"].as_str().unwrap_or("end_turn").to_string())
     }
 

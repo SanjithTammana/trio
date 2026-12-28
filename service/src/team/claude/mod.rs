@@ -99,7 +99,7 @@ pub(crate) fn bare(s: &str) -> String {
 
 /// `claude` as the person installed it.
 pub fn program() -> Option<PathBuf> {
-    crate::agents::registry::which("claude")
+    crate::base::programs::which("claude")
 }
 
 impl Claude {
@@ -198,6 +198,10 @@ impl Claude {
 }
 
 impl Agent for Claude {
+    fn resumes(&self) -> bool {
+        true
+    }
+
     fn session(self: Arc<Self>, earlier: Option<&str>, tools: Value, wanted: Option<&str>) -> Result<Session, String> {
         let mode = match self.mode.as_str() {
             modes::READ => "plan",
@@ -254,15 +258,19 @@ impl Agent for Claude {
         Err(format!("{NAME} did not start"))
     }
 
-    fn prompt(&self, _: &str, text: &str) -> Result<String, String> {
+    fn prompt(&self, _: &str, text: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
         let clean: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
         let mut s = self.lock();
         if !std::mem::take(&mut s.begun) {
             s.ended = None;
             s.refuse = false;
             s.sent = Some(bare(&clean));
-            let draft = std::mem::take(&mut s.draft);
             drop(s);
+            if stopped() {
+                self.lock().sent = None;
+                return Ok("cancelled".into());
+            }
+            let draft = std::mem::take(&mut self.lock().draft);
             // What the person was writing is put aside; Claude Code brings it back afterwards.
             if draft {
                 self.type_in("\u{13}");
@@ -297,8 +305,12 @@ impl Agent for Claude {
             s.refuse = true;
             return;
         }
+        // In one that does nothing, Esc means something else.
+        let busy = s.busy;
         drop(s);
-        self.type_in("\u{1b}");
+        if busy {
+            self.type_in("\u{1b}");
+        }
     }
 
     fn reply(&self, id: &Value, outcome: Value) {

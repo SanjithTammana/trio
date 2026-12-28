@@ -133,11 +133,7 @@ pub fn serve() -> Result<(), String> {
     let _ = ME.set((me.port, me.token.clone()));
     let hub = Hub::open();
     // What agents print can hold secrets: nobody else on this computer may look.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", home.display()))?;
-    }
+    crate::base::programs::allow(&home, 0o700).map_err(|e| format!("{}: {e}", home.display()))?;
     let _ = std::fs::remove_file(home.join("service.json"));
     crate::base::sys::write_atomic(&home.join("service.json"), me.to_json().to_string().as_bytes()).map_err(|e| e.to_string())?;
     let doors = Arc::new(AtomicUsize::new(0));

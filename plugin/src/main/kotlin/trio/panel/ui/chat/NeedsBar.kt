@@ -1,6 +1,5 @@
 package trio.panel.ui.chat
 
-import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.popup.JBPopup
@@ -17,6 +16,7 @@ import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.Plain
 import trio.panel.ui.main
+import trio.panel.ui.menu
 import trio.panel.ui.px
 import trio.panel.ui.shown
 import trio.panel.ui.tip
@@ -191,13 +191,10 @@ private fun NeedsBar.more(ask: Ask): JComponent {
             val all = DefaultActionGroup()
             if (ask.always) all.add(DumbAwareAction.create("Always Allow This Command in This Chat") { host.source.allowAlways(ask.id) })
             all.add(DumbAwareAction.create("Reject and Say Why…") { Why.ask(at) { host.source.reject(ask.id, it) } })
-            JBPopupFactory.getInstance()
-                .createActionGroupPopup(
+            menu(
+                    at,
                     null,
                     all,
-                    DataManager.getInstance().getDataContext(at),
-                    JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
-                    false,
                 )
                 .showUnderneathOf(at)
         }

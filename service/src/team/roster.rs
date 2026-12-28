@@ -71,12 +71,12 @@ impl Hub {
             findings: Vec::new(),
             reviewed: None,
         };
-        let mut room = Room::new(chat, Vec::new());
+        let mut room = Room::new(chat, false);
         room.dirty = true;
         if let Some(n) = note {
             room.say(Some("trio"), None, &n);
         }
-        self.lock().rooms.insert(id.clone(), room);
+        self.lock().rooms.insert(room);
         self.tell(&id);
         Ok(id)
     }
@@ -203,8 +203,8 @@ impl Hub {
         }
         let Some(mut room) = ({
             let mut i = self.lock();
-            if let Some(r) = i.rooms.get(chat)
-                && i.held.iter().any(|h| crate::team::place::overlap(h, r.chat.place()))
+            if let Some(r) = i.rooms.peek(chat)
+                && i.held.iter().any(|h| crate::base::disk::overlap(h, r.chat.place()))
             {
                 return Err("Its files are being changed right now. Try again in a moment.".into());
             }

@@ -1,5 +1,6 @@
 //! What a step an agent reports is, in words a person can read before saying yes to it.
 
+use crate::base::disk;
 use crate::team::room::Room;
 use crate::team::store::short;
 use serde_json::Value;
@@ -68,34 +69,21 @@ pub(crate) fn both_ends(text: &str) -> String {
     format!("{start}\n… {} characters left out …\n{end}", all - START - END)
 }
 
-/// What a folder is called, the longer name first: on a Mac `/var` is `/private/var`, and an agent can name either.
-pub(crate) fn names(dir: &str) -> Vec<String> {
-    let real = cfg!(unix).then(|| std::fs::canonicalize(dir).ok()?.to_str().map(String::from)).flatten();
-    real.into_iter().filter(|r| r != dir).chain([dir.to_string()]).collect()
-}
-
 impl Room {
     /// Where a file of the seat's own copy is in the team's folder: the copy goes away, and nobody looks there.
     pub(crate) fn at_home(&self, seat: &str, path: &str) -> String {
-        let f = |s: &str| s.replace('\\', "/");
         if !self.apart(seat) {
             return path.to_string();
         }
-        let p = f(path);
-        let below = |own: &String| {
-            let own = f(own) + "/";
-            let same = p.get(..own.len()).is_some_and(|h| if cfg!(windows) { h.eq_ignore_ascii_case(&own) } else { h == own });
-            same.then(|| format!("{}/{}", self.chat.place(), &p[own.len()..]))
-        };
-        names(self.spot(seat)).iter().find_map(below).unwrap_or_else(|| path.to_string())
+        let p = disk::plain(path);
+        let there = |own: &String| disk::below(&p, own).map(|rest| format!("{}/{rest}", self.chat.place()));
+        disk::names(self.spot(seat)).iter().find_map(there).unwrap_or_else(|| path.to_string())
     }
 
     /// `path` as the person knows it: from the chat's folder.
     pub(crate) fn near(&self, path: &str) -> String {
-        let f = |s: &str| s.replace('\\', "/").trim_start_matches('/').to_string();
-        let (p, cwd) = (f(path), f(self.chat.place()));
-        let inside = p.get(..cwd.len()).filter(|h| if cfg!(windows) { h.eq_ignore_ascii_case(&cwd) } else { *h == cwd });
-        inside.map_or_else(|| p.clone(), |_| p[cwd.len()..].trim_start_matches('/').to_string())
+        let p = disk::plain(path);
+        disk::names(self.chat.place()).iter().find_map(|d| disk::below(&p, d).map(String::from)).unwrap_or(p)
     }
 
     /// One short line for a step. Agents name theirs in many ways, often with a whole path.

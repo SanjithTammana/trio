@@ -206,14 +206,14 @@ impl Room {
 impl Hub {
     pub fn team(&self, chat: &str) -> Result<String, String> {
         let i = self.lock();
-        let r = i.rooms.get(chat).ok_or("That chat is gone")?;
+        let r = i.rooms.peek(chat).ok_or("That chat is gone")?;
         let plan = r.chat.plans.last().filter(|p| p.runs()).map(|p| format!("\nThe plan under way: {}", p.words(&r.chat)));
         Ok(r.team() + &plan.unwrap_or_default())
     }
 
     /// The last things said, or the last steps of one seat, as an agent reads them.
     pub fn read(&self, chat: &str, seat: Option<&str>) -> Result<String, String> {
-        let i = self.lock();
+        let mut i = self.lock();
         let r = i.rooms.get(chat).ok_or("That chat is gone")?;
         let who = |h: &Option<String>, none: &str| h.as_deref().map_or(none.to_string(), |h| r.chat.name(h));
         let mut out: Vec<String> = match seat {

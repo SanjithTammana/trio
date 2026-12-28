@@ -20,6 +20,8 @@ const hook = (event, more = {}) =>
   });
 // Like the real one, it drops what is typed right after it was interrupted.
 let deaf = 0;
+/** As in the real one, what is sent while it works waits until it has finished. */
+const waiting = [];
 let busy = false,
   stopped = false,
   n = 0;
@@ -37,6 +39,10 @@ const tool = async (name, input, run) => {
   return true;
 };
 async function turn(text) {
+  await one(text);
+  if (waiting.length) turn(waiting.shift());
+}
+async function one(text) {
   busy = true;
   stopped = false;
   if ((await hook('UserPromptSubmit', { prompt: text })).decision === 'block') {
@@ -106,7 +112,8 @@ process.stdin.on('data', (d) => {
     if (d[i] === '\r' && !paste) {
       const t = line;
       line = '';
-      if (t.trim() && !busy) turn(t.includes('\n') ? '\n\n<pasted_content id="859a">\n' + t + '\n</pasted_content>' : t);
+      const text = t.includes('\n') ? '\n\n<pasted_content id="859a">\n' + t + '\n</pasted_content>' : t;
+      if (t.trim()) busy ? waiting.push(text) : turn(text);
       continue;
     }
     line += d[i] === '\r' ? '\n' : d[i];

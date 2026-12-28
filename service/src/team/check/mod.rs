@@ -101,6 +101,10 @@ fn keep(project: &str, w: &Wish) -> Result<(), String> {
 pub(crate) struct Checking(Option<Arc<Run>>);
 
 impl Checking {
+    pub(crate) fn on(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(crate) fn stop(&self) {
         if let Some(r) = &self.0 {
             r.stop();
@@ -210,7 +214,7 @@ impl Hub {
         self.lock()
             .rooms
             .values()
-            .any(|r| crate::team::place::overlap(dir, r.chat.place()) && (r.writes_here() || r.chat.changes.iter().any(|c| c.at >= from)))
+            .any(|r| crate::base::disk::overlap(dir, r.chat.place()) && (r.writes_here() || r.chat.changes.iter().any(|c| c.at >= from)))
     }
 
     /// There is a new card: test it when the person wants that always, or had a failure fixed.

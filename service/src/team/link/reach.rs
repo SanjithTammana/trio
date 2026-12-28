@@ -56,33 +56,7 @@ fn start(exe: &std::path::Path) -> Result<(), String> {
         }
         c
     };
-    #[cfg(windows)]
-    {
-        use std::os::windows::{io::AsRawHandle, process::CommandExt};
-        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-        // Windows hands every inheritable handle to a child, our own pipes included. Whoever reads
-        // them would wait for the service to end.
-        for h in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
-            // SAFETY: changes a flag of this process's own standard handles; a missing one just fails.
-            unsafe {
-                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
-            }
-        }
-        const NO_WINDOW: u32 = 0x0800_0000;
-        const LEAVE_JOB: u32 = 0x0100_0000;
-        // Not every job lets a process leave it; then the service lives as long as that window.
-        command()
-            .creation_flags(NO_WINDOW | LEAVE_JOB)
-            .spawn()
-            .or_else(|_| command().creation_flags(NO_WINDOW).spawn())
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command().process_group(0).spawn().map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    crate::base::programs::leave(command).map_err(|e| e.to_string())
 }
 
 /// `trio acp`: carry an editor's ACP between its pipes and the service.

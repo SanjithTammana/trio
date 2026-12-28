@@ -2,9 +2,9 @@
 //! such a turn too. Somebody else can have changed something meanwhile, the person above all: only what the
 //! agent's own steps say it wrote is held against it.
 
+use crate::base::disk::overlap;
 use crate::team::hub::Hub;
 use crate::team::modes;
-use crate::team::place::overlap;
 use crate::team::room::Room;
 use crate::team::saved::changes::LISTED;
 use crate::team::saved::snap::{File, Snap};
@@ -31,8 +31,8 @@ impl Guard {
             return;
         }
         let Ok((after, files)) = self.snap.save().and_then(|t| self.snap.changed(&self.before, &t).map(|f| (t, f))) else { return };
-        let same = |a: &str, b: &str| if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b };
-        let files: Vec<File> = files.into_iter().filter(|f| wrote.iter().any(|w| same(w, &f.path))).collect();
+        let at = self.snap.dir.to_string_lossy();
+        let files: Vec<File> = files.into_iter().filter(|f| wrote.iter().any(|w| crate::base::disk::same_name(&at, w, &f.path))).collect();
         if files.is_empty() {
             return;
         }
@@ -76,7 +76,7 @@ impl Hub {
     /// Whether anybody but this seat changes files in the same folder, or did since `from`.
     fn others_wrote(&self, chat: &str, seat: &str, from: i64) -> bool {
         let i = self.lock();
-        let Some(place) = i.rooms.get(chat).map(|r| r.chat.place().to_string()) else { return false };
+        let Some(place) = i.rooms.peek(chat).map(|r| r.chat.place().to_string()) else { return false };
         i.rooms.values().filter(|r| r.chat.id == chat || overlap(r.chat.place(), &place)).any(|r| {
             let me = |h: &str| r.chat.id == chat && h == seat;
             let writes = |h: &str| r.chat.seat(h).is_some_and(|s| s.mode != modes::READ);

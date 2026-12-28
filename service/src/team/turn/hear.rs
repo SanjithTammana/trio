@@ -44,7 +44,7 @@ impl Ears for SeatEars {
                 if fresh && !r.apart(&self.seat) && r.chat.seat(&self.seat).is_some_and(|s| s.mode != crate::team::modes::READ) {
                     let other = r.writer(&self.seat).and_then(|h| r.chat.seat(h)).map(|s| s.name.clone());
                     let other = other.or_else(|| {
-                        others.iter().find(|o| crate::team::place::overlap(&o.1, r.chat.place())).map(|o| format!("the chat \"{}\"", o.0))
+                        others.iter().find(|o| crate::base::disk::overlap(&o.1, r.chat.place())).map(|o| format!("the chat \"{}\"", o.0))
                     });
                     if let Some(o) = other {
                         r.say(
