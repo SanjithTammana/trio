@@ -17,7 +17,7 @@ export const BAD = `node ${pretend}/bad-agent.mjs`;
 const name = path.basename(process.argv[1], '.test.mjs');
 export const home = fs.mkdtempSync(path.join(os.tmpdir(), `trio-${name}-`));
 // If this test is cut off, its service notices that nobody is there and ends too.
-Object.assign(process.env, { TRIO_HOME: home, TRIO_UNUSED_SECONDS: '20', CLAUDE_CONFIG_DIR: path.join(home, 'none') });
+Object.assign(process.env, { TRIO_HOME: home, TRIO_UNUSED_SECONDS: '20', TRIO_STRICT: '1', CLAUDE_CONFIG_DIR: path.join(home, 'none') });
 
 /** Nothing of yours can be found from here: no agent, no sign-in, no settings. Where Trio picks an agent itself, it finds a pretend one. */
 for (const k of ['USERPROFILE', 'HOME', 'LOCALAPPDATA', 'APPDATA']) process.env[k] = home;
@@ -108,7 +108,7 @@ export async function stop({ hard = false } = {}) {
     !(await wait(
       () =>
         Promise.race([
-          op('quit').then(
+          op('quit', { for: '999.0.0' }).then(
             () => true,
             (e) => !e.message.includes('working'),
           ),
@@ -146,7 +146,7 @@ export async function test(run, { before = () => {} } = {}) {
     check('it ran to its end', false, e.stack);
   }
   await stop().catch(() => server?.kill('SIGKILL'));
-  const crashed = printed.split('\n').filter((l) => /panicked|stuck at/.test(l));
+  const crashed = printed.split('\n').filter((l) => /panicked|stuck at|held up/.test(l));
   check('nothing crashed inside', !crashed.length, crashed);
   if (failed) console.log('kept', home);
   else

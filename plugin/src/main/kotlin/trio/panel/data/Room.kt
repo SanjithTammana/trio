@@ -155,7 +155,11 @@ interface RoomSource : Desk {
 data class Changed(val path: String, val how: String, val add: Int?, val del: Int?)
 
 /** What one turn changed in the files. [seat] is "you" for work you put into the project. */
-data class Change(val id: String, val seat: String, val at: Instant, val files: List<Changed>, val undone: Set<String>)
+data class Change(val id: String, val seat: String, val at: Instant, val files: List<Changed>, val undone: Set<String>) {
+    /** Some of it is still there. */
+    val stands
+        get() = undone.size < files.size
+}
 
 /** A command that ran tests. [ok] is null when it did not end; [old]: files changed after it. */
 data class Tested(val command: String, val seat: String, val ok: Boolean?, val old: Boolean)
@@ -238,6 +242,8 @@ data class RoomState(
     val side: Boolean = false,
     val issues: List<Issue> = emptyList(),
     val pull: Pull? = null,
+    /** Why the chat cannot be written to the disk right now. It is tried again and again. */
+    val unsaved: String? = null,
 ) {
     /** Whether [s] changes files in a copy of its own. Its work comes into the project when its turn ends. */
     fun apart(s: Seat) = side && !s.lead && s.mode != "read"

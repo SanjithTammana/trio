@@ -1,73 +1,12 @@
 //! One chat while it is open: who works, what waits, and what is written down about it.
 
+use crate::team::desk::{Desk, Note};
 use crate::team::seat::Agent;
 use crate::team::store::{self, Chat, End, Line, Say, Task, Trouble, clip, now, short};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
-
-/// Something waiting for a seat: from the person (None) or a teammate, and the task it is listed as.
-pub(crate) struct Note {
-    pub(crate) from: Option<String>,
-    pub(crate) text: String,
-    /// True when the sender gave work and expects the result back.
-    pub(crate) work: bool,
-    pub(crate) task: String,
-    /// The message of the person it came from.
-    pub(crate) say: Option<String>,
-}
-
-#[derive(Default)]
-pub(crate) struct Desk {
-    pub(crate) agent: Option<Arc<dyn Agent>>,
-    /// Its session has not been told yet who it is.
-    pub(crate) unbriefed: bool,
-    /// Its mode was changed while it worked: start it anew for the next turn.
-    pub(crate) renew: bool,
-    pub(crate) queue: VecDeque<Note>,
-    pub(crate) working: bool,
-    /// This turn began with leave to change files.
-    pub(crate) writes: bool,
-    /// It is in a copy of its own (`saved/side`).
-    pub(crate) apart: bool,
-    pub(crate) stopping: bool,
-    /// Its turn was ended only so that it reads something else first.
-    pub(crate) redirected: bool,
-    pub(crate) lines: Vec<Line>,
-    pub(crate) used: Option<Instant>,
-    /// Out of usage until then (epoch seconds); what waits for it is kept.
-    pub(crate) out: Option<i64>,
-    /// How this turn goes: failures that repeat, and whether the person was told.
-    pub(crate) trouble: crate::agents::trouble::Trouble,
-    /// What steps of this turn really are, by id, where their line does not say it all: nobody says yes to
-    /// half a command, or to a nicer name for one. True when it is the command itself.
-    pub(crate) full: HashMap<String, (bool, String)>,
-    /// Steps of this turn that run in another folder than the team's.
-    pub(crate) away: BTreeSet<String>,
-    /// The files steps of this turn name, by id.
-    pub(crate) files: HashMap<String, BTreeSet<String>>,
-    pub(crate) told: bool,
-    /// Results in a row it gave without having done anything.
-    pub(crate) talk: u32,
-    /// Its agent just took over by itself and has not finished a turn yet.
-    pub(crate) stands: bool,
-    /// The files as they were when this turn began, while it may change them.
-    pub(crate) mark: Option<String>,
-    /// What it was shown to review in this turn.
-    pub(crate) seen: Option<crate::team::review::scope::Seen>,
-}
-
-impl Desk {
-    /// Its agent starts again before its next turn. The answer is one to end now.
-    pub(crate) fn start_anew(&mut self) -> Option<Arc<dyn Agent>> {
-        if self.working {
-            self.renew = true;
-            return None;
-        }
-        self.agent.take()
-    }
-}
 
 type Open = (Option<Arc<dyn Agent>>, Value, Value, Value);
 
@@ -85,6 +24,8 @@ pub(crate) struct Room {
     pub(crate) wrapping: u32,
     /// Seats whose copy is being put in order or taken away. Their next turn waits for that.
     pub(crate) tidying: BTreeSet<String>,
+    /// Seats whose agent from before is still ending. The next one begins after that.
+    pub(crate) ending: BTreeSet<String>,
     pub(crate) checking: crate::team::check::Checking,
     /// A reviewer is being added for a step.
     pub(crate) hiring: bool,
@@ -108,6 +49,7 @@ impl Room {
             open: HashMap::new(),
             wrapping: 0,
             tidying: BTreeSet::new(),
+            ending: BTreeSet::new(),
             checking: Default::default(),
             hiring: false,
             pull_seen: None,
@@ -149,6 +91,19 @@ impl Room {
         self.desks.iter().all(|(h, d)| !d.working && (d.queue.is_empty() || d.out.is_some() || self.held(h)))
             && self.open.is_empty()
             && self.wrapping == 0
+    }
+
+    /// The agent of a seat goes (`Hub::end`). Said in the same moment in which it is taken, so that no other can begin before it is gone.
+    pub(crate) fn leaves(&mut self, seat: &str, old: Option<Arc<dyn Agent>>) -> Option<(String, Arc<dyn Agent>)> {
+        let old = old?;
+        self.ending.insert(seat.into());
+        Some((seat.into(), old))
+    }
+
+    /// Its agent starts again before its next turn.
+    pub(crate) fn start_anew(&mut self, seat: &str) -> Option<(String, Arc<dyn Agent>)> {
+        let old = self.desks.get_mut(seat).and_then(Desk::start_anew);
+        self.leaves(seat, old)
     }
 
     /// The person said that it begins nothing now.

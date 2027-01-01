@@ -5,7 +5,7 @@ use crate::team::store;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct Offer {
@@ -72,7 +72,7 @@ impl Hub {
     }
 
     /// Give a seat another model, or with none the agent's own choice. From its next turn on; it remembers what was said.
-    pub fn model(&self, chat: &str, seat: &str, model: Option<&str>) -> Result<(), String> {
+    pub fn model(self: &Arc<Self>, chat: &str, seat: &str, model: Option<&str>) -> Result<(), String> {
         let agent = self.chat(chat).ok_or("That chat is gone")?.seat(seat).ok_or_else(|| format!("There is no {seat}"))?.agent.clone();
         let list = of(&agent);
         if let Some(m) = model
@@ -91,10 +91,10 @@ impl Hub {
                 s.on = None;
                 r.rev += 1;
                 r.touch();
-                Ok::<_, &str>(r.desks.get_mut(seat).and_then(|d| d.start_anew()))
+                Ok::<_, &str>(r.start_anew(seat))
             })
             .ok_or("That chat is gone")??;
-        ended.iter().for_each(|a| a.stop());
+        self.end(chat, ended.into_iter().collect());
         Ok(())
     }
 }

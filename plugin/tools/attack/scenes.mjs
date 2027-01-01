@@ -1,4 +1,5 @@
 // Every state of the window, for `node tools/attack.mjs --ide <folder> --pictures main`. A name that ends in "-" only leads somewhere, without a picture.
+import wires from './wires.mjs';
 import work from './work.mjs';
 
 const says = (t) => `until 40 ${t} | states`,
@@ -250,4 +251,4 @@ const hears = [
   ['a4-listening', `speech ${process.env.TRIO_SOUND}`, 'press Dictate', 'wait 1500'],
   ['a5-written', 'press Write it down', 'until 60 false | speaks', 'wait 300', `reads ${process.env.TRIO_SAYS}`],
 ];
-export default { main, crowd, bare, quick, speech, easy, reach, hears, ...work };
+export default { main, crowd, bare, quick, speech, easy, reach, hears, wires, ...work };

@@ -11,12 +11,16 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A program, started directly (no shell): its arguments reach it as given.
+#[track_caller]
 pub fn command(program: impl AsRef<OsStr>) -> Command {
+    crate::base::slow::begins("a program");
     Command::new(program)
 }
 
 /// `command`, with no console window on Windows (for background helpers the app starts).
+#[track_caller]
 pub fn hidden(program: impl AsRef<OsStr>) -> Command {
+    crate::base::slow::begins("a program");
     #[allow(unused_mut)]
     let mut c = Command::new(program);
     #[cfg(windows)]
@@ -62,6 +66,7 @@ pub fn write_atomic_open(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn write_whole(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+    crate::base::slow::writes("writing a file");
     let target = real_target(path);
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;

@@ -1,7 +1,8 @@
 //! What you do while an agent works: have it read what waits at once, take a message back, or say why not.
 
+use crate::team::desk::Note;
 use crate::team::hub::Hub;
-use crate::team::room::{Note, Room};
+use crate::team::room::Room;
 use crate::team::store::{End, short};
 use std::sync::Arc;
 

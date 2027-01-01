@@ -43,7 +43,9 @@ internal object WindowCommands : Commands {
                                 it.isEnabled &&
                                 (it.text == rest || it.toolTipText == rest || it.accessibleContext.accessibleName?.startsWith(rest) == true)
                         }
-                SwingUtilities.invokeLater { b.firstOrNull()?.doClick() }
+                // "Run" is the button of that name before it is the start of another one's.
+                val it = b.firstOrNull { it.text == rest || it.toolTipText == rest } ?: b.firstOrNull()
+                SwingUtilities.invokeLater { it?.doClick() }
                 "${b.size} found"
             }
             // A text that is there to be clicked.

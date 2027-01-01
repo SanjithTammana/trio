@@ -74,7 +74,7 @@ impl Hub {
         if on {
             copy::possible(&c.cwd)?;
         }
-        self.with(chat, |r| {
+        let ended = self.with(chat, |r| {
             r.chat.side = on;
             let text = if on {
                 "Teammates write side by side now: each has a copy of the project, and what it did goes in when its turn ends."
@@ -83,10 +83,12 @@ impl Hub {
             };
             r.say(Some("trio"), None, text);
             r.move_out()
-        })
-        .into_iter()
-        .flatten()
-        .for_each(|a| a.stop());
+        });
+        // Gone before their copies are looked at.
+        for (seat, a) in ended.into_iter().flatten() {
+            a.stop();
+            self.with(chat, |r| r.ending.remove(&seat));
+        }
         // First: what is in the copies goes in before anybody begins in the project itself.
         self.tidy(chat);
         self.go_on(chat);
@@ -217,7 +219,7 @@ impl Room {
     }
 
     /// Agents that would go on in another folder than the seat works in from now on. The answer are those to end now.
-    pub(crate) fn move_out(&mut self) -> Vec<Arc<dyn Agent>> {
+    pub(crate) fn move_out(&mut self) -> Vec<(String, Arc<dyn Agent>)> {
         let wrong: Vec<String> = self
             .chat
             .seats
@@ -225,7 +227,7 @@ impl Room {
             .filter(|s| s.session.is_some() && s.home.is_some() != self.chat.apart(&s.handle))
             .map(|s| s.handle.clone())
             .collect();
-        wrong.iter().filter_map(|h| self.desks.get_mut(h)?.start_anew()).collect()
+        wrong.iter().filter_map(|h| self.start_anew(h)).collect()
     }
 }
 

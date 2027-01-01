@@ -5,6 +5,8 @@ pub(crate) mod gate;
 mod kept;
 mod prove;
 mod run;
+#[cfg(test)]
+mod ways;
 
 pub use kept::{At, Plan, State, Step};
 
@@ -74,10 +76,99 @@ impl Room {
         Ok(())
     }
 
+    fn start_plan(&mut self, plan: Option<&str>) -> Result<(), String> {
+        let open: Vec<String> = self.chat.issues.iter().filter(|i| i.open()).map(|i| i.id.clone()).collect();
+        let p = self.plan(plan)?;
+        match p.state {
+            State::Proposed | State::Held => {}
+            State::Going => return Err("The plan is under way already.".to_string()),
+            State::Done => return Err("The plan is done.".into()),
+            State::Dropped => return Err("That plan was dropped.".into()),
+        }
+        let over = p.leave_out_closed(&open);
+        if p.steps.iter().all(|s| s.state == At::Skipped) {
+            return Err("Every step of it is left out.".into());
+        }
+        if p.state == State::Held && p.steps.iter().any(|s| s.state == At::Works) {
+            return Err("One of its steps is still ending. Try again in a moment.".into());
+        }
+        for s in p.steps.iter_mut().filter(|s| s.undone()) {
+            (s.state, s.task, s.rounds) = (At::Waits, None, 0);
+        }
+        let id = p.id.clone();
+        (p.state, p.paused) = (State::Going, false);
+        if !over.is_empty() {
+            self.say(Some("trio"), None, &format!("Left out, because its issue is closed: {}.", over.join("; ")));
+        }
+        // One plan at a time.
+        for old in self.chat.plans.iter().filter(|o| o.id != id && o.runs()).map(|o| o.id.clone()).collect::<Vec<_>>() {
+            self.drop_plan(&old);
+        }
+        self.afresh();
+        Ok(())
+    }
+
+    fn change_step(&mut self, plan: &str, step: usize, m: &Value) -> Result<(), String> {
+        let to = m["to"].as_str();
+        if let Some(to) = to.filter(|t| !t.is_empty() && self.chat.seat(t).is_none()) {
+            return Err(format!("There is no {to} on the team."));
+        }
+        let at = self.chat.plans.iter().position(|p| p.id == plan).ok_or("There is no such plan.")?;
+        let p = &self.chat.plans[at];
+        if matches!(p.state, State::Done | State::Dropped) {
+            return Err("That plan is over.".into());
+        }
+        let held = p.state == State::Held;
+        let open: Vec<String> = self.chat.issues.iter().filter(|i| i.open()).map(|i| i.id.clone()).collect();
+        let there = self.chat.plans[at].steps.get(step).is_some_and(|s| !self.chat.wrote(s).is_empty());
+        let s = self.chat.plans[at].steps.get_mut(step).ok_or("There is no such step.")?;
+        if m["pass"] == true {
+            if !there || !(s.state == At::Failed || held && matches!(s.state, At::Tests | At::Review)) {
+                return Err("There is nothing to take as it is.".into());
+            }
+            self.take_step((at, step));
+            return Ok(());
+        }
+        match s.state {
+            At::Tests | At::Review if !held => return Err("It is being tested or reviewed. Stop that first.".into()),
+            At::Works => return Err("Somebody works on it. Stop that first.".into()),
+            At::Done => return Err("It is done already.".into()),
+            _ => {}
+        }
+        if let Some(text) = m["text"].as_str() {
+            let text = text.trim();
+            if text.is_empty() {
+                return Err("Say what to do.".into());
+            }
+            s.text = text.chars().take(LONG).collect();
+        }
+        if let Some(to) = to {
+            s.seat = to.into();
+        }
+        s.review = m["review"].as_bool().unwrap_or(s.review);
+        match m["skip"].as_bool() {
+            Some(true) => {
+                s.state = At::Skipped;
+                let closes = s.closes.clone();
+                self.issues_left(&closes);
+            }
+            Some(false) if s.state == At::Skipped => {
+                (s.state, s.task, s.rounds) = (At::Waits, None, 0);
+                // You want it all the same. What it was for is over.
+                s.closes.retain(|c| open.contains(c));
+            }
+            _ => {}
+        }
+        self.rev += 1;
+        self.touch();
+        Ok(())
+    }
+
     /// Nothing more of it is handed out. What works now ends as usual, and answers the lead.
     fn drop_plan(&mut self, id: &str) {
         let Ok(p) = self.plan(Some(id)) else { return };
         p.state = State::Dropped;
+        let closes: Vec<String> = p.steps.iter().flat_map(|s| s.closes.clone()).collect();
         let tested = p.steps.iter().any(|s| s.state == At::Tests);
         let tasks: Vec<String> = p
             .steps
@@ -91,6 +182,7 @@ impl Room {
         if tested {
             self.checking.stop();
         }
+        self.issues_left(&closes);
         let waiting: Vec<String> = self
             .chat
             .tasks
@@ -116,33 +208,7 @@ impl Hub {
 
     /// The person's yes: start a plan, or go on with one that waits. What did not work is tried again.
     pub fn go(self: &Arc<Self>, chat: &str, plan: Option<&str>) -> Result<(), String> {
-        self.with(chat, |r| {
-            let p = r.plan(plan)?;
-            match p.state {
-                State::Proposed | State::Held => {}
-                State::Going => return Err("The plan is under way already.".to_string()),
-                State::Done => return Err("The plan is done.".into()),
-                State::Dropped => return Err("That plan was dropped.".into()),
-            }
-            if p.steps.iter().all(|s| s.state == At::Skipped) {
-                return Err("Every step of it is left out.".into());
-            }
-            if p.state == State::Held && p.steps.iter().any(|s| s.state == At::Works) {
-                return Err("One of its steps is still ending. Try again in a moment.".into());
-            }
-            for s in p.steps.iter_mut().filter(|s| s.undone()) {
-                (s.state, s.task, s.rounds) = (At::Waits, None, 0);
-            }
-            let id = p.id.clone();
-            (p.state, p.paused) = (State::Going, false);
-            // One plan at a time.
-            for old in r.chat.plans.iter().filter(|o| o.id != id && o.runs()).map(|o| o.id.clone()).collect::<Vec<_>>() {
-                r.drop_plan(&old);
-            }
-            r.afresh();
-            Ok(())
-        })
-        .ok_or("That chat is gone")??;
+        self.with(chat, |r| r.start_plan(plan)).ok_or("That chat is gone")??;
         self.go_on(chat);
         Ok(())
     }
@@ -167,52 +233,7 @@ impl Hub {
 
     /// Change one step that is not done: who does it, what to do, or leave it out.
     pub fn step(self: &Arc<Self>, chat: &str, plan: &str, step: usize, m: &Value) -> Result<(), String> {
-        self.with(chat, |r| {
-            let to = m["to"].as_str();
-            if let Some(to) = to.filter(|t| !t.is_empty() && r.chat.seat(t).is_none()) {
-                return Err(format!("There is no {to} on the team."));
-            }
-            let at = r.chat.plans.iter().position(|p| p.id == plan).ok_or("There is no such plan.")?;
-            let p = &mut r.chat.plans[at];
-            if matches!(p.state, State::Done | State::Dropped) {
-                return Err("That plan is over.".into());
-            }
-            let held = p.state == State::Held;
-            let s = p.steps.get_mut(step).ok_or("There is no such step.")?;
-            if m["pass"] == true {
-                if s.wrote.is_empty() || !(s.state == At::Failed || held && matches!(s.state, At::Tests | At::Review)) {
-                    return Err("There is nothing to take as it is.".into());
-                }
-                r.take_step((at, step));
-                return Ok(());
-            }
-            match s.state {
-                At::Tests | At::Review if !held => return Err("It is being tested or reviewed. Stop that first.".into()),
-                At::Works => return Err("Somebody works on it. Stop that first.".into()),
-                At::Done => return Err("It is done already.".into()),
-                _ => {}
-            }
-            if let Some(text) = m["text"].as_str() {
-                let text = text.trim();
-                if text.is_empty() {
-                    return Err("Say what to do.".into());
-                }
-                s.text = text.chars().take(LONG).collect();
-            }
-            if let Some(to) = to {
-                s.seat = to.into();
-            }
-            s.review = m["review"].as_bool().unwrap_or(s.review);
-            match m["skip"].as_bool() {
-                Some(true) => s.state = At::Skipped,
-                Some(false) if s.state == At::Skipped => s.state = At::Waits,
-                _ => {}
-            }
-            r.rev += 1;
-            r.touch();
-            Ok(())
-        })
-        .ok_or("That chat is gone")??;
+        self.with(chat, |r| r.change_step(plan, step, m)).ok_or("That chat is gone")??;
         self.go_on(chat);
         Ok(())
     }

@@ -2,6 +2,7 @@ package trio.panel.data
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.util.Disposer
 import java.time.Instant
 import javax.swing.Timer
@@ -16,6 +17,8 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
     /** The last answer. The next one says only what is different. */
     private var had: Answer? = null
     private var asking = false
+    /** That a chat cannot be read is said once. */
+    private var told = false
     private var again = false
     private var working = false
     /** What waits for the next answer. Whoever asks while one is on its way gets the one after it. */
@@ -75,7 +78,10 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
         val before = had
         val asked = arrayOf("chat" to id, "after" to (before?.rev ?: 0L), "part" to (before?.part ?: 0L), "still" to !opened)
         engine.ask("get", *asked).whenComplete { r, e ->
-            val read = r?.asJsonObject?.let { runCatching { answer(id, it, before) }.getOrNull() }
+            val read =
+                r?.asJsonObject?.let {
+                    runCatching { answer(id, it, before) }.onFailure { x -> logger<TeamRoom>().warn("An answer about $id", x) }.getOrNull()
+                }
             later {
                 asking = false
                 if (e != null && e.message?.contains("gone") == true) gone()
@@ -86,6 +92,14 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
                     shown = read.state.copy(seats = read.state.seats.map { it.copy(doing = doing(it.handle)) })
                     title = read.title
                     tell()
+                } else if (r != null) {
+                    // The next one is asked for whole. Can that not be read either, the person should know why nothing moves.
+                    had = null
+                    if (before != null) again = true
+                    else if (!told) {
+                        told = true
+                        trouble("This window cannot read the chat. Update Trio in this IDE, or restart it.")
+                    }
                 }
                 now.forEach { it() }
                 if (again) {

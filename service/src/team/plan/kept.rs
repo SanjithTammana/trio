@@ -150,6 +150,19 @@ impl Plan {
         matches!(self.state, State::Going | State::Held)
     }
 
+    /// Steps that were only there for issues that are closed by now. The answer is what is left out.
+    pub(super) fn leave_out_closed(&mut self, open: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for (i, s) in self.steps.iter_mut().enumerate().filter(|(_, s)| s.state == At::Waits && !s.closes.is_empty()) {
+            s.closes.retain(|c| open.contains(c));
+            if s.closes.is_empty() && s.wrote.is_empty() {
+                s.state = At::Skipped;
+                out.push(format!("step {}, {}", i + 1, short(&s.text, 80)));
+            }
+        }
+        out
+    }
+
     pub(super) fn over(&self, step: usize) -> bool {
         matches!(self.steps[step].state, At::Done | At::Skipped)
     }

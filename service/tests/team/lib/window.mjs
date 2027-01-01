@@ -18,7 +18,7 @@ export class Window {
       this.lists[l].length = Math.min(this.lists[l].length, n.size);
       n.at.forEach((at, i) => (this.lists[l][at] = n.items[i]));
     }
-    for (const l of r.lines) this.lines.set(l.seat + l.n, l);
+    for (const l of r.lines) this.lines.set(`${l.seat} ${l.n}`, l);
     Object.assign(this, { part: r.part, rev: r.rev, has: r.chat });
   }
 
@@ -33,7 +33,7 @@ export class Window {
       for (const l of Object.keys(this.lists)) if (!same(all.chat[l], this.lists[l])) return [l, all.chat[l].at(-1), this.lists[l].at(-1)];
       for (const k of Object.keys(all.chat))
         if (!(k in this.lists) && k !== 'updated' && !same(all.chat[k], this.has[k])) return [k, all.chat[k], this.has[k]];
-      return all.lines.find((l) => !same(l, this.lines.get(l.seat + l.n))) ?? null;
+      return all.lines.find((l) => !same(l, this.lines.get(`${l.seat} ${l.n}`))) ?? null;
     }
     return null;
   }

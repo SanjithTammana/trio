@@ -48,7 +48,7 @@ impl Hub {
             match i.rooms.get(chat).and_then(|r| r.chat.asks.iter().find(|a| a.id == id)) {
                 None => return Err("That chat is gone".into()),
                 Some(a) if a.answered.is_some() => return Ok(a.allowed == Some(true)),
-                Some(_) => i = self.turned.wait(i).unwrap_or_else(|e| e.into_inner()),
+                Some(_) => i = self.until_changed(i),
             }
         }
     }

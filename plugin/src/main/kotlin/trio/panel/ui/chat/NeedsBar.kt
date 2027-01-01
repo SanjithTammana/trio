@@ -82,7 +82,7 @@ class NeedsBar(internal val host: Host) : JPanel(BorderLayout()) {
         val name = if (s.seats.size > 1) "Group chat" else "Chat"
         // Not while they still work: the card is in the chat, and there is nothing to hurry for.
         val plan = s.plan?.takeIf { it.waits && s.settled }
-        val now = listOf(name, plan?.id, plan?.state, first?.id, open.map { it.id }, seat?.name, look?.name, look?.handle)
+        val now = listOf(name, plan?.id, plan?.state, first?.id, open.map { it.id }, seat?.name, look?.name, look?.handle, s.unsaved)
         if (now == drawn) return
         // What was answered elsewhere cannot be answered here any more.
         if (open.none { it.id == whole?.first }) closeWhole()
@@ -92,7 +92,7 @@ class NeedsBar(internal val host: Host) : JPanel(BorderLayout()) {
         row.removeAll()
         row.gives = null
         var next: JComponent? = null
-        hot = first != null || look != null || plan != null
+        hot = first != null || look != null || plan != null || s.unsaved != null
         border = JBUI.Borders.empty(3, 12)
         fun add(c: JComponent) = row.add(c)
         fun needs() =
@@ -102,7 +102,16 @@ class NeedsBar(internal val host: Host) : JPanel(BorderLayout()) {
                     foreground = Look.ask
                 },
             )
-        if (first == null && look != null) {
+        if (first == null && s.unsaved != null) {
+            needs()
+            add(
+                // The reason comes last, after the file it is about.
+                Plain("This chat cannot be saved, Trio keeps trying: " + s.unsaved.substringAfterLast(": ")).apply {
+                    toolTipText = tip(s.unsaved)
+                    row.gives = this
+                },
+            )
+        } else if (first == null && look != null) {
             needs()
             add(Plain("${look.name} waits for you in its terminal"))
             add(

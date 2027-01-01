@@ -7,5 +7,6 @@ pub(crate) mod paths;
 pub(crate) mod proctree;
 pub(crate) mod programs;
 pub(crate) mod sha;
+pub(crate) mod slow;
 pub(crate) mod sys;
 pub(crate) mod text;

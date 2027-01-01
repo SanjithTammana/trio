@@ -1,8 +1,9 @@
 //! What an agent is told: who it is and who works with it, how to write here, what is new since its
 //! last turn, and what a seat was doing when another agent takes it over.
 
+use crate::team::desk::Note;
 use crate::team::hub::Hub;
-use crate::team::room::{Note, Room};
+use crate::team::room::Room;
 use crate::team::store::{LEAD, short};
 
 impl Room {

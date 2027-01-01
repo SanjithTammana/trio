@@ -78,11 +78,13 @@ impl Hub {
                 {
                     return Err(format!("There is no {s}"));
                 }
+                let mut anew = Vec::new();
                 for s in r.chat.seats.iter_mut().filter(|s| seat.is_none_or(|x| x == s.handle) && s.mode != mode) {
                     s.mode = mode.into();
                     s.own = None;
-                    ended.extend(r.desks.get_mut(&s.handle).and_then(|d| d.start_anew()));
+                    anew.push(s.handle.clone());
                 }
+                ended.extend(anew.iter().filter_map(|h| r.start_anew(h)));
                 // What it asked for before is not given any more.
                 if mode == READ {
                     let open: Vec<String> = r
@@ -102,7 +104,7 @@ impl Hub {
                 Ok(r.waiting())
             })
             .ok_or("That chat is gone")??;
-        ended.iter().for_each(|a| a.stop());
+        self.end(chat, ended);
         // Who only reads needs no copy any more.
         self.tidy(chat);
         wake.iter().for_each(|h| self.pump(chat, h));

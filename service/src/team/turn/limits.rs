@@ -2,8 +2,9 @@
 //! usage is back, or as soon as another agent takes the seat. And what the person allows the team to
 //! do by itself: so many turns, so many dollars. That pauses it between turns, never within one.
 
+use crate::team::desk::Note;
 use crate::team::hub::Hub;
-use crate::team::room::{Note, Room};
+use crate::team::room::Room;
 use crate::team::store::{End, Kind, Trouble, now};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

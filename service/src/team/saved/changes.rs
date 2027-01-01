@@ -250,6 +250,7 @@ impl Hub {
             if !again {
                 r.gone(&paths);
             }
+            r.issues_follow(id);
             // Said, so that the agents know too.
             let what = if again { "put back" } else { "took back" };
             let of = if ch.seat == "you" { "that went into the project".into() } else { format!("{name} changed") };

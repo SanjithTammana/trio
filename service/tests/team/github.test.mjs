@@ -108,7 +108,9 @@ await test(async () => {
     now.slice(0, 3),
   ]);
   check('no list of files is left behind', !fs.readdirSync(path.join(home, 'team')).some((f) => f.startsWith('index-')));
+  const sent = (await get(chat)).chat.pull.sent;
   check('all of it is there', (await fails(op('pull_preview', { chat }))).includes('already'));
+  check('and it is not offered again', (await get(chat)).chat.pull.sent > sent);
 
   // ---- How it is doing, and having it fixed.
   const job = (n, name, conclusion) => ({

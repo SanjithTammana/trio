@@ -1,7 +1,8 @@
 //! What an agent is sent for a turn.
 
+use crate::team::desk::Note;
 use crate::team::hub::LONGEST;
-use crate::team::room::{Note, Room};
+use crate::team::room::Room;
 
 impl Room {
     /// The text for this turn, and from which line on what the agent writes belongs to it.

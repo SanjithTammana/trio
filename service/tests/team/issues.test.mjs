@@ -116,6 +116,60 @@ await test(async () => {
   check('closed with your words', issue(await get(chat), gone).why === 'not needed');
   check('and not done any more', !!(await fails(op('do_issue', { chat, issue: gone }))));
 
+  // ---- A plan waits for you, and you have an issue done meanwhile.
+  await op('say', { chat, text: 'PROPOSE ' + JSON.stringify({ goal: 'Two', steps: [{ to: 'builder', task: 'SLOW' }] }) });
+  await idle(chat);
+  await op('go', { chat });
+  await until(chat, (g) => g.working.includes('builder'));
+  await op('stop', { chat });
+  await until(chat, (g) => g.settled && plan(g).state === 'held');
+  await op('open_issue', { chat, title: 'Meanwhile', text: 'WRITE g.txt one' });
+  await op('do_issue', { chat, issue: (await get(chat)).chat.issues.at(-1).id });
+  g = await until(chat, (g) => g.settled && read(cwd, 'g.txt'), 15_000);
+  check('it is done, and the plan waits for you again', g && plan(g).state === 'held' && g.chat.issues.at(-1).done, g && plan(g));
+  await op('drop_plan', { chat, plan: plan(g).id });
+
+  // ---- Closed between the proposal and your yes.
+  await op('open_issue', { chat, title: 'Twice', text: 'x' });
+  const twice = (await get(chat)).chat.issues.at(-1).id;
+  const both = [
+    { to: 'builder', task: 'WRITE twice.txt x', closes: [twice.slice(1)] },
+    { to: 'builder', task: 'WRITE once.txt x', after: [1] },
+  ];
+  await op('say', { chat, text: 'PROPOSE ' + JSON.stringify({ goal: 'Both', steps: both }) });
+  await idle(chat);
+  await op('close_issue', { chat, issue: twice });
+  await op('go', { chat });
+  g = await rested(chat);
+  check('what is closed is not done again, and the rest is', !read(cwd, 'twice.txt') && read(cwd, 'once.txt'), plan(g));
+  check(
+    'and you hear why',
+    g.chat.says.some((s) => s.text.startsWith('Left out, because its issue is closed: step 1')),
+  );
+
+  // ---- Its work is undone: it is open again, until the work is there again.
+  const undone = await op('new', { cwd: folder('undone'), agent: FAKE, mode: 'auto' });
+  await op('open_issue', { chat: undone, title: 'WRITE u.txt x' });
+  await op('do_issue', { chat: undone, issue: (await get(undone)).chat.issues[0].id });
+  g = await rested(undone);
+  const change = g.chat.changes.at(-1).id;
+  check('done', g.chat.issues[0].done, g.chat.issues);
+  await op('undo', { chat: undone, change });
+  check('undone, and open again', !(await get(undone)).chat.issues[0].closed, (await get(undone)).chat.issues);
+  await op('undo', { chat: undone, change, again: true });
+  check('there again, and done', (await get(undone)).chat.issues[0].done, (await get(undone)).chat.issues);
+
+  // ---- Everybody is on hold: you see with whom it waits, and it is done when that one may go on.
+  const held = await op('new', { cwd: folder('held'), agent: FAKE, mode: 'auto' });
+  await op('hold', { chat: held, on: true });
+  await op('open_issue', { chat: held, title: 'WRITE h.txt x' });
+  await op('do_issue', { chat: held, issue: (await get(held)).chat.issues[0].id });
+  g = await get(held);
+  check('it waits with somebody', plan(g).steps[0].seat === 'lead' && g.chat.tasks.some((x) => !x.started && !x.ended), plan(g));
+  await op('hold', { chat: held, on: false });
+  g = await rested(held);
+  check('and is done after that', plan(g).state === 'done' && g.chat.issues[0].done, plan(g));
+
   // ---- Nobody who may write.
   const alone = await op('new', { cwd: folder('q'), agent: FAKE, mode: 'read' });
   await op('open_issue', { chat: alone, title: 'WRITE x.txt x' });

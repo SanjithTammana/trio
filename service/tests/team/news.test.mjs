@@ -50,6 +50,6 @@ await test(async () => {
   await op('say', { chat, text: 'WRITE c.txt three' });
   await settled(chat);
   const all = (await op('get', { chat, after: 0 })).lines;
-  const ids = all.map((l) => l.seat + l.n);
+  const ids = all.map((l) => `${l.seat} ${l.n}`);
   check('and new ones come after them', all.length > n && new Set(ids).size === ids.length, [n, all.length]);
 });

@@ -5,11 +5,14 @@
 //! A chat has settled when nobody works and nothing is queued.
 
 use crate::base::disk::{overlap, same_folder};
-use crate::team::room::{Note, Room};
+use crate::base::slow;
+use crate::team::desk::Note;
+use crate::team::room::Room;
 use crate::team::rooms::Rooms;
 use crate::team::seat::Agent;
-use crate::team::store::{self, Chat, End, Line, Trouble, now};
+use crate::team::store::{self, Chat, Line, Trouble, now};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -18,10 +21,6 @@ use std::time::Duration;
 pub(crate) const ONLY_TALK: u32 = 3;
 /// The longest message a prompt carries whole. The middle of a longer one is left out: errors stand at the end.
 pub(crate) const LONGEST: usize = 6000;
-/// An agent nobody needs is stopped after this. Each takes some 300 MB, and one that goes on in its session loses nothing.
-const IDLE: Duration = Duration::from_secs(3 * 60);
-/// One that cannot has forgotten all of it afterwards.
-const IDLE_FORGETS: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Default)]
 pub(crate) struct Inner {
@@ -40,6 +39,8 @@ pub(crate) struct Inner {
 pub struct Hub {
     pub(crate) inner: Mutex<Inner>,
     pub(crate) turned: Condvar,
+    /// Chats that could not be written down the last time, and why. They are tried again and again.
+    pub(crate) unsaved: Mutex<HashMap<String, String>>,
     /// Held while chats are written or taken away.
     pub(crate) saving: Mutex<()>,
 }
@@ -53,6 +54,28 @@ pub struct Look {
     pub working: Vec<String>,
 }
 
+/// Whoever has this has the chats, and everybody else waits.
+pub(crate) struct Locked<'a>(Option<MutexGuard<'a, Inner>>);
+
+impl Deref for Locked<'_> {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        self.0.as_ref().expect("held until it is dropped")
+    }
+}
+
+impl DerefMut for Locked<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        self.0.as_mut().expect("held until it is dropped")
+    }
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        slow::locked(false);
+    }
+}
+
 impl Hub {
     pub fn open() -> Arc<Self> {
         // What a crash left of the files Claude Code starts with (`claude`).
@@ -62,15 +85,9 @@ impl Hub {
         for mut chat in store::load() {
             // The service ended in the middle of something: say so instead of showing it as working.
             let cut: Vec<String> = chat.tasks.iter().filter(|t| t.ended.is_none()).map(|t| t.seat.clone()).collect();
-            let (at, id) = (now(), chat.id.clone());
-            chat.tasks
-                .iter_mut()
-                .filter(|t| t.ended.is_none())
-                .for_each(|t| (t.ended, t.ok, t.how) = (Some(at), Some(false), Some(End::Stopped)));
-            chat.asks.iter_mut().filter(|a| a.answered.is_none()).for_each(|a| (a.answered, a.allowed) = (Some(at), Some(false)));
-            chat.cut_plans();
-            chat.cut_checks();
-            halves.extend(chat.copies.keys().map(|h| (chat.id.clone(), h.clone())));
+            let id = chat.id.clone();
+            chat.cut_short();
+            halves.extend(chat.copies.keys().map(|h| (id.clone(), h.clone())));
             inner.rooms.insert(Room::new(chat, true));
             if !cut.is_empty()
                 && let Some(room) = inner.rooms.get_mut(&id)
@@ -90,7 +107,7 @@ impl Hub {
                 );
             }
         }
-        let hub = Arc::new(Self { inner: Mutex::new(inner), turned: Condvar::new(), saving: Mutex::new(()) });
+        let hub = Arc::new(Self { inner: Mutex::new(inner), turned: Condvar::new(), saving: Mutex::new(()), unsaved: Mutex::default() });
         let h = hub.clone();
         std::thread::spawn(move || {
             loop {
@@ -117,9 +134,16 @@ impl Hub {
     }
 
     #[track_caller]
-    pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
+    pub(crate) fn lock(&self) -> Locked<'_> {
         let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         crate::team::stuck::taken();
+        slow::locked(true);
+        Locked(Some(i))
+    }
+
+    /// Lets others have the chats until something changed.
+    pub(crate) fn until_changed<'a>(&'a self, mut i: Locked<'a>) -> Locked<'a> {
+        i.0 = i.0.take().map(|g| self.turned.wait(g).unwrap_or_else(|e| e.into_inner()));
         i
     }
 
@@ -161,65 +185,6 @@ impl Hub {
         self.lock().ears.push(to);
     }
 
-    pub fn save(&self) {
-        self.save_all();
-    }
-
-    /// The same. The answer is what could not be written: those are tried again on the next round.
-    pub(crate) fn save_all(&self) -> Vec<(String, String)> {
-        // First, so that an older state never lands on top of a newer one.
-        let _writing = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-        let mut idle: Vec<Arc<dyn Agent>> = Vec::new();
-        let work: Vec<(Chat, Vec<Line>)> = {
-            let mut i = self.lock();
-            idle.extend(
-                i.rooms
-                    .values_mut()
-                    .flat_map(|r| r.desks.values_mut())
-                    .filter(|d| {
-                        !d.working
-                            && d.queue.is_empty()
-                            && d.agent.as_ref().is_some_and(|a| {
-                                let most = if a.resumes() { IDLE } else { IDLE_FORGETS };
-                                !a.watched() && d.used.is_some_and(|u| u.elapsed() > most)
-                            })
-                    })
-                    .filter_map(|d| d.agent.take()),
-            );
-            i.rooms.rest();
-            i.rooms
-                .values_mut()
-                .filter_map(|r| std::mem::take(&mut r.dirty).then_some(r))
-                .map(|r| {
-                    let lines = std::mem::take(&mut r.unsaved)
-                        .into_iter()
-                        .filter_map(|(s, n)| r.desks.get(&s)?.lines.iter().rev().find(|l| l.n == n).cloned())
-                        .collect();
-                    (r.chat.clone(), lines)
-                })
-                .collect()
-        };
-        // Ending one can take seconds, and nobody has to wait for that.
-        std::thread::spawn(move || idle.iter().for_each(|a| a.stop()));
-        let mut not = Vec::new();
-        for (chat, lines) in work {
-            if !self.lock().rooms.contains_key(&chat.id) {
-                continue;
-            }
-            if let Err(e) = store::save(&chat, &lines) {
-                eprintln!("trio team: {e}");
-                // Try again on the next round instead of losing it.
-                let mut i = self.lock();
-                if let Some(r) = i.rooms.get_mut(&chat.id) {
-                    r.dirty = true;
-                    r.unsaved.extend(lines.into_iter().map(|l| (l.seat, l.n)));
-                }
-                not.push((chat.id, e));
-            }
-        }
-        not
-    }
-
     pub fn busy(&self) -> bool {
         let i = self.lock();
         !i.held.is_empty() || i.rooms.values().any(|r| !r.settled() || !r.tidying.is_empty())
@@ -254,6 +219,7 @@ impl Hub {
                     || r.writer(seat).is_some()
                     || r.held(seat)
                     || r.tidying.contains(seat)
+                    || r.ending.contains(seat)
                 {
                     return None;
                 }
@@ -372,6 +338,18 @@ impl Hub {
             still.iter().flatten().for_each(|a| a.stop());
         });
         Ok(())
+    }
+
+    /// Ends agents that `Room::leaves` gave. That can take seconds: nobody else waits, only what these seats do next.
+    pub(crate) fn end(self: &Arc<Self>, chat: &str, old: Vec<(String, Arc<dyn Agent>)>) {
+        for (seat, a) in old {
+            let (hub, chat) = (self.clone(), chat.to_string());
+            std::thread::spawn(move || {
+                a.stop();
+                hub.with(&chat, |r| r.ending.remove(&seat));
+                hub.pump(&chat, &seat);
+            });
+        }
     }
 
     pub fn close(&self) {

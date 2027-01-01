@@ -45,6 +45,8 @@ async function turn(text) {
 async function one(text) {
   busy = true;
   stopped = false;
+  // A question of its own stands in the terminal, as when it asks whether to trust a folder.
+  if (text.includes('QUESTION')) await new Promise((r) => setTimeout(r, 24_000));
   if ((await hook('UserPromptSubmit', { prompt: text })).decision === 'block') {
     busy = false;
     return;
@@ -112,6 +114,7 @@ process.stdin.on('data', (d) => {
     if (d[i] === '\r' && !paste) {
       const t = line;
       line = '';
+      if (t.includes('EXIT')) process.exit(0);
       const text = t.includes('\n') ? '\n\n<pasted_content id="859a">\n' + t + '\n</pasted_content>' : t;
       if (t.trim()) busy ? waiting.push(text) : turn(text);
       continue;

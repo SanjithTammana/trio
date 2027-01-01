@@ -1,5 +1,6 @@
 package trio.panel.data
 
+import com.google.gson.JsonParser
 import com.intellij.openapi.application.PathManager
 import java.nio.file.Files
 import java.nio.file.Path
@@ -26,12 +27,20 @@ object Programs {
     private fun ready(name: String) =
         known[name]?.takeIf { Files.isRegularFile(it) } ?: synchronized(this) { copy(name).also { known[name] = it } }
 
-    /** Removes older versions that nobody runs. Windows keeps those that run. */
+    /** The folder the running service was started from. Another IDE can have a newer one, and its agents start it again and again. */
+    fun running(team: Path) = runCatching {
+        val build = JsonParser.parseString(Files.readString(team.resolve("service.json"))).asJsonObject["build"].asString
+        team.resolve("bin").resolve(build.substringAfterLast(' '))
+    }
+        .getOrNull()
+
+    /** Removes older versions that nobody runs. Windows keeps those that run, the others would not. */
     fun sweep() {
-        val now = listOf(trio, hear).mapNotNull { runCatching(it).getOrNull()?.parent }
+        val team = home.resolve("team")
+        val now = listOf(trio, hear).mapNotNull { runCatching(it).getOrNull()?.parent } + listOfNotNull(running(team))
         val end = kind(System.getProperty("os.name"), System.getProperty("os.arch")).second
         runCatching {
-            Files.list(home.resolve("team").resolve("bin")).use { all ->
+            Files.list(team.resolve("bin")).use { all ->
                 for (old in all) if (old !in now)
                     runCatching {
                         for (n in listOf("trio", "trio-hear")) Files.deleteIfExists(old.resolve(n + end))

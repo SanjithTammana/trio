@@ -2,8 +2,9 @@
 //! does not work holds what comes after it, and the person decides.
 
 use super::{At, Plan, State};
+use crate::team::desk::Note;
 use crate::team::hub::LONGEST;
-use crate::team::room::{Note, Room};
+use crate::team::room::Room;
 use crate::team::store::{Chat, End, LEAD, short};
 
 impl Plan {
@@ -69,8 +70,10 @@ impl Chat {
 
     /// The service ended while plans were under way.
     pub(crate) fn cut_plans(&mut self) {
-        for p in self.plans.iter_mut().filter(|p| p.runs()) {
-            p.state = State::Held;
+        for p in &mut self.plans {
+            if p.runs() {
+                p.state = State::Held;
+            }
             for s in p.steps.iter_mut().filter(|s| s.state == At::Works) {
                 (s.state, s.result) = (At::Stopped, "Trio stopped".into());
             }
@@ -177,7 +180,9 @@ impl Room {
                     .iter()
                     .enumerate()
                     .any(|(n, o)| n != i && o.seat == s.seat && !s.seat.is_empty() && o.at_it() && s.back.is_empty());
-                if s.state != At::Waits || busy || !s.after.iter().all(|n| p.over(*n)) {
+                // One that came back began already. Put back in meanwhile, a step before it would wait for it, and it for that one.
+                let first = !s.back.is_empty() || s.after.iter().all(|n| p.over(*n));
+                if s.state != At::Waits || busy || !first {
                     continue;
                 }
                 if s.seat.is_empty() {

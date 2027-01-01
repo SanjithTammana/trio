@@ -1,8 +1,9 @@
 //! One turn of one seat: start its agent if needed, put the prompt together, wait for the end, note
 //! what changed in the files, and pass the result on.
 
+use crate::team::desk::Note;
 use crate::team::hub::{Hub, ONLY_TALK};
-use crate::team::room::{Note, Room};
+use crate::team::room::Room;
 use crate::team::saved::changes::Marks;
 use crate::team::seat::{self, Agent, Place};
 use crate::team::store::{End, LEAD, Trouble};
@@ -198,7 +199,7 @@ struct Ended<'a> {
 
 impl Room {
     /// Write down how the turn ended and tell whoever waits for it. The answer is an agent to be ended.
-    fn close_turn(&mut self, seat: &str, notes: &[Note], result: &Result<(String, usize), String>) -> Option<Arc<dyn Agent>> {
+    pub(crate) fn close_turn(&mut self, seat: &str, notes: &[Note], result: &Result<(String, usize), String>) -> Option<Arc<dyn Agent>> {
         let ids: Vec<String> = notes.iter().map(|n| n.task.clone()).collect();
         let stopped = self.desks.get(seat).is_some_and(|d| d.stopping) || matches!(result, Ok((why, _)) if why == "cancelled");
         let (ok, end, words) = match result {

@@ -1,6 +1,6 @@
 //! Finding the service that runs, or starting it.
 
-use crate::team::link::wire::{Service, build};
+use crate::team::link::wire::{Service, build, newer, version};
 use crate::team::store;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -13,17 +13,17 @@ pub fn ensure() -> Result<Service, String> {
     service(true)
 }
 
-/// With `replace`, an idle service of another build makes way for this one.
+/// With `replace`, an idle service of an older build makes way for this one. Every Trio can talk to a newer service.
 fn service(replace: bool) -> Result<Service, String> {
     let _one = crate::base::oslock::hold(&store::home()?.join("start.lock"), Duration::from_secs(20))?;
     if let Some(s) = Service::saved()
         && let Ok(mut c) = s.connect("panel")
     {
-        if !replace || s.build == build() {
+        if !replace || s.build == build() || newer(&s.version, version()) {
             return Ok(s);
         }
-        // An older build: replace it, unless somebody is working in it.
-        let _ = writeln!(c, "{}", json!({ "id": 1, "op": "quit" }));
+        // It refuses while somebody works in it, and then ends by itself after that.
+        let _ = writeln!(c, "{}", json!({ "id": 1, "op": "quit", "for": version() }));
         let mut l = String::new();
         let _ = c.set_read_timeout(Some(Duration::from_secs(10)));
         let quits = BufReader::new(c).read_line(&mut l).is_ok() && serde_json::from_str::<Value>(&l).is_ok_and(|v| v["ok"] == true);

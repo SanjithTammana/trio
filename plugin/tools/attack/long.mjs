@@ -86,7 +86,8 @@ export async function cost(drive, long) {
     return said;
   };
   await go('size 1400 860', 'until 60 own:Alpha | agents', 'wait 2000', 'show Trio Chats', 'wait 2000');
-  if (long) await go(`until 60 ${TITLE} | lines`, `chat ${TITLE}`, 'wait 3000');
+  if (long)
+    await go(`until 60 ${TITLE} | lines`, `chat ${TITLE}`, 'wait 3000', 'scrollup', 'press Show Earlier Messages', 'wait 1500', 'attop');
   else await go('new own:Alpha', 'wait 2500', 'mode all auto', 'sub Builder', 'sub Tester');
   await go('say hello', 'wait 6000', 'click lead', 'wait 2500', 'quiet');
   const said = await go(`say STREAM ${SECONDS + 6}`, 'wait 3000', 'cpu', `wait ${SECONDS * 1000}`, 'cpu', 'states');

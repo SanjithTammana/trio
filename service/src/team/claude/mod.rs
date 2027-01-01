@@ -361,6 +361,7 @@ impl Agent for Claude {
 impl Claude {
     /// End the program and wait until it is gone.
     fn close(&self) {
+        crate::base::slow::begins("ending a program");
         let mut s = self.lock();
         if let Some(mut k) = s.kill.take() {
             let _ = k.kill();

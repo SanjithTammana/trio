@@ -1,11 +1,12 @@
 //! What you do about a review: ask for one, have findings fixed, or say that something is not a problem.
 
 use crate::team::choose;
+use crate::team::desk::Note;
 use crate::team::hub::Hub;
 use crate::team::modes;
 use crate::team::review::find::{Finding, State};
 use crate::team::review::{reviews, rules};
-use crate::team::room::{Note, Room};
+use crate::team::room::Room;
 use crate::team::store::{Change, LEAD, Trouble, short};
 use crate::team::turn::finish::Review;
 use std::collections::BTreeMap;

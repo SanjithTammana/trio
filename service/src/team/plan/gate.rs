@@ -7,9 +7,10 @@
 
 use super::{At, Plan, State, Step};
 use crate::team::check::{Check, How};
+use crate::team::desk::Note;
 use crate::team::review::act::Who;
 use crate::team::review::find;
-use crate::team::room::{Note, Room};
+use crate::team::room::Room;
 use crate::team::store::{Change, Chat, now, short};
 
 /// So often a step goes back to its author by itself.
@@ -56,7 +57,7 @@ impl Chat {
         all.filter(|k| k.state == How::Passed && !k.old && k.at >= last).max_by_key(|k| k.at).cloned()
     }
 
-    fn gates(&self, state: At) -> Vec<Place> {
+    pub(super) fn gates(&self, state: At) -> Vec<Place> {
         let going = self.plans.iter().enumerate().filter(|(_, p)| p.state == State::Going);
         going.flat_map(|(a, p)| p.steps.iter().enumerate().filter(move |(_, s)| s.state == state).map(move |(i, _)| (a, i))).collect()
     }
@@ -112,7 +113,10 @@ impl Room {
         let p = &self.chat.plans[at];
         let s = &p.steps[i];
         let wrote = self.chat.wrote(s);
-        let state = if wrote.is_empty() {
+        let state = if wrote.is_empty() && !s.wrote.is_empty() {
+            // You took back what it did, so nothing of it is done.
+            At::Skipped
+        } else if wrote.is_empty() {
             At::Done
         } else if p.tested(s) && s.check.as_ref().is_none_or(|k| k.state != How::Passed) {
             At::Tests
@@ -125,7 +129,7 @@ impl Room {
         s.state = state;
         if state == At::Done {
             let closes = s.closes.clone();
-            self.closed_by(&closes, &format!("Done in step {} of \"{}\"", i + 1, self.chat.plans[at].goal), true);
+            self.issues_done(&closes, &format!("Done in step {} of \"{}\"", i + 1, self.chat.plans[at].goal));
         }
         self.rev += 1;
         self.touch();
@@ -143,7 +147,7 @@ impl Room {
         if p.state == State::Held && !p.steps.iter().any(Step::undone) {
             p.state = State::Going;
         }
-        self.closed_by(&closes, "You took the work as it is", true);
+        self.issues_done(&closes, "You took the work as it is");
     }
 
     /// The author has to do something about it.
@@ -303,13 +307,13 @@ impl Room {
         let all = if mates.is_empty() { all } else { mates };
         let has = |h: &str| self.chat.plans.iter().filter(|p| p.runs()).flat_map(|p| &p.steps).any(|s| s.seat == h && s.at_it());
         let out = |h: &str| self.desks[h].out.is_some_and(|u| u > now() / 1000);
-        let idle = |h: &&str| !self.desks[*h].working && self.desks[*h].queue.is_empty() && !self.held(h) && !has(h);
-        // All out of usage: one of them gets it, and with it whoever takes over there.
-        all.iter()
-            .copied()
-            .find(|h| idle(h) && !out(h))
-            .or_else(|| all.iter().copied().filter(|_| all.iter().all(|h| out(h))).find(idle))
-            .map(String::from)
+        let still = |h: &str| !self.desks[h].working && self.desks[h].queue.is_empty() && !has(h);
+        // Who is ready; else nobody yet, when one of those will be. Is none of them, one that is out of usage gets it, and with it whoever
+        // takes over there. Is there none either, one on hold: you see it wait there, and can let that one go on.
+        let ready: Vec<&str> = all.iter().copied().filter(|h| !self.held(h) && !out(h)).collect();
+        let spent: Vec<&str> = all.iter().copied().filter(|h| !self.held(h)).collect();
+        let from = [ready, spent, all].into_iter().find(|l| !l.is_empty())?;
+        from.into_iter().find(|h| still(h)).map(String::from)
     }
 
     /// Whether anybody on the team could ever take a step that is for whoever is free.

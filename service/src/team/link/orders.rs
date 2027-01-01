@@ -4,7 +4,6 @@ use crate::team::choose;
 use crate::team::hub::{Hub, Look};
 use crate::team::link::wire::Out;
 use crate::team::mcp;
-use crate::team::modes;
 use crate::team::review::find::Said;
 use crate::team::seat;
 use crate::team::setup;
@@ -14,6 +13,45 @@ use crate::team::turn::stand;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+/// These change nothing. After every other one the chats are written down, so a new one cannot be forgotten.
+const LOOKS: &[&str] = &[
+    "agents", "models", "setup", "check", "list", "teams", "tools", "try_tool", "checks", "get", "review", "sides", "github", "hook",
+    "team", "read", "quit",
+];
+
+/// These take seconds or minutes: they start programs, ask GitHub or compare many files. Stop, and everything else, never waits for them.
+/// One that is missing here is found by the tests (`base/slow`).
+const LONG: &[&str] = &[
+    "attach",
+    "delete",
+    "check",
+    "agents",
+    "setup",
+    "clean",
+    "tools",
+    "try_tool",
+    "review",
+    "sides",
+    "have_reviewed",
+    "apply",
+    "undo",
+    "undo_finish",
+    "side",
+    "github",
+    "take_issue",
+    "post_issue",
+    "pull_preview",
+    "make_pull",
+    "pull_look",
+    "pull_fix",
+    "new",
+];
+
+/// Whether nobody else on this line may wait for it.
+pub(crate) fn long(m: &Value) -> bool {
+    m["text"].as_str().is_some_and(|t| t.starts_with('/')) || m["op"].as_str().is_some_and(|op| LONG.contains(&op))
+}
+
 pub(crate) fn look(m: &Value, hub: &Arc<Hub>) -> Result<Look, String> {
     let chat = m["chat"].as_str().ok_or("chat is missing")?;
     let after = m["after"].as_u64().unwrap_or(0);
@@ -22,57 +60,28 @@ pub(crate) fn look(m: &Value, hub: &Arc<Hub>) -> Result<Look, String> {
     l.ok_or_else(|| "That chat is gone".into())
 }
 
-pub(crate) fn shown(l: &Look, chat: Value) -> Value {
-    json!({ "chat": chat, "lines": l.lines, "rev": l.rev, "working": l.working, "settled": l.settled, "now": store::now() })
+pub(crate) fn shown(l: &Look, chat: Value, hub: &Hub) -> Value {
+    let unsaved = hub.unsaved.lock().unwrap_or_else(|e| e.into_inner()).get(&l.chat.id).cloned();
+    json!({ "chat": chat, "lines": l.lines, "rev": l.rev, "working": l.working, "settled": l.settled, "now": store::now(), "unsaved": unsaved })
 }
 
 pub(crate) fn answer(line: &str, out: &Out, hub: &Arc<Hub>) {
     let Ok(m) = serde_json::from_str::<Value>(line) else { return };
-    let quit = m["op"] == "quit";
-    let r = act(&m, hub);
+    let op = m["op"].as_str().unwrap_or("");
+    // Somebody waits for this answer. A fault in Trio is one too, and nothing else ends because of it.
+    let r =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&m, hub))).unwrap_or_else(|_| Err("Something in Trio failed.".into()));
     let ok = r.is_ok();
     // What you started or wrote is on the disk before Trio says it has it.
-    if ok
-        && matches!(
-            m["op"].as_str(),
-            Some(
-                "new"
-                    | "say"
-                    | "answer"
-                    | "add"
-                    | "limit"
-                    | "next"
-                    | "fix"
-                    | "forgive"
-                    | "fix_check"
-                    | "report"
-                    | "reject"
-                    | "take_back"
-                    | "ask_again"
-                    | "model"
-                    | "propose_plan"
-                    | "go"
-                    | "drop_plan"
-                    | "step"
-                    | "open_issue"
-                    | "do_issue"
-                    | "close_issue"
-                    | "take_issue"
-                    | "post_issue"
-                    | "make_pull"
-                    | "pull_fix"
-            )
-        )
-    {
+    if ok && !LOOKS.contains(&op) {
         hub.save();
     }
     out.send(&match r {
         Ok(v) => json!({ "id": m["id"], "ok": v }),
         Err(e) => json!({ "id": m["id"], "error": e }),
     });
-    if quit && ok {
-        hub.close();
-        std::process::exit(0);
+    if op == "quit" && ok {
+        crate::team::link::wire::end(hub);
     }
 }
 
@@ -118,8 +127,7 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
         "accept" => hub.accept(need("chat")?, need("finish")?).map(done),
         "undo_finish" => hub.undo_finish(need("chat")?, need("finish")?).map(done),
         "new" => hub.new_chat(need("cwd")?, get("agent"), None, get("mode"), m["copy"] == true).map(Value::from),
-        "modes" => Ok(modes::ALL.iter().map(|(k, n, w)| json!({ "key": k, "name": n, "what": w })).collect()),
-        "get" => look(m, hub).map(|l| shown(&l, json!(l.chat))),
+        "get" => look(m, hub).map(|l| shown(&l, json!(l.chat), hub)),
         "say" => hub.say(need("chat")?, need("text")?, get("to")).map(Value::from),
         "answer" if m["always"] == true => hub.answer_always(need("chat")?, need("ask")?).map(Value::from),
         "reject" => hub.reject(need("chat")?, need("ask")?, get("why").unwrap_or("")).map(done),
@@ -164,8 +172,7 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
             hub.stop(need("chat")?, get("seat"));
             Ok(json!(true))
         }
-        "quit" if hub.busy() => Err("A team is working".into()),
-        "quit" => Ok(json!(true)),
+        "quit" => crate::team::link::wire::may_end(get("for"), hub).map(done),
         "hook" => Ok(hub.hook(need("chat")?, need("seat")?, &m["event"])),
         // The agents' own tools (`tools`).
         "propose_plan" => hub.propose_plan(need("chat")?, need("from")?, need("goal")?, &m["steps"]).map(Value::from),
@@ -191,7 +198,8 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
             hub.judge(need("chat")?, need("from")?, need("id")?, fixed, get("note").unwrap_or("")).map(Value::from)
         }
         "propose" => {
-            let (chat, from, role) = (need("chat")?, need("from")?, need("role")?);
+            let (chat, from) = (need("chat")?, need("from")?);
+            let role = &hub.room_for(chat, need("role")?)?;
             if get("mode").is_some_and(|m| m != crate::team::modes::READ) {
                 return Err("A teammate you propose has the usual mode, or \"read\".".into());
             }

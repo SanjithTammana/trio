@@ -47,7 +47,9 @@ internal fun stepMenu(host: Host, p: Plan, i: Int): List<(JComponent) -> AnActio
     val held = p.state == Plan.State.HELD
     if (s.state == Step.State.DONE || s.state == Step.State.WORKS || gate && !held) return emptyList()
     val all = ArrayList<(JComponent) -> AnAction>()
-    if (s.wrote && (s.state == Step.State.FAILED || gate)) all += action("Take It As It Is") { host.source.takeStep(p.id, i) }
+    // Nothing to take when you undid all of it.
+    val there = host.state.changes.any { it.id in s.wrote && it.stands }
+    if (there && (s.state == Step.State.FAILED || gate)) all += action("Take It As It Is") { host.source.takeStep(p.id, i) }
     all += action("Change What to Do…") { at -> Why.change(at, s.text) { host.source.step(p.id, i, text = it) } }
     val others =
         host.state.seats.filter { it.handle != s.seat }.map { it.handle to it.name } +

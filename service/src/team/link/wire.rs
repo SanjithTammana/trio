@@ -5,12 +5,12 @@
 use crate::team::door;
 use crate::team::hub::Hub;
 use crate::team::link::news::Had;
-use crate::team::link::orders::{answer, look, shown};
+use crate::team::link::orders::{answer, long, look, shown};
 use crate::team::store;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,10 +22,55 @@ const UNUSED_FOR: &str = "TRIO_UNUSED_SECONDS";
 /// Connections that have not shown a token or key yet.
 const STRANGERS: usize = 32;
 
+/// Windows and editors that are connected.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+/// What windows asked for and takes long is under way so many times.
+static LONG: AtomicUsize = AtomicUsize::new(0);
+/// A newer Trio waits for this one to end.
+static WANTED: AtomicBool = AtomicBool::new(false);
+
+/// The release this is, as the plugin is called too.
+pub(crate) fn version() -> &'static str {
+    static IS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    // A test can have one program be several releases.
+    let as_a_test_says = || std::env::var("TRIO_STRICT").and_then(|_| std::env::var("TRIO_AS")).ok();
+    IS.get_or_init(|| as_a_test_says().unwrap_or_else(|| option_env!("TRIO_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into()))
+}
+
+/// Whether `a` is a later release than `b`. One that does not say is older than all others.
+pub(crate) fn newer(a: &str, b: &str) -> bool {
+    let n = |v: &str| v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    n(a) > n(b)
+}
+
+/// Whether this service makes way for the one of version `other`. Two IDEs can have different ones: then the newer stays for both,
+/// and they never take turns.
+pub(crate) fn may_end(other: Option<&str>, hub: &Hub) -> Result<(), String> {
+    let first = other.is_some_and(|o| newer(o, version()));
+    if at_work(hub) {
+        WANTED.fetch_or(first, Ordering::Relaxed);
+        return Err("A team is working".into());
+    }
+    // One of them is who asks.
+    if !first && OPEN.load(Ordering::Relaxed) > 1 { Err("Another window uses it".into()) } else { Ok(()) }
+}
+
+/// Nothing may be cut off now: a turn, or a pull request that is being made.
+fn at_work(hub: &Hub) -> bool {
+    hub.busy() || LONG.load(Ordering::Relaxed) > 0
+}
+
+pub(crate) fn end(hub: &Hub) -> ! {
+    hub.close();
+    std::process::exit(0)
+}
+
 pub struct Service {
     pub(crate) port: u16,
     pub(crate) token: String,
     pub(crate) build: String,
+    /// Older ones do not say.
+    pub(crate) version: String,
 }
 
 /// What this program contains, so a newer Trio replaces an older service and a mere copy does not.
@@ -34,19 +79,24 @@ pub(crate) fn build() -> String {
     BUILD
         .get_or_init(|| {
             let sum = std::env::current_exe().and_then(std::fs::read).map(|b| crate::base::sha::sha256_hex(&b)).unwrap_or_default();
-            format!("{} {}", env!("CARGO_PKG_VERSION"), sum.get(..12).unwrap_or(""))
+            format!("{} {}", version(), sum.get(..12).unwrap_or(""))
         })
         .clone()
 }
 
 impl Service {
     pub fn to_json(&self) -> Value {
-        json!({ "port": self.port, "token": self.token, "build": self.build })
+        json!({ "port": self.port, "token": self.token, "build": self.build, "version": self.version })
     }
 
     pub(crate) fn saved() -> Option<Self> {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(store::home().ok()?.join("service.json")).ok()?).ok()?;
-        Some(Self { port: v["port"].as_u64()?.try_into().ok()?, token: v["token"].as_str()?.into(), build: v["build"].as_str()?.into() })
+        Some(Self {
+            port: v["port"].as_u64()?.try_into().ok()?,
+            token: v["token"].as_str()?.into(),
+            build: v["build"].as_str()?.into(),
+            version: v["version"].as_str().unwrap_or("").into(),
+        })
     }
 
     /// Connect and say who this is. Fails when the service is no longer there.
@@ -82,7 +132,7 @@ pub fn key(kind: &str, chat: &str, seat: &str) -> (u16, String) {
 
 /// One request to the running service, from the seat's own tools or hooks.
 pub fn once(kind: &str, chat: &str, seat: &str, (port, key): (u16, &str), request: &Value) -> Result<Value, String> {
-    let mut s = Service { port, token: String::new(), build: String::new() }
+    let mut s = Service { port, token: String::new(), build: String::new(), version: String::new() }
         .hello(&json!({ "key": key, "as": kind, "chat": chat, "seat": seat }))?;
     writeln!(s, "{request}").map_err(|e| e.to_string())?;
     let mut l = String::new();
@@ -129,6 +179,7 @@ pub fn serve() -> Result<(), String> {
         port: l.local_addr().map_err(|e| e.to_string())?.port(),
         token: crate::base::ids::uuid_v4() + &crate::base::ids::uuid_v4(),
         build: build(),
+        version: version().into(),
     };
     let _ = ME.set((me.port, me.token.clone()));
     let hub = Hub::open();
@@ -143,11 +194,13 @@ pub fn serve() -> Result<(), String> {
         let mut used = Instant::now();
         loop {
             std::thread::sleep((most / 4).clamp(Duration::from_secs(1), Duration::from_secs(15)));
+            if WANTED.load(Ordering::Relaxed) && !at_work(&h) {
+                end(&h);
+            }
             if d.load(Ordering::Relaxed) > 0 || h.busy() {
                 used = Instant::now();
             } else if used.elapsed() > most {
-                h.close();
-                std::process::exit(0);
+                end(&h);
             }
         }
     });
@@ -163,8 +216,11 @@ pub fn serve() -> Result<(), String> {
             let known = greet(s, &token);
             strangers.fetch_sub(1, Ordering::Relaxed);
             if let Ok((s, lines, hello)) = known {
+                let open = usize::from(!matches!(hello["as"].as_str(), Some("tools" | "hook")));
                 doors.fetch_add(1, Ordering::Relaxed);
+                OPEN.fetch_add(open, Ordering::Relaxed);
                 let _ = one(s, lines, &hello, &hub);
+                OPEN.fetch_sub(open, Ordering::Relaxed);
                 doors.fetch_sub(1, Ordering::Relaxed);
             }
         });
@@ -249,39 +305,6 @@ fn one(s: TcpStream, lines: BufReader<TcpStream>, hello: &Value, hub: &Arc<Hub>)
             });
             let mut had = Had::default();
             lines.for_each(|l| {
-                // Some of these take seconds or minutes. Stop, and everything else, never waits for them.
-                let slow = |l: &str| {
-                    serde_json::from_str::<Value>(l).is_ok_and(|m| {
-                        m["text"].as_str().is_some_and(|t| t.starts_with('/'))
-                            || matches!(
-                                m["op"].as_str(),
-                                Some(
-                                    "attach"
-                                        | "delete"
-                                        | "check"
-                                        | "agents"
-                                        | "setup"
-                                        | "clean"
-                                        | "tools"
-                                        | "try_tool"
-                                        | "review"
-                                        | "sides"
-                                        | "have_reviewed"
-                                        | "apply"
-                                        | "undo"
-                                        | "undo_finish"
-                                        | "github"
-                                        | "take_issue"
-                                        | "post_issue"
-                                        | "pull_preview"
-                                        | "make_pull"
-                                        | "pull_look"
-                                        | "pull_fix"
-                                        | "new"
-                                )
-                            )
-                    })
-                };
                 let m = serde_json::from_str::<Value>(&l).unwrap_or_default();
                 if m["op"] == "get"
                     && let Some(part) = m["part"].as_u64()
@@ -289,21 +312,40 @@ fn one(s: TcpStream, lines: BufReader<TcpStream>, hello: &Value, hub: &Arc<Hub>)
                     out.send(&match look(&m, hub) {
                         Ok(l) => {
                             let (chat, part, news) = had.news(l.chat.clone(), part);
-                            let mut v = shown(&l, chat);
+                            let mut v = shown(&l, chat, hub);
                             (v["part"], v["news"]) = (part.into(), news);
                             json!({ "id": m["id"], "ok": v })
                         }
                         Err(e) => json!({ "id": m["id"], "error": e }),
                     });
-                } else if slow(&l) {
+                } else if long(&m) {
                     let (out, hub) = (out.clone(), hub.clone());
-                    std::thread::spawn(move || answer(&l, &out, &hub));
+                    LONG.fetch_add(1, Ordering::Relaxed);
+                    std::thread::spawn(move || {
+                        answer(&l, &out, &hub);
+                        LONG.fetch_sub(1, Ordering::Relaxed);
+                    });
                 } else {
-                    answer(&l, &out, hub);
+                    crate::base::slow::quick(|| answer(&l, &out, hub));
                 }
             });
         }
     }
     let _ = out.0.lock().unwrap_or_else(|e| e.into_inner()).shutdown(Shutdown::Both);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::newer;
+
+    #[test]
+    fn of_two_versions_exactly_one_is_newer() {
+        let all = ["", "0.5.0", "0.5.3", "0.5.12", "0.6", "1.0.0"];
+        for (i, a) in all.iter().enumerate() {
+            for (j, b) in all.iter().enumerate() {
+                assert_eq!(newer(a, b), i > j, "{a} {b}");
+            }
+        }
+    }
 }

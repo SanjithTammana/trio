@@ -66,7 +66,7 @@ export function unpack(zip, dir) {
 const MODEL = ['huggingface.co', '*.huggingface.co', '*.hf.co'];
 
 /** Fills the folder [at] leads to. Answers the variables the IDE starts with. */
-export function fill(at, { info, about, launch }, { zip, agents, pretend, online = false }) {
+export function fill(at, { info, about, launch }, { zip, agents, pretend, online = false, terminal = false }) {
   for (const d of ['config/options', 'system', 'log', 'plugins', 'check', 'home', 'trio']) fs.mkdirSync(at(d), { recursive: true });
   unpack(zip, at('plugins'));
   // Agents that write, ask, fail, run out, crash and have ugly names. None of them is real, and no real one can be found.
@@ -115,10 +115,13 @@ export function fill(at, { info, about, launch }, { zip, agents, pretend, online
     ['push', '-q', 'origin', 'main'],
   ])
     execFileSync(git, a, { cwd: at('demo') });
-  const gh = path.join(root, '../service/tests/team/pretend/gh.mjs');
+  // Claude Code too, where a teammate in a terminal is wanted.
   fs.mkdirSync(at('bin'), { recursive: true });
-  if (win) write(at('bin/gh.cmd'), `@node "${gh}" %*\r\n`);
-  else fs.writeFileSync(at('bin/gh'), `#!/bin/sh\nexec node "${gh}" "$@"\n`, { mode: 0o755 });
+  for (const name of ['gh', ...(terminal ? ['claude'] : [])]) {
+    const script = path.join(root, `../service/tests/team/pretend/${name}.mjs`);
+    if (win) write(at(`bin/${name}.cmd`), `@node "${script}" %*\r\n`);
+    else fs.writeFileSync(at('bin', name), `#!/bin/sh\nexec node "${script}" "$@"\n`, { mode: 0o755 });
+  }
   const issue = (number, title, login, ...labels) => ({
     number,
     title,

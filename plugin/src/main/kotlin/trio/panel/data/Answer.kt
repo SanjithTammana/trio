@@ -44,6 +44,9 @@ internal fun <T> kept(before: List<T>, r: JsonObject, name: String, read: (JsonO
     return out
 }
 
+/** The one of these with this name. Another IDE can run a newer service, which knows more than this window: then it is [other]. */
+private inline fun <reified E : Enum<E>> one(name: String?, other: E) = enumValues<E>().firstOrNull { it.name.equals(name, true) } ?: other
+
 /** Reads an answer about the chat [id], on top of the one [had] before. */
 internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
     val c = r["chat"].asJsonObject
@@ -104,6 +107,7 @@ internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
             side,
             lists.issues,
             c.at("pull")?.let(::pull),
+            r("unsaved"),
         )
     return Answer(r["part"]?.asLong ?: 0, r["rev"].asLong, c("title")!!, state, lists, lines, works.isNotEmpty())
 }
@@ -161,7 +165,7 @@ private fun ask(a: JsonObject) =
         a.time("at")!!,
         a.time("answered"),
         a.yes("allowed"),
-        Ask.Wants.entries.firstOrNull { w -> w.name.equals(a("wants"), true) } ?: Ask.Wants.COMMAND,
+        one(a("wants"), Ask.Wants.COMMAND),
         a.yes("lasting") == true,
         a.yes("always") == true,
     )
@@ -202,7 +206,7 @@ private fun checked(k: JsonObject) =
     Checked(
         k("command")!!,
         k.time("at")!!,
-        Checked.State.entries.first { it.name.equals(k("state"), true) },
+        one(k("state"), Checked.State.BROKEN),
         k["secs"].asLong,
         k("output").orEmpty(),
         k.yes("old") == true,
@@ -218,18 +222,18 @@ private fun plan(p: JsonObject) =
                 s("seat")!!,
                 s("text")!!,
                 s["after"].asJsonArray.map { it.asInt },
-                Step.State.entries.first { it.name.equals(s("state"), true) },
+                one(s("state"), Step.State.WAITS),
                 s("task"),
                 s("result").orEmpty(),
                 s.yes("review") == true,
-                s.getAsJsonArray("wrote")?.isEmpty == false,
+                s.getAsJsonArray("wrote")?.map { it.asString }.orEmpty(),
                 s("back").orEmpty(),
                 s("rounds")?.toInt() ?: 0,
                 s.getAsJsonArray("closes")?.map { it.asString }.orEmpty(),
                 s.at("check")?.let(::checked),
             )
         },
-        Plan.State.entries.first { it.name.equals(p("state"), true) },
+        one(p("state"), Plan.State.GOING),
         p["says"].asJsonArray.map { it.asString },
         p.yes("tests") == true,
     )
@@ -242,7 +246,7 @@ private fun finding(f: JsonObject): Finding? {
         f("seat")!!,
         f("path")!!,
         f["line"].asInt,
-        Finding.Level.entries.firstOrNull { it.name.equals(f("level"), true) } ?: Finding.Level.SHOULD,
+        one(f("level"), Finding.Level.SHOULD),
         f("title")!!,
         f("why").orEmpty(),
         f("fix").orEmpty(),

@@ -67,7 +67,7 @@ impl Chat {
     }
 
     /// Whether a plan under way does this one.
-    fn at_issue(&self, id: &str) -> bool {
+    pub(super) fn at_issue(&self, id: &str) -> bool {
         let closes = |p: &Plan| p.steps.iter().any(|s| s.closes.iter().any(|c| c == id) && !matches!(s.state, At::Done | At::Skipped));
         self.plans.iter().filter(|p| p.runs()).any(closes)
     }
@@ -151,7 +151,7 @@ impl Room {
             self.chat.issues.iter().position(|i| i.id == id).ok_or("It is gone")?
         };
         let i = &mut self.chat.issues[at];
-        (i.closed, i.done, i.why, i.link) = (None, false, String::new(), Some(link));
+        (i.at, i.closed, i.done, i.why, i.link) = (now(), None, false, String::new(), Some(link));
         let id = i.id.clone();
         self.rev += 1;
         self.touch();
@@ -164,8 +164,50 @@ impl Room {
         }
     }
 
+    pub(crate) fn close_issue(&mut self, issue: &str, why: &str) -> Result<(), String> {
+        let all = self.chat.issues_named(&[issue.to_string()])?;
+        if self.chat.at_issue(&all[0]) {
+            return Err("Somebody is at it. Leave that step out first.".to_string());
+        }
+        self.closed_by(&all, if why.trim().is_empty() { "You closed it" } else { why.trim() }, false);
+        self.rev += 1;
+        self.touch();
+        Ok(())
+    }
+
+    /// A step is through that was for these. One that somebody else is still at is done when that one is.
+    pub(crate) fn issues_done(&mut self, all: &[String], why: &str) {
+        let all: Vec<String> = all.iter().filter(|i| !self.chat.at_issue(i)).cloned().collect();
+        self.closed_by(&all, why, true);
+    }
+
+    /// Steps for these are not done any more. What others did for them may be all of it now.
+    pub(crate) fn issues_left(&mut self, all: &[String]) {
+        let ended = |s: &Step| self.chat.tasks.iter().find(|t| Some(&t.id) == s.task.as_ref()).and_then(|t| t.ended).unwrap_or(0);
+        let did = |i: &Issue| {
+            let steps = self.chat.plans.iter().flat_map(|p| &p.steps).filter(|s| s.state == At::Done && s.closes.contains(&i.id));
+            steps.filter(|s| ended(s) >= i.at).any(|s| s.wrote.is_empty() || !self.chat.wrote(s).is_empty())
+        };
+        let all: Vec<String> = self.chat.issues.iter().filter(|i| all.contains(&i.id) && did(i)).map(|i| i.id.clone()).collect();
+        self.issues_done(&all, "Done, and the rest was left out");
+    }
+
+    /// Work was taken back, or put there again. What a step did for an issue is then not there any more, or is again.
+    pub(crate) fn issues_follow(&mut self, change: &str) {
+        let steps = self.chat.plans.iter().flat_map(|p| &p.steps).filter(|s| s.state == At::Done && s.wrote.iter().any(|c| c == change));
+        let (there, gone): (Vec<&Step>, Vec<&Step>) = steps.partition(|s| !self.chat.wrote(s).is_empty());
+        let of = |all: Vec<&Step>| all.into_iter().flat_map(|s| s.closes.clone()).collect::<Vec<_>>();
+        let (there, gone) = (of(there), of(gone));
+        let all = self.chat.plans.iter().flat_map(|p| &p.steps).filter(|s| s.state == At::Done && !self.chat.wrote(s).is_empty());
+        let others: Vec<String> = all.flat_map(|s| s.closes.clone()).collect();
+        for i in self.chat.issues.iter_mut().filter(|i| i.done && gone.contains(&i.id) && !others.contains(&i.id)) {
+            (i.closed, i.done, i.why) = (None, false, String::new());
+        }
+        self.issues_done(&there, "Its work is there again");
+    }
+
     /// An issue becomes a step: of the plan under way, or of a new one.
-    fn do_issue(&mut self, id: &str, to: &str, tests: bool) -> Result<(), String> {
+    pub(crate) fn do_issue(&mut self, id: &str, to: &str, tests: bool) -> Result<(), String> {
         let i = self.chat.issue(id).filter(|i| i.open()).cloned().ok_or("That issue is closed or gone.")?;
         if self.chat.at_issue(&i.id) {
             return Err(format!("{} is under way already.", i.name()));
@@ -187,6 +229,8 @@ impl Room {
         }
         if let Some(p) = self.chat.plans.iter_mut().rev().find(|p| p.runs()) {
             p.steps.push(step);
+            // The one that waited goes on with it. What did not work in it still waits for the person.
+            (p.state, p.paused) = (PlanState::Going, false);
         } else {
             let p = Plan { id: self.chat.id_for("p"), state: PlanState::Going, tests, ..Plan::new(goal, vec![step]) };
             self.chat.plans.push(p);
@@ -208,17 +252,7 @@ impl Hub {
     }
 
     pub fn close_issue(&self, chat: &str, issue: &str, why: &str) -> Result<(), String> {
-        self.with(chat, |r| {
-            let all = r.chat.issues_named(&[issue.to_string()])?;
-            if r.chat.at_issue(&all[0]) {
-                return Err("Somebody is at it. Leave that step out first.".to_string());
-            }
-            r.closed_by(&all, if why.trim().is_empty() { "You closed it" } else { why.trim() }, false);
-            r.rev += 1;
-            r.touch();
-            Ok(())
-        })
-        .ok_or("That chat is gone")?
+        self.with(chat, |r| r.close_issue(issue, why)).ok_or("That chat is gone")?
     }
 
     /// Have one done, by `to` or by whoever is free first.

@@ -168,8 +168,22 @@ const github = [
   ],
   ['g16-taken', 'press Add GH-38', 'wait 3000'],
   ['g17-does-it', 'press Do It', 'wait 2500'],
+  // One of yours is posted, and one is closed.
+  [
+    'g17a-',
+    'closemenus',
+    'wait 6000',
+    'say /issue Say it in the guide',
+    'say /issue Not this one',
+    'wait 1500',
+    'press Issues',
+    'wait 3000',
+  ],
+  ['g17b-', 'press More about #', 'wait 800', 'linepick Close It', 'wait 1500', 'press More about #', 'wait 800'],
+  ['g17c-post', 'linepick Post on GitHub…', 'wait 1500'],
+  ['g17d-posted', 'press Post', 'until 20 posted=1 | facts', 'wait 1500'],
   ['g18-narrow', 'closemenus', 'wait 6000', 'size 760 700', 'wait 1500', 'sweep'],
-  ['g18-sent-', 'press Send New Work…', 'wait 3500', 'press Send', 'wait 4000', 'press Look again', 'wait 3000'],
+  ['g18-sent-', 'press Send New Work…', 'wait 3500', 'press OK', 'wait 1500', 'press Look again', 'wait 3000'],
   ['g19-light', 'size 1400 860', 'theme Light', 'press Issues', 'wait 3000'],
 ];
 // Trio runs the project's tests itself: asked first, passed, failed, fixed, and what came while you looked elsewhere.

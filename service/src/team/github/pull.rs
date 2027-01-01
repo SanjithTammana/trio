@@ -152,6 +152,14 @@ impl Hub {
             n.parse().unwrap_or(0)
         };
         if names.is_empty() && ahead == 0 {
+            // What was done since came to the same. Then there is nothing new to send, and nobody has to be asked about it again.
+            self.with(chat, |r| {
+                if let Some(p) = r.chat.pull.as_mut().filter(|p| p.live()) {
+                    p.sent = now();
+                    r.rev += 1;
+                    r.touch();
+                }
+            });
             return Err(if open.is_some() {
                 "The pull request has all of it already."
             } else {

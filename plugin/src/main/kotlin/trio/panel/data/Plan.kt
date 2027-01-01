@@ -53,7 +53,7 @@ data class Step(
     /** Somebody else has to find it good. */
     val review: Boolean = false,
     /** It changed files. */
-    val wrote: Boolean = false,
+    val wrote: List<String> = emptyList(),
     /** What is still wrong with it, for its author. */
     val back: String = "",
     /** How often it went back. */

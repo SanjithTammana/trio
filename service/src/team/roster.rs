@@ -2,9 +2,10 @@
 
 use crate::team::chat::End;
 use crate::team::choose;
+use crate::team::desk::Desk;
 use crate::team::hub::Hub;
 use crate::team::modes;
-use crate::team::room::{Desk, Room};
+use crate::team::room::Room;
 use crate::team::store::{self, Chat, LEAD, Seat, now, short};
 use std::sync::Arc;
 
@@ -82,6 +83,18 @@ impl Hub {
         Ok(id)
     }
 
+    /// Whether one more can join, and its role as it is written. Nobody is asked about one that cannot.
+    pub(crate) fn room_for(&self, chat: &str, role: &str) -> Result<String, String> {
+        let role = short(role, 24);
+        if role.is_empty() {
+            return Err("What should it do?".into());
+        }
+        match self.with(chat, |r| r.chat.seats.len()).ok_or("That chat is gone")? {
+            n if n >= MOST_SEATS => Err(format!("A chat holds {MOST_SEATS} agents at most")),
+            _ => Ok(role),
+        }
+    }
+
     pub fn add(
         &self,
         chat: &str,
@@ -91,16 +104,10 @@ impl Hub {
         model: Option<&str>,
         mode: Option<&str>,
     ) -> Result<String, String> {
-        let role = short(role, 24);
-        if role.is_empty() {
-            return Err("What should it do?".into());
-        }
+        let role = self.room_for(chat, role)?;
         let provider = agent.map(choose::name);
         let mode = mode.map(modes::known).transpose()?;
         self.with(chat, |r| {
-            if r.chat.seats.len() >= MOST_SEATS {
-                return Err(format!("A chat holds {MOST_SEATS} agents at most"));
-            }
             let parent = match under {
                 Some(u) => Some(r.chat.seat(u).cloned().ok_or_else(|| format!("There is no {u}"))?),
                 None => None,
@@ -157,7 +164,8 @@ impl Hub {
                 let mut ended = Vec::new();
                 for h in &gone {
                     r.halt(h);
-                    ended.extend(r.desks.get_mut(h).and_then(|d| d.agent.take()));
+                    let old = r.desks.get_mut(h).and_then(|d| d.agent.take());
+                    ended.extend(r.leaves(h, old));
                 }
                 // Also the turn it is in: nobody is left who could end it.
                 let theirs: Vec<_> = r.chat.tasks.iter().filter(|t| gone.contains(&t.seat)).map(|t| t.id.clone()).collect();
@@ -166,9 +174,9 @@ impl Hub {
                 Ok::<_, String>(ended)
             })
             .ok_or("That chat is gone")??;
+        self.end(chat, ended);
         self.go_on(chat);
         self.settle(chat);
-        ended.iter().for_each(|a| a.stop());
         self.tidy(chat);
         Ok(())
     }
@@ -257,12 +265,11 @@ impl Hub {
                 if s.agent == agent && s.model.as_deref() == model {
                     return Ok(None);
                 }
-                r.reseat(seat, agent, &name, model)
+                let was = r.reseat(seat, agent, &name, model)?;
+                Ok(r.leaves(seat, was))
             })
             .ok_or("That chat is gone")??;
-        if let Some(a) = old {
-            a.stop();
-        }
+        self.end(chat, old.into_iter().collect());
         // What waited for the agent before it goes to this one.
         self.pump(chat, seat);
         Ok(())

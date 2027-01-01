@@ -169,6 +169,7 @@ impl Snap {
 
     /// The store, seen from this folder.
     pub(crate) fn repo(&self) -> Result<Repository, String> {
+        crate::base::slow::begins("Git");
         // It keeps up to 256 MB of what it read, for a next time that is mostly another file.
         static ONCE: std::sync::Once = std::sync::Once::new();
         // SAFETY: a setting of the library, made once, before it opens anything.

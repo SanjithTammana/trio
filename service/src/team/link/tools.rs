@@ -156,7 +156,7 @@ pub fn run(chat: &str, seat: &str) -> Result<(), String> {
             let p = &m["params"];
             let answer = match m["method"].as_str().unwrap_or("") {
                 "initialize" => {
-                    json!({ "result": { "protocolVersion": p["protocolVersion"].as_str().unwrap_or("2025-06-18"), "capabilities": { "tools": {} }, "serverInfo": { "name": "trio", "version": env!("CARGO_PKG_VERSION") } } })
+                    json!({ "result": { "protocolVersion": p["protocolVersion"].as_str().unwrap_or("2025-06-18"), "capabilities": { "tools": {} }, "serverInfo": { "name": "trio", "version": wire::version() } } })
                 }
                 "ping" => json!({ "result": {} }),
                 "tools/list" => json!({ "result": { "tools": list() } }),

@@ -2,15 +2,16 @@
 // should give. A failure is cut down to the few steps that lead to it. Another order: TRIO_SEED=7 node tests/run.mjs <trio.exe> any-order
 import fs from 'node:fs';
 import path from 'node:path';
-import { rests } from './lib/chat.mjs';
+import { rests, until } from './lib/chat.mjs';
 import { git } from './lib/git.mjs';
 import { FAKE, check, fails, folder, get, op, sleep, test } from './lib/world.mjs';
+import { SEEN, note, wrong } from './lib/always.mjs';
 import { smallest } from './lib/smallest.mjs';
 import { Window } from './lib/window.mjs';
 
 const SEED = Number(process.env.TRIO_SEED ?? 1);
 const ROUNDS = 4;
-const STEPS = 22;
+const STEPS = 30;
 /** By then a failure has to be as small as it gets. */
 const END = Date.now() + 110_000;
 
@@ -38,14 +39,23 @@ const SAY = [
   'LOUD',
   'SNEAK d.txt x',
 ];
-const PART = ['WRITE p.txt x', 'FAILS', 'SLOW', 'hello', 'ASK', 'FAR 1 3', 'LIMIT'];
+const PART = ['WRITE p.txt x', 'FAILS', 'SLOW', 'hello', 'ASK', 'FAR 1 3', 'LIMIT', 'WRITE r.txt BUG\nFIX r.txt good', 'WRITE r.txt BUG'];
 /** Works, is out of usage, or does not start at all. */
 const KINDS = ['', ' fresh', ' spent', ' broken'];
 const DO = {
   say: (chat, c, n) =>
     op('say', { chat, text: pick(['', '@builder ', '@tester '], (n * 97) % 1) + pick(SAY, n) + ' ' + Math.floor(n * 1e4) }),
-  answer: (chat, c, n) => op('answer', { chat, ask: pick(c.asks, n)?.id ?? 'none', allow: (n * 13) % 1 < 0.7 }),
-  undo: (chat, c, n) => op('undo', { chat, change: pick(c.changes, n)?.id ?? 'none', again: (n * 13) % 1 < 0.4 }),
+  answer: (chat, c, n) =>
+    op('answer', {
+      chat,
+      ask:
+        pick(
+          c.asks.filter((a) => !a.answered),
+          n,
+        )?.id ?? 'none',
+      allow: (n * 13) % 1 < 0.7,
+    }),
+  undo: (chat, c, n) => op('undo', { chat, change: pick(c.changes.slice(-4), n)?.id ?? 'none', again: (n * 13) % 1 < 0.4 }),
   accept: (chat, c, n) => op('accept', { chat, finish: pick(c.finishes, n)?.id ?? 'none' }),
   stop: (chat) => op('stop', { chat }),
   stopOne: (chat, c, n) => op('stop', { chat, seat: pick(c.seats, n).handle }),
@@ -59,7 +69,16 @@ const DO = {
   limit: (chat, c, n) => op('limit', { chat, turns: 1 + Math.floor(n * 30) }),
   now: (chat, c, n) => op('now', { chat, seat: pick(c.seats, n).handle }),
   back: (chat, c, n) => op('take_back', { chat, task: pick(c.tasks.slice(-3), n)?.id ?? 'none' }),
-  always: (chat, c, n) => op('answer', { chat, ask: pick(c.asks, n)?.id ?? 'none', always: true }),
+  always: (chat, c, n) =>
+    op('answer', {
+      chat,
+      ask:
+        pick(
+          c.asks.filter((a) => !a.answered),
+          n,
+        )?.id ?? 'none',
+      always: true,
+    }),
   reject: (chat, c, n) => op('reject', { chat, ask: pick(c.asks.slice(-2), n)?.id ?? 'none', why: 'hello instead' }),
   model: (chat, c, n) =>
     op('model', { chat, seat: pick(c.seats, n).handle, model: pick(['cheap-1', 'better-2', undefined], (n * 31) % 1) }),
@@ -73,6 +92,14 @@ const DO = {
       to: pick(c.seats, (n * (7 + i)) % 1).handle,
       task: pick(PART, (n * (11 + i)) % 1),
       after: i && (n * (5 + i)) % 1 < 0.6 ? [i] : [],
+      review: (n * (13 + i)) % 1 < 0.3,
+      closes:
+        (n * (17 + i)) % 1 < 0.3
+          ? c.issues
+              .filter((x) => !x.closed)
+              .slice(0, 1)
+              .map((x) => '#' + x.id.slice(1))
+          : [],
     }));
     return op('say', { chat, text: '@lead PROPOSE ' + JSON.stringify({ goal: 'Any order', steps }) });
   },
@@ -95,75 +122,57 @@ const DO = {
       text: (n * 31) % 1 < 0.5 ? '' : 'WRITE h.txt',
     }),
   side: (chat, c, n) => op('side', { chat, on: n < 0.7 }),
+  issue: (chat, c, n) => op('open_issue', { chat, title: 'Issue ' + Math.floor(n * 20), text: pick(PART, (n * 31) % 1) }),
+  doIssue: (chat, c, n) =>
+    op('do_issue', { chat, issue: pick(c.issues, n)?.id ?? 'i0', to: pick([undefined, ...c.seats.map((s) => s.handle)], (n * 17) % 1) }),
+  closeIssue: (chat, c, n) => op('close_issue', { chat, issue: pick(c.issues, n)?.id ?? 'i0' }),
+  planTests: (chat, c, n) => op('plan_tests', { chat, plan: c.plans.at(-1)?.id ?? 'none', on: n < 0.7 }),
+  takeStep: (chat, c, n) => op('step', { chat, plan: c.plans.at(-1)?.id ?? 'none', step: Math.floor(n * 4), pass: true }),
+  reviewed: (chat) => op('have_reviewed', { chat }),
+  fix: (chat, c, n) => op('fix', { chat, findings: [pick(c.findings, n)?.id ?? 'f0'] }),
+  forgive: (chat, c, n) => op('forgive', { chat, finding: pick(c.findings, n)?.id ?? 'f0', why: 'fine' }),
   askAgain: (chat) => op('ask_again', { chat }),
   wait: (chat, c, n) => sleep(n * 900),
 };
-const OFTEN = [
-  'say',
-  'say',
-  'say',
-  'say',
-  'wait',
-  'wait',
-  'answer',
-  'answer',
-  'undo',
-  'undo',
-  'now',
-  'back',
-  'propose',
-  'go',
-  'go',
-  'handOver',
-];
-const NAMES = [...OFTEN, ...Object.keys(DO)];
-
-/** What is wrong with a chat, whatever was done to it. */
-function wrong({ chat: c, working, settled }) {
-  const seats = c.seats.map((s) => s.handle);
-  const twice = (l) => l.map((x) => x.id).find((x, i, all) => all.indexOf(x) !== i);
-  for (const s of c.says) if (s.back && s.from) return 'something an agent said was taken back';
-  for (const l of ['says', 'tasks', 'asks', 'changes', 'finishes', 'plans']) if (twice(c[l])) return `two ${l} are called ${twice(c[l])}`;
-  if (new Set(seats).size < seats.length) return 'two agents have one name: ' + seats;
-  if (!seats.includes('lead')) return 'nobody leads';
-  for (const w of working) if (!seats.includes(w)) return w + ' works but is not on the team';
-  if (settled && working.length) return 'settled while somebody works';
-  for (const t of c.tasks) {
-    if (t.ended && t.started && t.ended < t.started) return 'a turn ended before it began: ' + t.id;
-    if (!t.ended && !seats.includes(t.seat)) return `a turn of ${t.seat}, who is gone, never ends`;
-  }
-  // Several messages can be read in one turn. Then they have the same beginning.
-  const runs = [...new Set(c.tasks.filter((t) => t.started && !t.ended).map((t) => t.seat + ' ' + t.started))].map((t) => t.split(' ')[0]);
-  if (new Set(runs).size < runs.length) return 'one agent has two turns at once: ' + runs;
-  for (const a of c.asks) if (!a.answered && !working.includes(a.seat)) return `a question of ${a.seat}, who does not work, still waits`;
-  if (c.plans.filter((p) => p.state === 'proposed').length > 1) return 'two plans wait for a yes';
-  if (c.plans.filter((p) => p.state === 'going').length > 1) return 'two plans are under way';
-  for (const p of c.plans) {
-    for (const [i, s] of p.steps.entries()) {
-      const t = c.tasks.find((t) => t.id === s.task);
-      if (s.state === 'works' && (!t || t.ended)) return `step ${i} of ${p.id} works, but not its task`;
-      if (s.state === 'waits' && t && !t.ended) return `step ${i} of ${p.id} waits, but its task works`;
-      if (p.state === 'proposed' && s.task) return 'a step began before the yes';
-      if (s.state === 'works' && !s.after.every((n) => ['done', 'skipped'].includes(p.steps[n].state)))
-        return `step ${i} of ${p.id} began too early`;
-    }
-    if (p.state === 'done' && p.steps.some((s) => !['done', 'skipped'].includes(s.state))) return p.id + ' is done, but not its steps';
-    if (p.state === 'going' && settled && !p.steps.some((s) => s.state === 'works')) return p.id + ' is under way, and nobody works on it';
-    if (!p.says.length || !p.says.every((id) => c.says.some((s) => s.id === id))) return p.id + ' stands nowhere in the chat';
-  }
-  const at = (id) => c.says.findIndex((s) => s.id === id);
-  for (const [i, s] of c.says.entries()) {
-    if (s.about && !(at(s.about) >= 0 && at(s.about) < i && !s.from && s.to)) return 'something was handed over that nobody said: ' + s.id;
-  }
-  const tested = c.finishes.filter((f) => f.check?.state === 'running');
-  if (tested.length > 1) return 'two tests run at once';
-  if (tested.length && settled) return 'settled while tests run';
-  const changes = c.changes.map((x) => x.id);
-  for (const f of c.finishes) {
-    if (!f.files.length) return 'an empty card: ' + f.id;
-    for (const x of f.changes) if (!changes.includes(x)) return `the card ${f.id} is about ${x}, which is not there`;
-  }
-  return null;
+const open = (c) => c.plans.at(-1) && ['proposed', 'going', 'held'].includes(c.plans.at(-1).state);
+const asks = (c) => c.asks.some((a) => !a.answered);
+const waits = (c) => c.tasks.some((t) => !t.started && !t.ended);
+const issues = (c) => c.issues.some((x) => !x.closed);
+const found = (c) => c.findings.some((f) => ['open', 'sent'].includes(f.state));
+/** How often each is done, and what has to be there for it. Without that nearly everything would be refused, and nothing tried. */
+const OFTEN = {
+  say: [8],
+  wait: [4],
+  answer: [12, asks],
+  always: [2, asks],
+  reject: [3, asks],
+  undo: [3, (c) => c.changes.some((x) => x.seat !== 'you')],
+  accept: [2, (c) => c.finishes.some((f) => !f.accepted)],
+  now: [3, waits],
+  back: [3, waits],
+  propose: [6, (c) => !open(c)],
+  go: [12, (c) => ['proposed', 'held'].includes(c.plans.at(-1)?.state)],
+  dropPlan: [1, open],
+  step: [3, open],
+  takeStep: [4, (c) => c.plans.at(-1)?.state === 'held'],
+  planTests: [2, open],
+  issue: [3],
+  doIssue: [5, issues],
+  closeIssue: [1, issues],
+  reviewed: [4, (c) => c.changes.length],
+  fix: [4, found],
+  forgive: [2, found],
+  runTests: [3, (c) => c.finishes.length],
+  fixTests: [6, (c) => c.finishes.at(-1)?.check?.state === 'failed'],
+  handOver: [2, (c) => c.says.some((s) => s.from && s.from !== 'trio')],
+  askAgain: [1, (c) => c.always.length],
+  remove: [1, (c) => c.seats.length > 2],
+  add: [2, (c) => c.seats.length < 7],
+};
+/** What one can do now, by its number. */
+function choose(c, n) {
+  const all = Object.keys(DO).flatMap((k) => ((OFTEN[k]?.[1]?.(c) ?? true) ? Array(OFTEN[k]?.[0] ?? 1).fill(k) : []));
+  return pick(all, n);
 }
 
 let made = 0;
@@ -180,11 +189,20 @@ async function run(steps) {
   const chat = await op('new', { cwd, agent: FAKE, mode: 'auto' });
   await op('add', { chat, role: 'Builder' });
   const w = new Window(chat);
-  for (const [i, [name, n]] of steps.entries()) {
-    const why = await fails(Promise.resolve(DO[name](chat, (await get(chat)).chat, n)));
-    if (why && /panick|internal|unwrap/i.test(why)) return `${name}: ${why}`;
+  for (const [i, step] of steps.entries()) {
+    const [name, n, pause] = step;
+    const c = (await get(chat)).chat;
+    // So that it can be done again without the ones before it.
+    if (typeof name === 'number') step[0] = choose(c, name);
+    const why = await fails(Promise.resolve(DO[step[0]](chat, c, n)));
+    // Sometimes the next one comes at once, and sometimes when all of it is done.
+    await until(chat, (g) => g.settled && !g.working.length, pause < 0.4 ? 1 : pause * 4000);
+    SEEN.add(`${step[0]}${why ? ' refused' : ''}`);
+    if (why && /panick|internal|unwrap/i.test(why)) return `${step[0]}: ${why}`;
     await w.follow();
-    const bad = wrong(await get(chat));
+    const now = await get(chat);
+    note(now);
+    const bad = wrong(now);
     if (bad) return `after ${i + 1} steps: ${bad}`;
   }
   // Then it is stopped, and has to be as good as new.
@@ -218,7 +236,7 @@ await test(async () => {
     Array.from({ length: ROUNDS }, async (_, i) => {
       const seed = SEED * 100 + i;
       const roll = dice(seed);
-      const steps = Array.from({ length: STEPS }, () => [pick(NAMES, roll()), roll()]);
+      const steps = Array.from({ length: STEPS }, () => [roll(), roll(), roll()]);
       const why = await run(steps).catch((e) => e.stack);
       if (!why) return check('any order, seed ' + seed, true);
       console.log(`seed ${seed}: ${why}`);
@@ -226,4 +244,5 @@ await test(async () => {
       check('any order, seed ' + seed, false, { why: less.why ?? why, steps: less.steps.map(([a, n]) => `${a} ${n.toFixed(4)}`) });
     }),
   );
+  if (process.env.TRIO_SEEN) console.log('SEEN ' + [...SEEN].sort().join(', '));
 });
