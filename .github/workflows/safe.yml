@@ -28,7 +28,7 @@ jobs:
         with:
           tool: cargo-deny@0.22.3,cargo-machete@0.10.1
       - name: Known faults, licences and sources
-        run: for d in service hear; do cargo deny --manifest-path $d/Cargo.toml --locked check --config "$PWD/deny.toml"; done
+        run: for d in service hear; do cargo deny --manifest-path $d/Cargo.toml --locked check; done
       - name: Packages nobody uses
         run: cargo machete service hear
       - name: The licences that go with the plugin

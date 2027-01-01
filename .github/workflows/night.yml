@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: night-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   SEED: ${{ github.run_number }}${{ github.run_attempt }}

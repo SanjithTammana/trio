@@ -197,8 +197,8 @@ jobs:
       - name: Attack the window
         working-directory: plugin
         run: |
-          ide=$(tail -1 where.txt); screen=""; [[ "$RUNNER_OS" == Linux ]] && screen="xvfb-run -a -s '-screen 0 1920x1200x24'"
-          bad=0; for seed in 101 102; do eval $screen node tools/attack.mjs --ide '"$ide"' --seed $seed --seconds 60 || bad=1; done; exit $bad
+          ide=$(tail -1 where.txt); screen=(); [[ "$RUNNER_OS" == Linux ]] && screen=(xvfb-run -a -s '-screen 0 1920x1200x24')
+          bad=0; for seed in 101 102; do ${screen[@]+"${screen[@]}"} node tools/attack.mjs --ide "$ide" --seed $seed --seconds 60 || bad=1; done; exit $bad
       # A chat with 1600 messages may cost at most twice as much work as a new one.
       - name: A very long chat
         if: runner.os == 'Linux'

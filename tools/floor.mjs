@@ -4,7 +4,7 @@ import fs from 'node:fs';
 
 const MOST = { GLIBC: '2.28', GLIBCXX: '3.4.25', CXXABI: '1.3.11' };
 // There on every Linux with a desktop.
-const LIBRARIES = /^(libc|libm|libdl|libpthread|librt|libgcc_s|libstdc\+\+|libgomp|ld-linux-[\w-]+)\.so/;
+const LIBRARIES = /^(libc|libm|libdl|libpthread|librt|libutil|libgcc_s|libstdc\+\+|libgomp|ld-linux-[\w-]+)\.so/;
 const newer = (a, b) => a.localeCompare(b, 'en', { numeric: true }) > 0;
 let bad = 0;
 for (const file of process.argv.slice(2)) {
