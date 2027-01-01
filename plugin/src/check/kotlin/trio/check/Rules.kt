@@ -7,13 +7,18 @@ import java.awt.Component
 import java.awt.Container
 import java.awt.Rectangle
 import javax.swing.AbstractButton
+import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JFrame
 import javax.swing.JLabel
 import javax.swing.JLayeredPane
+import javax.swing.JList
+import javax.swing.JSlider
 import javax.swing.JTextArea
+import javax.swing.JTree
 import javax.swing.JViewport
 import javax.swing.SwingUtilities
+import javax.swing.text.JTextComponent
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -48,7 +53,9 @@ class Rules(private val frame: JFrame) {
             answers() +
             all.filterIsInstance<AbstractButton>().flatMap(::button) +
             all.filterIsInstance<JLabel>().flatMap(::label) +
+            all.filter(::nameless).map { "a screen reader has no name for ${it.javaClass.simpleName} in ${path(it)}" } +
             all.filterIsInstance<JTextArea>().filter(::squeezed).map { "\"${it.text.take(40)}\" has no room in ${path(it)}" } +
+            all.filterIsInstance<JTextArea>().filter { it.text.isNotBlank() && it.height > 0 && faint(it) }.map(::hardly) +
             overlaps(all) +
             UIUtil.findComponentsOfType(frame.rootPane, ChatView::class.java).filter { it.isShowing && fair(it) }.flatMap(::wayOn)
     }
@@ -86,6 +93,13 @@ class Rules(private val frame: JFrame) {
         }
     }
 
+    /** What the keyboard can reach and has no name of its own: somebody who cannot see it hears only "button". */
+    private fun nameless(c: Component): Boolean {
+        val used =
+            c is AbstractButton || c is JTextComponent && c.isEditable || c is JComboBox<*> || c is JSlider || c is JTree || c is JList<*>
+        return used && c.isFocusable && c.isEnabled && c.accessibleContext?.accessibleName.isNullOrBlank()
+    }
+
     /** Words pushed away by what is beside them. Words left out on purpose have no size at all. */
     private fun squeezed(t: JTextArea): Boolean {
         val m = t.getFontMetrics(t.font)
@@ -95,13 +109,17 @@ class Rules(private val frame: JFrame) {
     private fun label(l: JLabel): List<String> {
         if (l.text.isNullOrBlank() || l.width <= 0) return emptyList()
         val cut = l.width < l.preferredSize.width - 2 && l.toolTipText.isNullOrEmpty() && l.getClientProperty(CARD) == null
-        val faint = contrast(l.foreground, behind(l)) < LEAST_CONTRAST
         return listOfNotNull(
             "\"${l.text.take(40)}\" says null in ${path(l)}".takeIf { Regex("\\bnull\\b") in l.text },
             "\"${l.text.take(40)}\" is cut and cannot be read anywhere in ${path(l)}".takeIf { cut },
-            "\"${l.text.take(40)}\" can hardly be seen, ${hex(l.foreground)} on ${hex(behind(l))}, in ${path(l)}".takeIf { faint },
+            hardly(l).takeIf { faint(l) },
         )
     }
+
+    private fun faint(c: Component) = contrast(c.foreground, behind(c)) < LEAST_CONTRAST
+
+    private fun hardly(c: Component) =
+        "${said(c)} can hardly be seen, ${hex(c.foreground)} on ${hex(behind(c))} is ${"%.1f".format(contrast(c.foreground, behind(c)))}, in ${path(c)}"
 
     /**
      * Buttons and words that lie on top of each other, wherever they belong. The tree draws lines and cards over one another on purpose,
@@ -170,7 +188,8 @@ class Rules(private val frame: JFrame) {
         private val RIM = JBUI.scale(6)
         /** The least width of a part of a chat in which everything still has to be readable. */
         const val PANE = 200
-        private const val LEAST_CONTRAST = 2.0
+        /** What people with weak eyes need for words (WCAG 2.2, level AA). */
+        private const val LEAST_CONTRAST = 4.5
 
         fun <T : javax.swing.JComponent> find(frame: JFrame, type: Class<T>) =
             UIUtil.findComponentsOfType(frame.rootPane, type).filter { it.isShowing }
@@ -188,7 +207,8 @@ class Rules(private val frame: JFrame) {
 
         fun Rectangle.covers() = width > RIM && height > RIM
 
-        fun said(c: Component) = "\"" + ((c as? AbstractButton)?.text ?: (c as? JLabel)?.text).orEmpty().take(30) + "\""
+        fun said(c: Component) =
+            "\"" + ((c as? AbstractButton)?.text ?: (c as? JLabel)?.text ?: (c as? JTextArea)?.text).orEmpty().take(30) + "\""
 
         fun path(c: Component) =
             generateSequence(c.parent) { it.parent }

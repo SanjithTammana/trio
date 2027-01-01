@@ -69,6 +69,19 @@ pub(crate) fn said(e: git2::Error) -> String {
     format!("Trio's saved states: {}", store::short(e.message(), 200))
 }
 
+/// What is different in the folder. Git gives up on all of it when one file gets shorter while it is read (a build, a log),
+/// so Trio looks again. Each time is a new look at everything, never a part of an old one.
+fn differs<'a>(repo: &'a Repository, index: &Index, how: &mut DiffOptions) -> Result<git2::Diff<'a>, String> {
+    let mut look = || repo.diff_index_to_workdir(Some(index), Some(how));
+    for wait in [0, 5, 10, 20, 40, 80, 160, 320] {
+        match look() {
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(wait)),
+            ok => return ok.map_err(said),
+        }
+    }
+    look().map_err(said)
+}
+
 pub(crate) fn tree<'a>(repo: &'a Repository, state: &str) -> Result<git2::Tree<'a>, String> {
     Oid::from_str(state).and_then(|o| repo.find_tree(o)).map_err(|_| "That state is not there any more".into())
 }
@@ -190,7 +203,7 @@ impl Snap {
         {
             let mut how = DiffOptions::new();
             how.include_untracked(true).recurse_untracked_dirs(true).include_typechange(true).skip_binary_check(true).ignore_filemode(true);
-            for d in repo.diff_index_to_workdir(Some(&index), Some(&mut how)).map_err(said)?.deltas() {
+            for d in differs(&repo, &index, &mut how)?.deltas() {
                 let Some(p) = d.new_file().path().or(d.old_file().path()) else { continue };
                 match d.status() {
                     // A name that ends in / is a repository of its own inside this one.
@@ -236,7 +249,7 @@ impl Snap {
         let mut how = DiffOptions::new();
         how.include_untracked(true).recurse_untracked_dirs(true).include_ignored(true).recurse_ignored_dirs(true).skip_binary_check(true);
         let never: Vec<&str> = NEVER.lines().filter(|l| !l.is_empty()).map(|l| l.trim_end_matches('/')).collect();
-        let all = repo.diff_index_to_workdir(Some(&index), Some(&mut how)).map_err(said)?;
+        let all = differs(&repo, &index, &mut how)?;
         let out = all.deltas().filter(|d| matches!(d.status(), Delta::Ignored | Delta::Untracked));
         let names = out.filter_map(|d| Some(paths_of(d.new_file().path()?, Path::new(""))));
         Ok(names.filter(|p| !p.split('/').any(|part| never.contains(&part))).collect())
@@ -322,6 +335,35 @@ pub(super) mod tests {
         let files = s.changed(&before, &after).unwrap();
         let seen: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.how.as_str(), f.add, f.del)).collect();
         assert_eq!(seen, [("b.txt", "D", Some(0), Some(1)), ("c.bin", "A", None, None), ("new one.txt", "A", Some(2), Some(0))]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A build or a log writes while Trio looks. That must not end anybody's turn.
+    #[test]
+    fn a_file_that_is_being_written_stops_nothing() {
+        let (root, dir, s) = pretend("busy");
+        let (f, done) = (dir.join("log.txt"), std::sync::atomic::AtomicBool::new(false));
+        std::fs::write(&f, "x".repeat(50_000)).unwrap();
+        std::fs::write(dir.join("a.txt"), "0").unwrap();
+        s.save().unwrap();
+        let (mut failed, rounds) = (Vec::new(), 300);
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    // Emptied first, then as long as before.
+                    let _ = std::fs::write(&f, "y".repeat(50_000));
+                }
+            });
+            for i in 1..=rounds {
+                std::fs::write(dir.join("a.txt"), i.to_string()).unwrap();
+                match s.save() {
+                    Ok(state) => assert_eq!(s.file(&state, "a.txt").unwrap().unwrap(), i.to_string().as_bytes()),
+                    Err(e) => failed.push(e),
+                }
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert!(failed.is_empty(), "{} of {rounds}: {}", failed.len(), failed[0]);
         let _ = std::fs::remove_dir_all(root);
     }
 

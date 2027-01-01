@@ -1,0 +1,13 @@
+name: Something is wrong
+description: Trio did something it should not have
+body:
+  - type: textarea
+    attributes: { label: What did you do, and what happened? }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Trio, IDE and system, placeholder: 'Trio 0.5.3, PyCharm 2026.3, Windows 11' }
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: Anything from the log
+      description: 'Help → Show Log. It can hold names of your files and what you wrote: please take those out.'

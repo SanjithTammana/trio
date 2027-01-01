@@ -5,12 +5,16 @@ use crate::team::room::Room;
 use crate::team::seat::Ears;
 use crate::team::store::{Ask, Far, Trouble, Wants, now};
 use crate::team::turn::free::files_of;
-use crate::team::turn::steps::{both_ends, elsewhere, ours, raw_command, seen, text_of, unwrap_shell};
+use crate::team::turn::steps::{askable, both_ends, elsewhere, ours, raw_command, seen, text_of, unwrap_shell};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// The same step failing the same way, or rounds of edits with failing tests, before the person is told.
 const AGAIN: u32 = 3;
+/// A message that is longer gets no more added.
+const WORDS: usize = 24_000;
+/// What is longer is no file on any computer.
+const PATH: usize = 32_768;
 
 pub(crate) struct SeatEars {
     pub(crate) hub: Arc<Hub>,
@@ -90,7 +94,7 @@ impl Ears for SeatEars {
 }
 
 impl Room {
-    fn heard(&mut self, seat: &str, u: &Value) {
+    pub(crate) fn heard(&mut self, seat: &str, u: &Value) {
         if u["sessionUpdate"] == "usage_update" {
             return self.usage(seat, u);
         }
@@ -136,9 +140,9 @@ impl Room {
         }
         let last = self.desks[seat].lines.last().filter(|l| l.kind == "text" && l.id == id).map(|l| l.text.len());
         match last {
-            Some(len) if len < 24_000 => {
+            Some(len) if len < WORDS => {
                 let at = self.desks[seat].lines.len() - 1;
-                self.change(seat, at, |l| l.text.extend(text.chars().take(24_000)));
+                self.change(seat, at, |l| l.text.extend(text.chars().take(WORDS)));
             }
             Some(_) => {}
             None => self.line(seat, "text", |l| {
@@ -161,6 +165,7 @@ impl Room {
         let path = u["locations"][0]["path"]
             .as_str()
             .or_else(|| ["filePath", "file_path", "path", "AbsolutePath"].iter().find_map(|k| u["rawInput"][k].as_str()))
+            .filter(|p| p.len() <= PATH)
             .map(|p| self.at_home(seat, p))
             .or(old_path);
         let title = self.step_title(u, u["kind"].as_str().or(old_kind.as_deref()), path.as_deref());
@@ -256,7 +261,7 @@ impl Room {
         self.alarm(&note, Trouble::looping(seat));
     }
 
-    fn asked(&mut self, seat: &str, request: Value, p: &Value) {
+    pub(crate) fn asked(&mut self, seat: &str, request: Value, p: &Value) {
         let Some(agent) = self.desks.get(seat).and_then(|d| d.agent.clone()) else { return };
         let find = |kinds: [&str; 2]| {
             kinds
@@ -290,6 +295,7 @@ impl Room {
             .or_else(|| call["title"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string))
             .or_else(|| told.map(|t| t.1.clone()))
             .or_else(line)
+            .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| "use a tool".into());
         // Files read better from the project on. A shell command stays exactly as it would run.
         if call["kind"].as_str().is_some_and(|k| k != "execute") {
@@ -309,8 +315,8 @@ impl Room {
         if lasting {
             command += "\n(From then on without asking: this agent offers no single yes)";
         }
-        let command = seen(&command);
-        let always = real && !lasting && !refused;
+        let (command, whole) = askable(&seen(&command));
+        let always = real && whole && !lasting && !refused;
         let known = always && self.always(&command) && !self.desks[seat].stopping;
         if known || !lasting && !yes.is_null() && self.free_to_edit(seat, call, kind.as_deref()) {
             agent.reply(&request, json!({ "outcome": "selected", "optionId": yes }));

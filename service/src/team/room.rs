@@ -148,6 +148,7 @@ impl Room {
         let rev = self.rev;
         if let Some(l) = self.desks.get_mut(seat).and_then(|d| d.lines.get_mut(at)) {
             set(l);
+            l.text = clip(&l.text);
             l.rev = rev;
             let n = l.n;
             self.unsaved.insert((seat.into(), n));

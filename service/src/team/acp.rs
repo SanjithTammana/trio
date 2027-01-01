@@ -1,5 +1,6 @@
 //! An agent that speaks ACP: a process of its own, asked and answered in lines of JSON.
 
+use crate::base::lines;
 use crate::team::choose;
 use crate::team::models;
 use crate::team::modes;
@@ -7,7 +8,7 @@ use crate::team::seat::{Agent, Ears, Place, Session};
 use crate::team::setup;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -47,9 +48,9 @@ impl Acp {
         let (mut child, tree) = crate::base::proctree::spawn_std(&mut c).map_err(|e| format!("{name} could not start: {e}"))?;
         let (mut stdin, stdout, stderr) =
             (child.stdin.take().ok_or("no stdin")?, child.stdout.take().ok_or("no stdout")?, child.stderr.take().ok_or("no stderr")?);
-        let (out, lines) = channel::<String>();
+        let (out, orders) = channel::<String>();
         std::thread::spawn(move || {
-            for l in lines {
+            for l in orders {
                 if stdin.write_all(l.as_bytes()).and_then(|()| stdin.write_all(b"\n")).and_then(|()| stdin.flush()).is_err() {
                     break;
                 }
@@ -58,7 +59,7 @@ impl Acp {
         let said = Arc::new(Mutex::new(String::new()));
         let keep = said.clone();
         std::thread::spawn(move || {
-            for l in lines_of(stderr).filter(|l| !l.trim().is_empty()) {
+            for l in lines::each(BufReader::new(stderr)).filter(|l| !l.trim().is_empty()) {
                 *keep.lock().unwrap() = l;
             }
         });
@@ -76,7 +77,7 @@ impl Acp {
         });
         let me = agent.clone();
         std::thread::spawn(move || {
-            for l in lines_of(stdout) {
+            for l in lines::each(BufReader::new(stdout)) {
                 if let Ok(m) = serde_json::from_str::<Value>(&l) {
                     me.heard(m, &*ears);
                 }
@@ -344,10 +345,6 @@ impl Agent for Acp {
 }
 
 /// Line by line. A letter that is no proper text does not end it.
-fn lines_of(r: impl std::io::Read) -> impl Iterator<Item = String> {
-    BufReader::new(r).split(b'\n').map_while(Result::ok).map(|l| String::from_utf8_lossy(&l).into_owned())
-}
-
 /// The values of a select option, whose choices can be in groups.
 fn choices(options: &Value) -> Vec<String> {
     options

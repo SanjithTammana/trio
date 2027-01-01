@@ -58,15 +58,20 @@ pub(crate) fn unwrap_shell(command: &str) -> String {
 
 /// The start of a long output, and more of its end: that is where it says how it went.
 pub(crate) fn both_ends(text: &str) -> String {
-    const START: usize = 1000;
-    const END: usize = 3000;
-    let all = text.chars().count();
-    if all <= START + END {
-        return text.to_string();
-    }
-    let start: String = text.chars().take(START).collect();
-    let end: String = text.chars().skip(all - END).collect();
-    format!("{start}\n… {} characters left out …\n{end}", all - START - END)
+    ends(text, 1000, 3000).unwrap_or_else(|| text.to_string())
+}
+
+/// What a question shows, and whether that is all of it. Nobody reads more than this, and the window has to draw it.
+pub(crate) fn askable(command: &str) -> (String, bool) {
+    ends(command, 30_000, 10_000).map_or_else(|| (command.to_string(), true), |cut| (cut, false))
+}
+
+/// The first `start` and the last `end` letters, when there are more.
+fn ends(text: &str, start: usize, end: usize) -> Option<String> {
+    let left = text.chars().count().checked_sub(start + end).filter(|n| *n > 0)?;
+    let first: String = text.chars().take(start).collect();
+    let last: String = text.chars().skip(start + left).collect();
+    Some(format!("{first}\n… {left} characters left out …\n{last}"))
 }
 
 impl Room {
@@ -128,14 +133,21 @@ pub(crate) fn elsewhere(call: &Value, place: &str) -> bool {
         .any(|p| !p.is_empty() && p != "." && clean(p) != clean(place))
 }
 
+/// Takes no room, or turns what follows around. The last range can carry a whole second text that only a model reads.
+/// (Unicode: Default_Ignorable_Code_Point, but for what chooses how the emoji before it looks.)
+fn hides(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}')
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}')
+        || matches!(c, '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
 /// Letters that turn text around or hide in it would let a command look like another one. They are shown as a box.
 pub(crate) fn seen(text: &str) -> String {
     text.replace("\r\n", "\n")
         .chars()
         .map(|c| match c {
             '\n' | '\t' => c,
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => '\u{25a1}',
-            c if c.is_control() => '\u{25a1}',
+            c if c.is_control() || hides(c) => '\u{25a1}',
             c => c,
         })
         .collect()
@@ -145,6 +157,16 @@ pub(crate) fn seen(text: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn nothing_hides_in_a_question() {
+        for c in "\u{ad}\u{202e}\u{2028}\u{200b}\u{3164}\u{feff}\u{e0041}\u{e0101}\0\u{1b}".chars() {
+            assert_eq!(seen(&format!("ls{c} -a")), "ls\u{25a1} -a", "{c:?}");
+        }
+        assert_eq!(seen("äß 日本 ❤\u{fe0f}\tx\r\ny"), "äß 日本 ❤\u{fe0f}\tx\ny");
+        let long = "x".repeat(40_001);
+        assert!(askable(&long[1..]) == (long[1..].into(), true) && askable(&long).0.contains("… 1 characters left out …"));
+    }
 
     #[test]
     fn only_trios_own_tools_need_no_question() {

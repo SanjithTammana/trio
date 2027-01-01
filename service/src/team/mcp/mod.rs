@@ -14,7 +14,7 @@ use crate::team::store;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -249,11 +249,7 @@ pub fn try_it(cwd: &str, id: &str) -> Result<String, String> {
     let (mut to, from) = (child.stdin.take().ok_or("no stdin")?, child.stdout.take().ok_or("no stdout")?);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        BufReader::new(from)
-            .lines()
-            .map_while(Result::ok)
-            .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
-            .all(|m| tx.send(m).is_ok())
+        crate::base::lines::each(BufReader::new(from)).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).all(|m| tx.send(m).is_ok())
     });
     let until = Instant::now() + LONG;
     let mut ask = |id: u64, method: &str, params: Value| -> Result<Value, String> {
