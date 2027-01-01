@@ -57,8 +57,11 @@ await test(async () => {
   k = card(g).check;
   check('by itself when the team is done', runs() === 2 && k.output.includes('a.txt is bad'), k);
   check('not done before the result is known', g.settled);
+  // On hold, so that it cannot have answered before the second click.
+  await op('hold', { chat, seat: 'builder', on: true });
   await op('fix_check', { chat });
-  check('sent to be fixed once', !!(await fails(op('fix_check', { chat }))));
+  check('sent to be fixed once', (await fails(op('fix_check', { chat })))?.includes('has it already'));
+  await op('hold', { chat, seat: 'builder', on: false });
   g = await rests(chat);
   const sent = g.chat.says.filter((s) => s.from === null).at(-1);
   check('to who wrote it, with what the tests said', sent.to === 'builder' && sent.text.includes('a.txt is bad'), sent);

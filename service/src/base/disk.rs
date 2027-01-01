@@ -5,11 +5,16 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// `path` as Trio writes it: with `/`, without one at its end, and without the mark Windows puts before long names.
+/// `path` as Trio writes it: with `/`, without one at its end, without the mark Windows puts before long names, and with the
+/// letter of a drive large. Drives have no case on any disk.
 pub(crate) fn plain(path: &str) -> String {
     let p = path.replace('\\', "/");
     let p = p.strip_prefix("//?/UNC/").map_or_else(|| p.strip_prefix("//?/").unwrap_or(&p).to_string(), |rest| format!("//{rest}"));
-    p.trim_end_matches('/').to_string()
+    let mut p = p.trim_end_matches('/').to_string();
+    if let [b'a'..=b'z', b':', b'/', ..] = p.as_bytes() {
+        p[..1].make_ascii_uppercase();
+    }
+    p
 }
 
 /// The name behind all the others, if it is there.
@@ -110,6 +115,7 @@ mod tests {
 
     #[test]
     fn windows_long_names_are_the_plain_ones() {
-        assert_eq!([r"\\?\C:\a\b\", r"\\?\UNC\s\x", "/a/b//", "C:/a"].map(plain), ["C:/a/b", "//s/x", "/a/b", "C:/a"]);
+        let all = [r"\\?\C:\a\b\", r"\\?\UNC\s\x", "/a/b//", "C:/a", r"c:\a", "c:a", "é:/a", ""];
+        assert_eq!(all.map(plain), ["C:/a/b", "//s/x", "/a/b", "C:/a", "C:/a", "c:a", "é:/a", ""]);
     }
 }

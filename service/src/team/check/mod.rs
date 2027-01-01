@@ -254,7 +254,11 @@ impl Hub {
                     k.command,
                     crate::base::text::prune_detail(&k.output, FOR_AGENT)
                 );
-                let seat = hands(r, wrote.as_deref());
+                let (sent, seat) = (k.sent, hands(r, wrote.as_deref()));
+                // On hold it has not read the first one yet.
+                if sent && r.desks.get(&seat).is_some_and(|d| !d.queue.is_empty()) {
+                    return Err(format!("{} has it already.", r.chat.name(&seat)));
+                }
                 if let Some(k) = r.chat.finishes.last_mut().and_then(|f| f.check.as_mut()) {
                     k.sent = true;
                 }
