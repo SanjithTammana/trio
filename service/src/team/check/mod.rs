@@ -74,8 +74,8 @@ impl Check {
 
 /// What the person said about the tests of a project.
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct Wish {
-    command: String,
+pub(crate) struct Wish {
+    pub(crate) command: String,
     /// Whenever a team is done.
     #[serde(default)]
     auto: bool,
@@ -85,7 +85,7 @@ fn file(project: &str) -> Result<PathBuf, String> {
     Ok(store::home()?.join("checks").join(format!("{}.json", snap::name(project))))
 }
 
-fn wish(project: &str) -> Wish {
+pub(crate) fn wish(project: &str) -> Wish {
     file(project).ok().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
@@ -101,6 +101,10 @@ fn keep(project: &str, w: &Wish) -> Result<(), String> {
 pub(crate) struct Checking(Option<Arc<Run>>);
 
 impl Checking {
+    pub(crate) fn of(run: Arc<Run>) -> Self {
+        Self(Some(run))
+    }
+
     pub(crate) fn on(&self) -> bool {
         self.0.is_some()
     }
@@ -145,6 +149,11 @@ impl Hub {
         keep(&c.cwd, &Wish { command: command.into(), auto: auto && !command.is_empty() })
     }
 
+    /// Whether the person wants the tests run without being asked.
+    pub(crate) fn tests_by_itself(&self, chat: &str) -> bool {
+        self.chat(chat).is_some_and(|c| wish(&c.cwd).auto)
+    }
+
     /// Run the tests on what the team has done. `tell`: say in the chat how it went.
     pub fn check(self: &Arc<Self>, chat: &str, tell: bool) -> Result<(), String> {
         let c = self.chat(chat).ok_or("That chat is gone")?;
@@ -167,15 +176,7 @@ impl Hub {
                 if !f.changes.iter().any(|c| stands.contains(c)) {
                     return Err("That work was taken back.");
                 }
-                f.check = Some(Check {
-                    command: command.clone(),
-                    at: now(),
-                    state: How::Running,
-                    secs: 0,
-                    output: String::new(),
-                    old: false,
-                    sent: false,
-                });
+                f.check = Some(Check::begun(&command));
                 let (id, dir) = (f.id.clone(), if f.project { cwd } else { place });
                 let run = Arc::new(Run::default());
                 r.checking = Checking(Some(run.clone()));
@@ -205,6 +206,8 @@ impl Hub {
                 r.rev += 1;
                 r.touch();
             });
+            // A step may have waited to be tested.
+            hub.go_on_at(Some(&dir));
         });
         Ok(())
     }
@@ -219,7 +222,8 @@ impl Hub {
 
     /// There is a new card: test it when the person wants that always, or had a failure fixed.
     pub(crate) fn check_new(self: &Arc<Self>, chat: &str) {
-        let Some(c) = self.chat(chat) else { return };
+        // The tests of its last step were the same.
+        let Some(c) = self.chat(chat).filter(|c| c.finishes.last().is_some_and(|f| f.check.is_none())) else { return };
         let fixed = c.finishes.iter().rev().nth(1).and_then(|f| f.check.as_ref()).is_some_and(|k| k.sent);
         if !fixed && !wish(&c.cwd).auto {
             return;

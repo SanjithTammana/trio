@@ -6,8 +6,7 @@ use crate::team::modes;
 use crate::team::review::find::{Finding, State};
 use crate::team::review::{reviews, rules};
 use crate::team::room::{Note, Room};
-use crate::team::store::Trouble;
-use crate::team::store::{LEAD, short};
+use crate::team::store::{Change, LEAD, Trouble, short};
 use crate::team::turn::finish::Review;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,7 +14,7 @@ use std::sync::Arc;
 const PLEASE: &str = "Review what changed.";
 
 /// Whom a review goes to.
-enum Who {
+pub(crate) enum Who {
     Seat(String),
     /// Nobody here can: a new teammate, on one of these agents, the best first, and who wrote the work.
     New(Vec<String>, Vec<String>),
@@ -37,15 +36,19 @@ impl Room {
             }
             .into());
         }
+        Ok(self.reviewer_for(&work))
+    }
+
+    pub(crate) fn reviewer_for(&self, work: &[&Change]) -> Who {
         let wrote = |h: &str| work.iter().any(|c| c.seat == h);
         let by: Vec<&str> = work.iter().filter_map(|c| self.wrote_by(c)).collect();
         let here = || self.chat.seats.iter().filter(|s| reviews(&s.role) && !wrote(&s.handle));
         // Another maker's agent sees more than the one that wrote it.
         if let Some(s) = here().find(|s| !by.contains(&s.agent.as_str())).or_else(|| here().next()) {
-            return Ok(Who::Seat(s.handle.clone()));
+            return Who::Seat(s.handle.clone());
         }
         let agents = self.chat.stand_ins.iter().chain(self.chat.seats.iter().map(|s| &s.agent));
-        Ok(Who::New(agents.filter(|a| !by.contains(&a.as_str())).cloned().collect(), by.iter().map(|b| b.to_string()).collect()))
+        Who::New(agents.filter(|a| !by.contains(&a.as_str())).cloned().collect(), by.iter().map(|b| b.to_string()).collect())
     }
 
     /// The seat that should fix this: who wrote the file last, else the lead.
@@ -66,8 +69,11 @@ impl Room {
             return;
         }
         let by: Vec<String> = self.unreviewed(true).iter().filter_map(|c| self.wrote_by(c).map(str::to_string)).collect();
-        if seen.upto.is_some() {
-            self.chat.reviewed = seen.upto;
+        for c in self.chat.changes.iter_mut().filter(|c| seen.had.contains(&c.id)) {
+            c.reviewed = Some(seat.into());
+        }
+        if seen.about.is_some() {
+            return;
         }
         let same = self.chat.seat(seat).is_some_and(|s| by.contains(&s.agent));
         let first = words.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
@@ -106,7 +112,7 @@ impl Room {
 }
 
 /// Another maker's agent that is ready on this computer.
-fn another(first: &[String], by: &[String]) -> Option<String> {
+pub(crate) fn another(first: &[String], by: &[String]) -> Option<String> {
     // The same program can be there twice, yours from Air and the registry's: that is no second opinion.
     let maker = |k: &str| choose::name(k).to_lowercase().split_whitespace().next().unwrap_or_default().to_string();
     let not: Vec<String> = by.iter().map(|b| maker(b)).collect();

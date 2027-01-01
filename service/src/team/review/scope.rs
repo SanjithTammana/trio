@@ -16,8 +16,10 @@ const MOST: usize = 200;
 /// What a reviewer was shown. Its findings are held against it.
 #[derive(Clone)]
 pub(crate) struct Seen {
-    /// The last change it had, for the next review to start after.
-    pub(crate) upto: Option<String>,
+    /// The changes it had: they need no second look.
+    pub(crate) had: Vec<String>,
+    /// The step it is about. None: everything that is new.
+    pub(crate) about: Option<String>,
     pub(crate) files: BTreeMap<String, Shown>,
 }
 
@@ -31,8 +33,8 @@ impl Room {
     /// Changes that still stand and that you have not accepted. Without `all`, only those nobody reviewed yet.
     pub(crate) fn unreviewed(&self, all: bool) -> Vec<&Change> {
         let done = |id: &str| self.chat.finishes.iter().any(|f| f.accepted && f.changes.iter().any(|c| c == id));
-        let from = self.chat.reviewed.as_ref().filter(|_| !all).and_then(|r| self.chat.changes.iter().position(|c| c.id == *r));
-        self.chat.changes[from.map_or(0, |n| n + 1)..].iter().filter(|c| c.seat != "you" && c.stands() && !done(&c.id)).collect()
+        let new = |c: &&Change| all || c.reviewed.is_none();
+        self.chat.changes.iter().filter(|c| c.seat != "you" && c.stands() && !done(&c.id)).filter(new).collect()
     }
 }
 
@@ -44,12 +46,18 @@ pub(crate) fn diff(c: &Chat, place: &str, before: &str, after: &str, files: &[Fi
 
 pub(crate) fn scope(hub: &Hub, chat: &str, seat: &str, all: bool) -> Result<Scope, String> {
     let found = hub.with(chat, |r| {
+        if let Some((s, key)) = r.chat.step_looked_at(seat) {
+            let its: Vec<Change> = r.chat.wrote(s).into_iter().cloned().collect();
+            let new: Vec<Change> = its.iter().filter(|c| !all && c.reviewed.is_none()).cloned().collect();
+            // Asked once more about what it found: then there is nothing new.
+            return (r.chat.clone(), if new.is_empty() { its } else { new }, Vec::new(), Some(key));
+        }
         let loose: Vec<Change> = r.unreviewed(all).into_iter().cloned().collect();
         // Work of a turn that has not ended is not written down yet.
         let now: Vec<String> = r.desks.iter().filter(|(h, d)| *h != seat && d.working).filter_map(|(_, d)| d.mark.clone()).collect();
-        (r.chat.clone(), loose, now)
+        (r.chat.clone(), loose, now, None)
     });
-    let (c, loose, now) = found.ok_or("That chat is gone")?;
+    let (c, loose, now, about) = found.ok_or("That chat is gone")?;
     if loose.iter().any(|x| x.seat == seat) {
         return Err("You wrote some of this. Somebody else has to review it.".into());
     }
@@ -63,7 +71,11 @@ pub(crate) fn scope(hub: &Hub, chat: &str, seat: &str, all: bool) -> Result<Scop
     };
     let place = if loose.last().is_some_and(|x| x.project) { &c.cwd } else { c.place() };
     let snap = Snap::of(&c.cwd, place)?;
-    let after = snap.save()?;
+    // Others may have gone on since a step ended.
+    let after = match (&about, loose.last()) {
+        (Some(_), Some(x)) => x.after.clone(),
+        _ => snap.save()?,
+    };
     let cut = !now.is_empty() || loose.iter().any(Change::cut);
     // What you edited yourself in between is not the team's.
     let theirs = |f: &File| cut || loose.iter().any(|x| x.files.iter().any(|y| y.path == f.path));
@@ -77,7 +89,7 @@ pub(crate) fn scope(hub: &Hub, chat: &str, seat: &str, all: bool) -> Result<Scop
     for f in &files {
         shown.entry(f.path.clone()).or_default();
     }
-    Ok(Scope { files, seen: Seen { upto: loose.last().map(|x| x.id.clone()), files: shown }, diff })
+    Ok(Scope { files, seen: Seen { had: loose.iter().map(|x| x.id.clone()).collect(), about, files: shown }, diff })
 }
 
 /// The part of a diff that is about one file.
@@ -119,7 +131,13 @@ impl Scope {
             }
         };
         part("Rules of this project", rules::rules(&c.cwd, c.place(), &paths));
-        let open = c.findings.iter().filter(|f| f.open()).map(|f| f.line_for_agents()).collect::<Vec<_>>().join("\n");
+        let open = c
+            .findings
+            .iter()
+            .filter(|f| f.open() && (self.seen.about.is_none() || f.about == self.seen.about))
+            .map(|f| f.line_for_agents())
+            .collect::<Vec<_>>()
+            .join("\n");
         part("Found before: look at each again and say with `judge_finding` whether it is fixed", open);
         part("Not a problem here, the person said so: do not report it again", rules::forgiven(&c.cwd).join("\n"));
         part("Changes", diffs);

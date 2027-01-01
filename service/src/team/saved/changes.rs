@@ -115,6 +115,7 @@ impl Room {
             undone: Vec::new(),
             total,
             agent,
+            reviewed: None,
         });
         self.rev += 1;
         self.touch();
@@ -166,14 +167,19 @@ impl Room {
 pub(crate) struct Held {
     hub: Arc<Hub>,
     place: String,
+    /// Tests run in it: no undo and no work from a copy either.
+    tests: bool,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         {
             let mut i = self.hub.lock();
-            if let Some(n) = i.held.iter().position(|h| *h == self.place) {
-                i.held.swap_remove(n);
+            let i = &mut *i;
+            let leave = |all: &mut Vec<String>| all.iter().position(|h| *h == self.place).map(|n| all.swap_remove(n));
+            leave(&mut i.held);
+            if self.tests {
+                leave(&mut i.tested);
             }
         }
         self.hub.go_on_at(Some(&self.place));
@@ -183,13 +189,28 @@ impl Drop for Held {
 impl Hub {
     /// Keep a folder for an undo or for putting work into it. Not while somebody changes files there.
     pub(crate) fn hold(self: &Arc<Self>, place: &str) -> Result<Held, String> {
+        self.keep_for(place, false)
+    }
+
+    /// Keep it as it is while tests run there. Not while anybody else keeps it.
+    pub(crate) fn hold_for_tests(self: &Arc<Self>, place: &str) -> Result<Held, String> {
+        self.keep_for(place, true)
+    }
+
+    fn keep_for(self: &Arc<Self>, place: &str, tests: bool) -> Result<Held, String> {
         let mut i = self.lock();
+        if i.tested.iter().chain(i.held.iter().filter(|_| tests)).any(|h| crate::base::disk::overlap(h, place)) {
+            return Err("The tests of a step are running in this folder. Wait for them or stop them first.".into());
+        }
         if let Some(r) = i.rooms.values().find(|r| r.writes_here() && crate::base::disk::overlap(r.chat.place(), place)) {
             return Err(format!("The chat \"{}\" is changing files in the same folder. Wait for it or stop it first.", r.chat.title));
         }
         i.held.push(place.into());
+        if tests {
+            i.tested.push(place.into());
+        }
         drop(i);
-        Ok(Held { hub: self.clone(), place: place.into() })
+        Ok(Held { hub: self.clone(), place: place.into(), tests })
     }
 
     pub(crate) fn chat(&self, chat: &str) -> Option<Chat> {
@@ -273,13 +294,14 @@ impl Hub {
         Ok(json!({ "before": text(snap.file(&from, path)?)?, "after": text(snap.file(&to, path)?)? }))
     }
 
-    /// What the person can type instead of clicking, e.g. on a phone: `/changes`, `/undo`, `/review`, `/test`, `/go`, `/hold`, `/resume`
-    /// and `/apply`.
+    /// What the person can type instead of clicking, e.g. on a phone: `/changes`, `/undo`, `/review`, `/test`, `/go`, `/hold`, `/resume`,
+    /// `/issues`, `/github`, `/pr` and `/apply`.
     /// `/apply` only asks; the project changes when they answer yes.
     pub(crate) fn order(self: &Arc<Self>, chat: &str, text: &str) -> Option<Result<String, String>> {
         let what = match text {
             "/changes" | "/undo" | "/apply" | "/review" | "/go" | "/plan" | "/test" => text,
             "/hold" | "/resume" => text,
+            t if ["/issue", "/issues", "/do", "/close", "/github", "/pr"].contains(&t.split_whitespace().next().unwrap_or("")) => text,
             t if ["/test ", "/hold ", "/resume "].iter().any(|o| t.starts_with(o)) => text,
             _ => return None,
         };
@@ -309,6 +331,8 @@ impl Hub {
             t if t.starts_with("/test") => self.test_order(chat, t[5..].trim()).err().unwrap_or_default(),
             t if t.starts_with("/hold") => self.wait_order(chat, t[5..].trim(), true),
             t if t.starts_with("/resume") => self.wait_order(chat, t[7..].trim(), false),
+            t if ["/issue", "/do", "/close"].iter().any(|o| t.starts_with(o)) => self.issue_order(chat, t).unwrap_or_else(|e| e),
+            t if ["/github", "/pr"].iter().any(|o| t.starts_with(o)) => self.github_order(chat, t).unwrap_or_else(|e| e),
             "/plan" => "Write what should be planned after `/plan`.".into(),
             "/undo" => {
                 let last = self.chat(chat)?.changes.iter().rev().find(|c| c.stands()).map(|c| c.id.clone());

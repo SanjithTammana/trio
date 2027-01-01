@@ -10,13 +10,13 @@
 //!
 //! | Folder | |
 //! |---|---|
-//! | here | the chats themselves (`hub`, `room`, `say`, `mine`, `store`), who sits in them (`roster`, `teams`, `choose`) and what each may do (`modes`) |
+//! | here | the chats themselves (`hub`, `room`, `say`, `mine`, `store`), who sits in them (`roster`, `teams`, `choose`), what each may do (`modes`) and what nobody does yet (`issues`) |
 //! | `turn` | one turn of one agent, up to who goes on when it runs out. One agent writes in a folder at a time |
 //! | `saved` | states of the files, undo, a chat's own copy, and copies for teammates who write at the same time (`side`) |
 //! | `review` | what a reviewer looks at, what it finds, and what becomes of that |
 //! | `check` | the project's own tests, run by Trio |
 //! | `claude` | Claude Code in its terminal |
-//! | `plan` | tasks in order that the person started |
+//! | `plan` | tasks in order that the person started, and what each has to pass (`gate`) before the next begins |
 //! | `door`, `link` | editors, windows and the agents' tools |
 //! | `mcp` | tool servers of other people |
 //!
@@ -30,7 +30,9 @@ mod choose;
 mod claude;
 mod door;
 mod files;
+mod github;
 mod hub;
+mod issues;
 mod link;
 mod mcp;
 mod mine;

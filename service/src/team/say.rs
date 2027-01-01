@@ -16,6 +16,26 @@ pub(crate) struct Message<'a> {
     pub(crate) about: Option<&'a str>,
 }
 
+impl Room {
+    /// Whether `from` can give `to` work, and who that is.
+    fn may_give(&self, from: &str, to: &str) -> Result<String, String> {
+        if from == to {
+            return Err("That is you. Do it yourself, or pick a teammate.".into());
+        }
+        if self.chat.seat(from).is_none() {
+            return Err("You are not on this team any more.".into());
+        }
+        if self.chat.mine {
+            return Err("The person leads and gives out the work. Say in your last message what should be done next, and by whom.".into());
+        }
+        let s = self.chat.seat(to).ok_or_else(|| format!("There is no {to}. The team is:\n{}", self.team()))?;
+        if self.chat.below(to).iter().any(|h| h == from) || to == LEAD {
+            return Err(format!("{} gives you work, not the other way round. End your turn with your result: it is sent back.", s.name));
+        }
+        Ok(s.name.clone())
+    }
+}
+
 impl Hub {
     /// Say something as the person. `to` is a handle; without one a leading `@handle` counts, else the lead.
     pub fn say(self: &Arc<Self>, chat: &str, text: &str, to: Option<&str>) -> Result<String, String> {

@@ -54,6 +54,9 @@ pub(crate) fn answer(line: &str, out: &Out, hub: &Arc<Hub>) {
                     | "go"
                     | "drop_plan"
                     | "step"
+                    | "open_issue"
+                    | "do_issue"
+                    | "close_issue"
             )
         )
     {
@@ -124,6 +127,20 @@ fn act(m: &Value, hub: &Arc<Hub>) -> Result<Value, String> {
             let at = m["step"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("step is missing")?;
             hub.step(need("chat")?, need("plan")?, at, m).map(done)
         }
+        "plan_tests" => hub.plan_tests(need("chat")?, need("plan")?, m["on"] == true).map(done),
+        // From an agent with its handle, else the person's.
+        "open_issue" => {
+            hub.open_issue(need("chat")?, get("from").unwrap_or("you"), need("title")?, get("text").unwrap_or("")).map(Value::from)
+        }
+        "close_issue" => hub.close_issue(need("chat")?, need("issue")?, get("why").unwrap_or("")).map(done),
+        "do_issue" => hub.do_issue(need("chat")?, need("issue")?, get("to")).map(done),
+        "github" => hub.github(need("chat")?),
+        "take_issue" => hub.take_issue(need("chat")?, m["number"].as_u64().ok_or("number is missing")?).map(Value::from),
+        "post_issue" => hub.post_issue(need("chat")?, need("issue")?).map(Value::from),
+        "pull_preview" => hub.pull_preview(need("chat")?),
+        "make_pull" => hub.make_pull(need("chat")?, need("tree")?, need("title")?, get("text").unwrap_or("")).map(Value::from),
+        "pull_look" => hub.pull_look(need("chat")?),
+        "pull_fix" => hub.pull_fix(need("chat")?, get("to")).map(done),
         "take_back" => hub.take_back(need("chat")?, need("task")?).map(Value::from),
         "answer" => Ok(json!(hub.answer(need("chat")?, need("ask")?, m["allow"] == true))),
         "add" => hub.add(need("chat")?, need("role")?, get("agent"), get("under"), get("model"), get("mode")).map(Value::from),

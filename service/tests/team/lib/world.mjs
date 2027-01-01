@@ -65,12 +65,14 @@ export function read(dir, file) {
   }
 }
 
-/** Puts the pretend Claude Code in front of a real one, for every test: none of them may ever reach a real agent. */
-function pretendClaude() {
+/** Puts a pretend Claude Code and a pretend `gh` in front of real ones, for every test: none may ever reach an agent or GitHub. */
+function pretendPrograms() {
   const bin = folder('bin');
-  const script = `"${pretend}/claude.mjs"`;
-  if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'claude.cmd'), `@node ${script} %*\r\n`);
-  else fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nexec node ${script} "$@"\n`, { mode: 0o755 });
+  for (const name of ['claude', 'gh']) {
+    const script = `"${pretend}/${name}.mjs"`;
+    if (process.platform === 'win32') fs.writeFileSync(path.join(bin, name + '.cmd'), `@node ${script} %*\r\n`);
+    else fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nexec node ${script} "$@"\n`, { mode: 0o755 });
+  }
   const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path');
   process.env[key] = bin + path.delimiter + process.env[key];
 }
@@ -131,7 +133,7 @@ export const get = (chat) => op('get', { chat });
 /** Runs the test, `before` ahead of the service, and ends everything it started, also when it breaks off or hangs. */
 export async function test(run, { before = () => {} } = {}) {
   try {
-    pretendClaude();
+    pretendPrograms();
     before();
     await start();
     await Promise.race([

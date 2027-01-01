@@ -62,9 +62,12 @@ pub struct Chat {
     /// Who the person wrote to last.
     #[serde(default)]
     pub last: Option<String>,
-    /// The last change a reviewer has seen.
+    /// What somebody saw and nobody does yet.
     #[serde(default)]
-    pub reviewed: Option<String>,
+    pub issues: Vec<crate::team::issues::Issue>,
+    /// The pull request with its work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<crate::team::github::Pull>,
 }
 
 /// A Git worktree of the project that belongs to one chat, or to one seat in it.
@@ -126,6 +129,9 @@ pub struct Change {
     /// The agent that sat there then.
     #[serde(default)]
     pub agent: String,
+    /// The seat that reviewed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<String>,
 }
 
 impl Change {

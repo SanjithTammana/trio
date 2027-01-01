@@ -43,6 +43,7 @@ impl Hub {
         };
         let at = now();
         let chat = Chat {
+            pull: None,
             id: id.clone(),
             title: "New chat".into(),
             cwd: cwd.into(),
@@ -69,7 +70,7 @@ impl Hub {
             mine: false,
             last: None,
             findings: Vec::new(),
-            reviewed: None,
+            issues: Vec::new(),
         };
         let mut room = Room::new(chat, false);
         room.dirty = true;

@@ -50,6 +50,7 @@ impl Had {
         put("finishes", differ(&std::mem::take(&mut c.finishes), had.entry("finishes").or_default(), all));
         put("plans", differ(&std::mem::take(&mut c.plans), had.entry("plans").or_default(), all));
         put("findings", differ(&std::mem::take(&mut c.findings), had.entry("findings").or_default(), all));
+        put("issues", differ(&std::mem::take(&mut c.issues), had.entry("issues").or_default(), all));
         (json!(c), *n, Value::Object(out))
     }
 }

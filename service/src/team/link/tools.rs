@@ -31,14 +31,24 @@ fn list() -> Value {
                 "steps": { "type": "array", "minItems": 1, "maxItems": 12, "description": "In order", "items": {
                     "type": "object",
                     "properties": {
-                        "to": text("Whose it is: a handle, or lead for yourself"),
+                        "to": text("Whose it is: a handle, or lead for yourself. Leave out: whoever is free first"),
                         "task": text("What to do, which files are theirs, and what done looks like"),
+                        "review": { "type": "boolean", "description": "Somebody else has to find it good before what builds on it begins. For what would be costly to get wrong" },
+                        "breaks_tests": { "type": "boolean", "description": "The project's tests cannot pass yet after this step, so do not hold it against them" },
+                        "closes": { "type": "array", "items": { "type": "string" }, "description": "The open issues it settles, as `team` lists them: \"#12\" or \"GH-12\"" },
                         "after": { "type": "array", "items": { "type": "integer" }, "description": "The numbers of the steps before it that must be done first, from 1. Empty: it can begin at once" },
                     },
-                    "required": ["to", "task"], "additionalProperties": false,
+                    "required": ["task"], "additionalProperties": false,
                 } },
             }),
             json!(["goal", "steps"]),
+            false
+        ),
+        tool(
+            "open_issue",
+            "Write down a problem or a missing part you saw that is not your work now, so that it is not lost. Somebody does it later. Go on with your own work.",
+            json!({ "title": text("What is wrong or missing, in a few plain words"), "text": text("Where it is, when it shows, and what done looks like") }),
+            json!(["title", "text"]),
             false
         ),
         tool(
@@ -110,6 +120,7 @@ fn call(chat: &str, seat: &str, p: &Value) -> Result<String, String> {
         "give_task" => {
             json!({ "op": "give", "chat": chat, "from": seat, "to": a["to"].as_str().map(|t| t.trim_start_matches('@').to_lowercase()), "text": a["task"] })
         }
+        "open_issue" => json!({ "op": "open_issue", "chat": chat, "title": a["title"], "text": a["text"] }),
         "propose_plan" => json!({ "op": "propose_plan", "chat": chat, "goal": a["goal"], "steps": a["steps"] }),
         "add_teammate" => {
             json!({ "op": "propose", "chat": chat, "from": seat, "role": a["role"], "why": a["why"], "mode": if a["only_reads"] == true { "read" } else { "" } })

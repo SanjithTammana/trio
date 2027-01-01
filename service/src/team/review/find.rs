@@ -54,6 +54,9 @@ pub struct Finding {
     /// Why it is not a problem, or what the last look at it said.
     #[serde(default)]
     pub note: String,
+    /// The step of a plan whose review found it (`Plan::key`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
 }
 
 impl Finding {
@@ -133,7 +136,7 @@ impl Room {
         {
             return Err(match f.state {
                 State::Dropped => "The person said this is not a problem.".into(),
-                _ => format!("That is {} already.", f.id),
+                _ => format!("That is {} already. If it is still there, say so with `judge_finding`.", f.id),
             });
         }
         let line = format!("- `{path}`: {}.", title.trim_end_matches('.')).to_lowercase();
@@ -143,7 +146,9 @@ impl Room {
         if self.chat.findings.iter().filter(|f| f.seat == seat && f.at >= began).count() >= MOST {
             return Err(format!("{MOST} are enough for one look. Sum up what is left in your last message."));
         }
+        let about = seen.about.clone();
         let id = self.found(seat, &path, (s.line, if s.line == 0 { 0 } else { end }), level, [&title, s.why, s.fix]);
+        self.chat.findings.iter_mut().filter(|f| f.id == id).for_each(|f| f.about = about.clone());
         Ok(format!("Noted as {id}."))
     }
 
@@ -163,6 +168,7 @@ impl Room {
             fix: text(fix),
             state: State::Open,
             note: String::new(),
+            about: None,
         });
         while self.chat.findings.len() > KEPT {
             let old = self.chat.findings.iter().position(|f| !f.open()).unwrap_or(0);

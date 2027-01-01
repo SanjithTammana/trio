@@ -5,7 +5,7 @@ use crate::team::hub::Hub;
 use crate::team::review::{hunks, reviews, rules, scope};
 use crate::team::room::Room;
 use crate::team::saved::snap::{File, Snap};
-use crate::team::store::{Chat, Line, now};
+use crate::team::store::{Change, Chat, Line, now};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -123,7 +123,10 @@ impl Chat {
 impl Room {
     /// Nobody works and nothing waits, not even for an agent's usage to come back.
     pub(crate) fn over(&self) -> bool {
-        self.open.is_empty() && self.desks.iter().all(|(h, d)| !d.working && (d.queue.is_empty() || self.held(h)))
+        self.open.is_empty()
+            && self.desks.iter().all(|(h, d)| !d.working && (d.queue.is_empty() || self.held(h)))
+            // A step that is tested or reviewed goes on after that.
+            && !self.chat.plans.iter().any(|p| p.proving())
     }
 
     /// The changes since the person's last request that still stand, and that no finish stands for yet.
@@ -168,7 +171,8 @@ impl Room {
                         words: crate::team::store::short(words, 200),
                         same: agents.contains(&s.agent.as_str()),
                     })
-                });
+                })
+                .or_else(|| self.each_reviewed(&changes));
         Some(Finish {
             id: String::new(),
             at: now(),
@@ -179,9 +183,17 @@ impl Room {
             files,
             tests: tests(&lines, begun(first), edited),
             review,
-            check: None,
+            check: self.chat.still_passes(),
             accepted: false,
         })
+    }
+
+    /// Somebody looked at every one of these, in the steps of a plan.
+    fn each_reviewed(&self, changes: &[&Change]) -> Option<Review> {
+        let by = changes.iter().map(|c| c.reviewed.as_deref()).collect::<Option<Vec<_>>>()?;
+        let on = |h: &str| self.chat.seat(h).map(|s| s.agent.as_str());
+        let same = changes.iter().zip(&by).any(|(c, h)| on(h).is_some() && on(h) == self.wrote_by(c));
+        Some(Review { seat: by.last()?.to_string(), words: "Every step was reviewed.".into(), same })
     }
 }
 

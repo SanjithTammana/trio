@@ -33,6 +33,8 @@ pub(crate) struct Inner {
     pub(crate) given: HashMap<String, Vec<serde_json::Value>>,
     /// Folders in which an undo, or work going into the project, changes files right now (`changes`).
     pub(crate) held: Vec<String>,
+    /// Those of them in which the tests of a step run: nobody else can keep them meanwhile.
+    pub(crate) tested: Vec<String>,
 }
 
 pub struct Hub {
@@ -257,6 +259,10 @@ impl Hub {
                 }
                 // In a copy of its own nobody is in its way.
                 let writes = r.chat.seat(seat).is_some_and(|s| s.mode != crate::team::modes::READ) && !r.apart(seat);
+                // The tests are to see the step as its author left it.
+                if writes && !r.to_test().is_empty() {
+                    return None;
+                }
                 // Tried again as soon as that is done.
                 if writes && held.iter().any(|h| overlap(h, r.chat.place())) {
                     return None;
@@ -288,6 +294,9 @@ impl Hub {
 
     /// Somebody finished: whoever waits can go on.
     pub(crate) fn go_on(self: &Arc<Self>, chat: &str) {
+        self.with(chat, |r| r.plans_on());
+        self.prove(chat);
+        // Again: a step whose tests were left out is through now.
         let next = self.with(chat, |r| {
             r.plans_on();
             r.waiting()
@@ -302,13 +311,16 @@ impl Hub {
 
     /// Whoever waits for this folder can go on; without one, everybody.
     pub(crate) fn go_on_at(self: &Arc<Self>, here: Option<&str>) {
-        let next: Vec<(String, String)> = self
-            .lock()
-            .rooms
-            .values()
-            .filter(|r| here.is_none_or(|h| overlap(h, r.chat.place())))
-            .flat_map(|r| r.waiting().into_iter().map(|h| (r.chat.id.clone(), h)))
-            .collect();
+        let (test, next): (Vec<String>, Vec<(String, String)>) = {
+            let i = self.lock();
+            let all = || i.rooms.values().filter(|r| here.is_none_or(|h| overlap(h, r.chat.place())));
+            (
+                all().filter(|r| !r.to_test().is_empty() && !r.checking.on()).map(|r| r.chat.id.clone()).collect(),
+                all().flat_map(|r| r.waiting().into_iter().map(|h| (r.chat.id.clone(), h))).collect(),
+            )
+        };
+        // Before the others, who would change the files again.
+        test.iter().for_each(|c| self.prove(c));
         next.iter().for_each(|(c, h)| self.pump(c, h));
     }
 

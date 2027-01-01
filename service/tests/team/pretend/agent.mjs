@@ -1,4 +1,5 @@
 // A pretend ACP agent for team.mjs. It does what the words in its prompt say, so no model is needed.
+import { review } from './review.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -55,6 +56,16 @@ async function turn(text) {
   }
   if (last.startsWith('Result from trio')) {
     say('Summed up: ' + last);
+    return 'end_turn';
+  }
+  // Reviews a step of a plan: every added line with BUG in it is a problem, until it is gone.
+  if (last.startsWith('Work from trio') && last.includes('what_changed'))
+    return review(last, { tools, say, sleep, stopped: () => cancelled });
+  // Its step came back. `FIX` in the step says what to write then, and without it nothing is changed.
+  if (last.includes('comes back to you')) {
+    const fix = /FIX (\S+) (.*)/.exec(last);
+    if (fix) fs.writeFileSync(fix[1], fix[2].replace('%', () => process.hrtime.bigint()) + '\n');
+    say(fix ? 'Fixed ' + fix[1] : 'I see nothing wrong.');
     return 'end_turn';
   }
   // Its own list of things to do.

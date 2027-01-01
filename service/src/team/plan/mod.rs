@@ -1,112 +1,22 @@
 //! A plan: tasks for several agents, in order. The lead proposes one, the person starts it, and Trio hands the
 //! tasks out (`run`). Nothing in it begins before the person's yes, and a new plan needs a new yes.
 
+pub(crate) mod gate;
+mod kept;
+mod prove;
 mod run;
+
+pub use kept::{At, Plan, State, Step};
 
 use crate::team::hub::Hub;
 use crate::team::room::Room;
-use crate::team::store::{Chat, LEAD, now, short};
-use serde::{Deserialize, Serialize};
+use crate::team::store::LEAD;
 use serde_json::Value;
 use std::sync::Arc;
 
 const MOST: usize = 12;
 /// The longest a step can say what to do.
-const LONG: usize = 4000;
-
-#[derive(Clone, Serialize, Deserialize, Debug)]
-pub struct Plan {
-    pub id: String,
-    pub at: i64,
-    pub goal: String,
-    pub steps: Vec<Step>,
-    pub state: State,
-    /// The messages that stand for it in the chat, the newest last. That is where a window shows it.
-    pub says: Vec<String>,
-    /// It only waits because the team was paused: any word of the person goes on with it.
-    #[serde(default)]
-    pub paused: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum State {
-    /// Waits for the person's yes.
-    Proposed,
-    Going,
-    /// Began, and waits for the person.
-    Held,
-    Done,
-    /// The person did not want it, or another one took its place.
-    Dropped,
-}
-
-#[derive(Clone, Serialize, Deserialize, Debug)]
-pub struct Step {
-    pub seat: String,
-    pub text: String,
-    /// The steps that must be done before, by their place in the plan, from 0.
-    pub after: Vec<usize>,
-    pub state: At,
-    /// The task it became.
-    #[serde(default)]
-    pub task: Option<String>,
-    /// What came out, or why it did not work.
-    #[serde(default)]
-    pub result: String,
-}
-
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum At {
-    Waits,
-    /// It has been handed out.
-    Works,
-    Done,
-    Failed,
-    /// The person, or the end of the service, came between.
-    Stopped,
-    /// The person left it out. What comes after it goes on without.
-    Skipped,
-}
-
-impl Step {
-    /// It ended without being done, so it is tried again when the plan goes on.
-    pub(crate) fn undone(&self) -> bool {
-        matches!(self.state, At::Failed | At::Stopped)
-    }
-}
-
-impl Plan {
-    /// Whether tasks of it are handed out, or will be again.
-    pub(crate) fn runs(&self) -> bool {
-        matches!(self.state, State::Going | State::Held)
-    }
-
-    fn over(&self, step: usize) -> bool {
-        matches!(self.steps[step].state, At::Done | At::Skipped)
-    }
-
-    /// As the chat, an editor or an agent reads it.
-    pub(crate) fn words(&self, c: &Chat) -> String {
-        let line = |(i, s): (usize, &Step)| {
-            let after = match &s.after[..] {
-                [] => String::new(),
-                a => format!(" (after {})", a.iter().map(|n| (n + 1).to_string()).collect::<Vec<_>>().join(", ")),
-            };
-            let state = match s.state {
-                At::Waits => "",
-                At::Works => ", handed out",
-                At::Done => ", done",
-                At::Failed => ", did not work",
-                At::Stopped => ", stopped",
-                At::Skipped => ", left out",
-            };
-            format!("{}. {}: {}{after}{state}", i + 1, c.name(&s.seat), short(&s.text, 200))
-        };
-        format!("{}\n\n{}", self.goal, self.steps.iter().enumerate().map(line).collect::<Vec<_>>().join("\n"))
-    }
-}
+pub(crate) const LONG: usize = 4000;
 
 /// The steps as the lead gave them. Each can only wait for ones before it, so no two wait for each other.
 fn read(steps: &Value) -> Result<Vec<Step>, String> {
@@ -127,14 +37,10 @@ fn read(steps: &Value) -> Result<Vec<Step>, String> {
                     after.push(a);
                 }
             }
-            Ok(Step {
-                seat: get("to")?.trim_start_matches('@').to_lowercase(),
-                text: get("task")?.chars().take(LONG).collect(),
-                after,
-                state: At::Waits,
-                task: None,
-                result: String::new(),
-            })
+            let closes =
+                s["closes"].as_array().into_iter().flatten().map(|n| n.as_str().map_or_else(|| n.to_string(), String::from)).collect();
+            let seat = s["to"].as_str().unwrap_or("").trim().trim_start_matches('@').to_lowercase();
+            Ok(Step { after, closes, review: s["review"] == true, breaks: s["breaks_tests"] == true, ..Step::new(&seat, get("task")?) })
         })
         .collect()
 }
@@ -150,15 +56,18 @@ impl Room {
         .ok_or_else(|| "There is no plan here. `/plan` and what you want asks the lead for one.".into())
     }
 
-    fn propose(&mut self, goal: &str, steps: Vec<Step>) -> Result<(), String> {
-        if let Some((i, s)) = steps.iter().enumerate().find(|(_, s)| self.chat.seat(&s.seat).is_none()) {
+    fn propose(&mut self, goal: &str, mut steps: Vec<Step>, tests: bool) -> Result<(), String> {
+        for s in &mut steps {
+            s.closes = self.chat.issues_named(&s.closes)?;
+        }
+        if let Some((i, s)) = steps.iter().enumerate().find(|(_, s)| !s.seat.is_empty() && self.chat.seat(&s.seat).is_none()) {
             return Err(format!("Step {}: there is no {}. The team is:\n{}", i + 1, s.seat, self.team()));
         }
         for p in self.chat.plans.iter_mut().filter(|p| p.state == State::Proposed) {
             p.state = State::Dropped;
         }
         let id = self.chat.id_for("p");
-        let mut p = Plan { id, at: now(), goal: short(goal, 200), steps, state: State::Proposed, says: Vec::new(), paused: false };
+        let mut p = Plan { id, tests, ..Plan::new(goal, steps) };
         let text = format!("The lead proposes a plan: {}\n\n`/go` starts it. Or write what should be different.", p.words(&self.chat));
         p.says.push(self.say(Some("trio"), None, &text));
         self.chat.plans.push(p);
@@ -169,7 +78,19 @@ impl Room {
     fn drop_plan(&mut self, id: &str) {
         let Ok(p) = self.plan(Some(id)) else { return };
         p.state = State::Dropped;
-        let tasks: Vec<String> = p.steps.iter().filter(|s| s.state == At::Works).filter_map(|s| s.task.clone()).collect();
+        let tested = p.steps.iter().any(|s| s.state == At::Tests);
+        let tasks: Vec<String> = p
+            .steps
+            .iter()
+            .filter_map(|s| match s.state {
+                At::Works => s.task.clone(),
+                At::Review => s.looks.clone(),
+                _ => None,
+            })
+            .collect();
+        if tested {
+            self.checking.stop();
+        }
         let waiting: Vec<String> = self
             .chat
             .tasks
@@ -188,7 +109,8 @@ impl Hub {
             return Err("Only the lead proposes a plan. Give your own teammates work with `give_task`.".into());
         }
         let steps = read(steps)?;
-        self.with(chat, |r| r.propose(goal, steps)).ok_or("That chat is gone")??;
+        let tests = self.tests_by_itself(chat);
+        self.with(chat, |r| r.propose(goal, steps, tests)).ok_or("That chat is gone")??;
         Ok("The person sees it on a card and can change it, so do not repeat it. Do none of it yourself now. End your turn: once they start it, Trio hands out the steps, and what came out is sent to you at the end.".into())
     }
 
@@ -209,7 +131,7 @@ impl Hub {
                 return Err("One of its steps is still ending. Try again in a moment.".into());
             }
             for s in p.steps.iter_mut().filter(|s| s.undone()) {
-                (s.state, s.task) = (At::Waits, None);
+                (s.state, s.task, s.rounds) = (At::Waits, None, 0);
             }
             let id = p.id.clone();
             (p.state, p.paused) = (State::Going, false);
@@ -247,15 +169,25 @@ impl Hub {
     pub fn step(self: &Arc<Self>, chat: &str, plan: &str, step: usize, m: &Value) -> Result<(), String> {
         self.with(chat, |r| {
             let to = m["to"].as_str();
-            if let Some(to) = to.filter(|t| r.chat.seat(t).is_none()) {
+            if let Some(to) = to.filter(|t| !t.is_empty() && r.chat.seat(t).is_none()) {
                 return Err(format!("There is no {to} on the team."));
             }
-            let p = r.plan(Some(plan))?;
+            let at = r.chat.plans.iter().position(|p| p.id == plan).ok_or("There is no such plan.")?;
+            let p = &mut r.chat.plans[at];
             if matches!(p.state, State::Done | State::Dropped) {
                 return Err("That plan is over.".into());
             }
+            let held = p.state == State::Held;
             let s = p.steps.get_mut(step).ok_or("There is no such step.")?;
+            if m["pass"] == true {
+                if s.wrote.is_empty() || !(s.state == At::Failed || held && matches!(s.state, At::Tests | At::Review)) {
+                    return Err("There is nothing to take as it is.".into());
+                }
+                r.take_step((at, step));
+                return Ok(());
+            }
             match s.state {
+                At::Tests | At::Review if !held => return Err("It is being tested or reviewed. Stop that first.".into()),
                 At::Works => return Err("Somebody works on it. Stop that first.".into()),
                 At::Done => return Err("It is done already.".into()),
                 _ => {}
@@ -270,6 +202,7 @@ impl Hub {
             if let Some(to) = to {
                 s.seat = to.into();
             }
+            s.review = m["review"].as_bool().unwrap_or(s.review);
             match m["skip"].as_bool() {
                 Some(true) => s.state = At::Skipped,
                 Some(false) if s.state == At::Skipped => s.state = At::Waits,
@@ -298,7 +231,7 @@ mod tests {
         for bad in [json!([1]), json!([0]), json!([-1]), json!([3]), json!(["1"]), json!([1.5])] {
             assert!(read(&json!([step(bad.clone()), step(json!([]))])).is_err(), "{bad}");
         }
-        for bad in [json!([]), Value::Null, json!("x"), json!([{ "to": "builder" }]), json!([{ "to": " ", "task": "x" }]), json!([7])] {
+        for bad in [json!([]), Value::Null, json!("x"), json!([{ "to": "builder" }]), json!([{ "to": "x", "task": " " }]), json!([7])] {
             assert!(read(&bad).is_err(), "{bad}");
         }
         assert!(read(&Value::Array(vec![step(json!([])); MOST + 1])).is_err());

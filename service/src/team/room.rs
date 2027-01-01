@@ -1,7 +1,7 @@
 //! One chat while it is open: who works, what waits, and what is written down about it.
 
 use crate::team::seat::Agent;
-use crate::team::store::{self, Chat, End, LEAD, Line, Say, Task, Trouble, clip, now, short};
+use crate::team::store::{self, Chat, End, Line, Say, Task, Trouble, clip, now, short};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -86,6 +86,10 @@ pub(crate) struct Room {
     /// Seats whose copy is being put in order or taken away. Their next turn waits for that.
     pub(crate) tidying: BTreeSet<String>,
     pub(crate) checking: crate::team::check::Checking,
+    /// A reviewer is being added for a step.
+    pub(crate) hiring: bool,
+    /// What the person was shown of a pull request where there is no window for it.
+    pub(crate) pull_seen: Option<serde_json::Value>,
     pub(crate) dirty: bool,
     pub(crate) unsaved: BTreeSet<(String, u64)>,
 }
@@ -105,6 +109,8 @@ impl Room {
             wrapping: 0,
             tidying: BTreeSet::new(),
             checking: Default::default(),
+            hiring: false,
+            pull_seen: None,
             dirty: false,
             unsaved: BTreeSet::new(),
         }
@@ -125,24 +131,6 @@ impl Room {
             .find(|h| *h != seat && self.desks.get(*h).is_some_and(|d| d.working && !d.apart))
             // It began before it was set to only read or taken off the team, and may still be at it.
             .or_else(|| self.desks.iter().find(|(h, d)| *h != seat && d.working && d.writes && !d.apart).map(|(h, _)| h.as_str()))
-    }
-
-    /// Whether `from` can give `to` work, and who that is.
-    pub(crate) fn may_give(&self, from: &str, to: &str) -> Result<String, String> {
-        if from == to {
-            return Err("That is you. Do it yourself, or pick a teammate.".into());
-        }
-        if self.chat.seat(from).is_none() {
-            return Err("You are not on this team any more.".into());
-        }
-        if self.chat.mine {
-            return Err("The person leads and gives out the work. Say in your last message what should be done next, and by whom.".into());
-        }
-        let s = self.chat.seat(to).ok_or_else(|| format!("There is no {to}. The team is:\n{}", self.team()))?;
-        if self.chat.below(to).iter().any(|h| h == from) || to == LEAD {
-            return Err(format!("{} gives you work, not the other way round. End your turn with your result: it is sent back.", s.name));
-        }
-        Ok(s.name.clone())
     }
 
     /// Seats with something to do, the one that waits longest first.

@@ -254,6 +254,7 @@ impl Room {
         }
         self.looked(seat, notes, ok, &words);
         self.not_fixed(seat, notes, &words);
+        self.gate(notes, ok, if ok { &words } else { &end });
         self.pass_on(seat, notes, &Ended { ok, stopped, end: &end, words: &words, talk });
         old
     }
