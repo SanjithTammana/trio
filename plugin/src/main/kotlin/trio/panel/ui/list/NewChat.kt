@@ -1,16 +1,15 @@
 package trio.panel.ui.list
 
-import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.*
 import com.intellij.openapi.components.service
-import com.intellij.openapi.ui.popup.JBPopupFactory
-import java.awt.*
 import java.awt.event.*
 import javax.swing.*
 import trio.panel.TrioRooms
 import trio.panel.data.*
 import trio.panel.icons.Everywhere
+import trio.panel.ui.choose
 import trio.panel.ui.key
+import trio.panel.ui.menu
 
 /** Starts a chat: with a team you kept, or with the agent you choose. */
 internal class NewChat(private val rooms: TrioRooms) {
@@ -71,14 +70,11 @@ internal class NewChat(private val rooms: TrioRooms) {
         at: JComponent,
         then: (String) -> Unit,
     ) =
-        JBPopupFactory.getInstance()
-            .createActionGroupPopup(
-                title,
-                DefaultActionGroup(first + agentActions(all, then)).apply {
-                    if (all.isEmpty()) add(act(rooms.problem ?: "Still connecting to Trio…") {}) else addAll(more)
-                },
-                DataManager.getInstance().getDataContext(at),
-                JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
-                false,
-            )
+        menu(
+            at,
+            title,
+            DefaultActionGroup(first + agentActions(all, then)).apply {
+                if (all.isEmpty()) add(act(rooms.problem ?: "Still connecting to Trio…") {}) else addAll(more)
+            },
+        )
 }

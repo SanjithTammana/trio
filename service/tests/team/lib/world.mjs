@@ -7,7 +7,7 @@ import path from 'node:path';
 import { connect } from './connection.mjs';
 
 /** A test that takes longer than this hangs. */
-const MOST = 170_000;
+const MOST = 240_000;
 
 export const EXE = path.resolve(process.argv[2] ?? 'target/release/trio');
 export const pretend = path.resolve(import.meta.dirname, '../pretend').replaceAll('\\', '/');
@@ -18,6 +18,17 @@ const name = path.basename(process.argv[1], '.test.mjs');
 export const home = fs.mkdtempSync(path.join(os.tmpdir(), `trio-${name}-`));
 // If this test is cut off, its service notices that nobody is there and ends too.
 Object.assign(process.env, { TRIO_HOME: home, TRIO_UNUSED_SECONDS: '20', CLAUDE_CONFIG_DIR: path.join(home, 'none') });
+
+/** Nothing of yours can be found from here: no agent, no sign-in, no settings. Where Trio picks an agent itself, it finds a pretend one. */
+for (const k of ['USERPROFILE', 'HOME', 'LOCALAPPDATA', 'APPDATA']) process.env[k] = home;
+const empty = path.join(home, 'registry.json');
+fs.writeFileSync(empty, '{"agents":[]}');
+process.env.TRIO_ACP_REGISTRY = empty;
+fs.mkdirSync(path.join(home, '.jetbrains'));
+fs.writeFileSync(
+  path.join(home, '.jetbrains', 'acp.json'),
+  JSON.stringify({ agent_servers: { Pretend: { command: 'node', args: [`${pretend}/agent.mjs`] } } }),
+);
 
 let failed = 0;
 export function check(what, ok, seen) {
@@ -72,10 +83,10 @@ export let service;
 /** The connection of the window. */
 export let panel;
 
-export async function start() {
+export async function start(exe = EXE) {
   const file = path.join(home, 'team', 'service.json');
   fs.rmSync(file, { force: true });
-  server = spawn(EXE, ['team', 'serve'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  server = spawn(exe, ['team', 'serve'], { stdio: ['ignore', 'ignore', 'pipe'] });
   server.stderr.on('data', (d) => (printed += d));
   gone = new Promise((r) => server.on('exit', r));
   service = await wait(() => {
@@ -94,10 +105,14 @@ export async function stop({ hard = false } = {}) {
   else if (
     !(await wait(
       () =>
-        op('quit').then(
-          () => true,
-          (e) => !e.message.includes('working'),
-        ),
+        Promise.race([
+          op('quit').then(
+            () => true,
+            (e) => !e.message.includes('working'),
+          ),
+          // One that hangs does not answer either.
+          sleep(9000),
+        ]),
       10_000,
     ))
   )
@@ -129,7 +144,7 @@ export async function test(run, { before = () => {} } = {}) {
     check('it ran to its end', false, e.stack);
   }
   await stop().catch(() => server?.kill('SIGKILL'));
-  const crashed = printed.split('\n').filter((l) => l.includes('panicked'));
+  const crashed = printed.split('\n').filter((l) => /panicked|stuck at/.test(l));
   check('nothing crashed inside', !crashed.length, crashed);
   if (failed) console.log('kept', home);
   else

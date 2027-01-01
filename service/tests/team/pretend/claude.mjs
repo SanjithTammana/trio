@@ -20,6 +20,8 @@ const hook = (event, more = {}) =>
   });
 // Like the real one, it drops what is typed right after it was interrupted.
 let deaf = 0;
+/** As in the real one, what is sent while it works waits until it has finished. */
+const waiting = [];
 let busy = false,
   stopped = false,
   n = 0;
@@ -37,6 +39,10 @@ const tool = async (name, input, run) => {
   return true;
 };
 async function turn(text) {
+  await one(text);
+  if (waiting.length) turn(waiting.shift());
+}
+async function one(text) {
   busy = true;
   stopped = false;
   if ((await hook('UserPromptSubmit', { prompt: text })).decision === 'block') {
@@ -64,6 +70,18 @@ async function turn(text) {
   if (last.includes('ECHO')) say = text;
   // Prints as fast as it can and looks at nothing that is typed meanwhile.
   if (last.includes('FLOOD')) for (const end = Date.now() + 8000; Date.now() < end;) fs.writeSync(1, ('x'.repeat(200) + '\r\n').repeat(50));
+  // As the real one: every piece is reported by a program of its own, and which one comes first is chance.
+  if (last.includes('PIECES')) {
+    say = 'First this.\n\nThen that.\n\nAt last the end.';
+    const [a, b, c] = say.split(/(?<=\n\n)/);
+    const piece = (index, delta) => hook('MessageDisplay', { message_id: 'p' + n, index, final: index === 2, delta });
+    await piece(1, b);
+    await piece(0, a);
+    out(say);
+    busy = false;
+    await hook('Stop', { last_assistant_message: say });
+    return piece(2, c);
+  }
   await hook('MessageDisplay', { message_id: 'm' + ++n, index: 0, final: true, delta: say });
   out(say);
   busy = false;
@@ -94,7 +112,8 @@ process.stdin.on('data', (d) => {
     if (d[i] === '\r' && !paste) {
       const t = line;
       line = '';
-      if (t.trim() && !busy) turn(t.includes('\n') ? '\n\n<pasted_content id="859a">\n' + t + '\n</pasted_content>' : t);
+      const text = t.includes('\n') ? '\n\n<pasted_content id="859a">\n' + t + '\n</pasted_content>' : t;
+      if (t.trim()) busy ? waiting.push(text) : turn(text);
       continue;
     }
     line += d[i] === '\r' ? '\n' : d[i];

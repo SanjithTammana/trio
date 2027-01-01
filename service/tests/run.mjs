@@ -7,7 +7,21 @@ import path from 'node:path';
 
 const [exe, ...only] = process.argv.slice(2);
 const folder = path.join(import.meta.dirname, 'team');
-const SLOWEST = ['races', 'agents', 'nonsense', 'claude', 'lost-work'];
+// First, and those that start Git all the time not beside each other.
+const SLOWEST = [
+  'side-switch',
+  'races',
+  'agents',
+  'side-halves',
+  'claude',
+  'plan',
+  'side-trouble',
+  'lost-work',
+  'nonsense',
+  'side.t',
+  'free',
+  'side-crash',
+];
 const rank = (f) => {
   const i = SLOWEST.findIndex((s) => f.includes(s));
   return i < 0 ? SLOWEST.length : i;

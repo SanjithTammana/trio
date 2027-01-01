@@ -2,7 +2,6 @@ package trio.panel
 
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbAwareAction
@@ -10,23 +9,41 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.ToolWindowType
+import com.intellij.openapi.wm.WindowManager
+import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.ui.content.ContentFactory
+import trio.panel.icons.ThisRoom
 import trio.panel.ui.Mark
 import trio.panel.ui.list.Sidebar
+import trio.panel.ui.px
 
 /** Clicking the star shows the list of chats. With no Trio tab open yet, the newest chat opens beside it. */
 class StarClick(private val project: Project) : ToolWindowManagerListener {
     override fun toolWindowShown(toolWindow: ToolWindow) {
         if (toolWindow.id != TrioToolWindow.ID) return
-        ApplicationManager.getApplication()
-            .invokeLater(
-                {
-                    val rooms = project.service<TrioRooms>()
-                    if (toolWindow.isActive && !rooms.anyOpen()) rooms.all.firstOrNull()?.let { rooms.open(it) }
-                },
-                project.disposed,
-            )
+        project.whenFree {
+            val rooms = project.service<TrioRooms>()
+            narrow(toolWindow)
+            if (toolWindow.isActive && !rooms.anyOpen()) rooms.all.firstOrNull()?.let { rooms.open(it) }
+        }
+    }
+
+    /** The IDE gives a new list a third of the window. This one needs less, and the chat can use it. A width of your own stays. */
+    private fun narrow(list: ToolWindow) {
+        val saved = project.service<ThisRoom>().state
+        val all = WindowManager.getInstance().getFrame(project)?.width ?: 0
+        val now = list.component.width
+        // At the top or bottom, or in a window of its own, it is as wide as you want it there.
+        val beside = !list.anchor.isHorizontal && (list.type == ToolWindowType.DOCKED || list.type == ToolWindowType.SLIDING)
+        if (saved.placed || now <= 0 || all <= 0 || !beside) return
+        saved.placed = true
+        if (now > px(WIDTH) && now * 100 / all in 29..36) (list as? ToolWindowEx)?.stretchWidth(px(WIDTH) - now)
+    }
+
+    private companion object {
+        const val WIDTH = 270
     }
 }
 
