@@ -19,6 +19,17 @@ export const home = fs.mkdtempSync(path.join(os.tmpdir(), `trio-${name}-`));
 // If this test is cut off, its service notices that nobody is there and ends too.
 Object.assign(process.env, { TRIO_HOME: home, TRIO_UNUSED_SECONDS: '20', CLAUDE_CONFIG_DIR: path.join(home, 'none') });
 
+/** Nothing of yours can be found from here: no agent, no sign-in, no settings. Where Trio picks an agent itself, it finds a pretend one. */
+for (const k of ['USERPROFILE', 'HOME', 'LOCALAPPDATA', 'APPDATA']) process.env[k] = home;
+const empty = path.join(home, 'registry.json');
+fs.writeFileSync(empty, '{"agents":[]}');
+process.env.TRIO_ACP_REGISTRY = empty;
+fs.mkdirSync(path.join(home, '.jetbrains'));
+fs.writeFileSync(
+  path.join(home, '.jetbrains', 'acp.json'),
+  JSON.stringify({ agent_servers: { Pretend: { command: 'node', args: [`${pretend}/agent.mjs`] } } }),
+);
+
 let failed = 0;
 export function check(what, ok, seen) {
   console.log(ok ? 'PASS' : 'FAIL', what, ok ? '' : (JSON.stringify(seen) ?? '').slice(0, 900));

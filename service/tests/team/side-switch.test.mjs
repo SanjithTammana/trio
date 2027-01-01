@@ -26,14 +26,14 @@ await test(async () => {
   check('and theirs is still there', read(t.d, 'big.txt')?.startsWith('theirs\n'), read(t.d, 'big.txt')?.slice(0, 80));
 
   // ---- To and fro while it works: nobody's folder is taken away, and nothing is lost.
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 6; i++) {
     await t.to('builder', `WRITE n${i}.txt ${i}`);
     for (const mode of ['read', 'auto', 'read', 'auto']) await op('mode', { chat: t.chat, seat: 'builder', mode });
     await op('side', { chat: t.chat, on: i % 2 === 1 });
     g = await rests(t.chat);
   }
-  const there = [0, 1].filter((i) => read(t.d, `n${i}.txt`) === `${i}\n`);
-  check('switched to and fro, all of it is in', there.length === 2 && !g.chat.troubles?.length, [there, g.chat.says.slice(-6)]);
+  const there = [0, 1, 2, 3, 4, 5].filter((i) => read(t.d, `n${i}.txt`) === `${i}\n`);
+  check('switched to and fro, all of it is in', there.length === 6 && !g.chat.troubles?.length, [there, g.chat.says.slice(-6)]);
   const own = g.chat.copies.builder;
   check('and every copy that is known is there', !own || fs.existsSync(own.work), own);
 

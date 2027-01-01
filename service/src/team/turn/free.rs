@@ -50,13 +50,14 @@ fn stays(place: &str, path: &str) -> bool {
 }
 
 impl Room {
-    /// Whether the person already said yes to this by choosing the mode.
+    /// Whether the person already said yes to this by choosing the mode. An agent can still have a stricter one: it gets
+    /// the new one with its next turn.
     pub(crate) fn free_to_edit(&self, seat: &str, call: &Value, kind: Option<&str>) -> bool {
         let d = &self.desks[seat];
         let id = call["toolCallId"].as_str().unwrap_or("");
         let mut files = files_of(call);
         files.extend(d.files.get(id).into_iter().flatten().cloned());
-        self.chat.seat(seat).is_some_and(|s| s.mode == crate::team::modes::EDIT)
+        self.chat.seat(seat).is_some_and(|s| [crate::team::modes::EDIT, crate::team::modes::AUTO].contains(&s.mode.as_str()))
             && kind == Some("edit")
             && !d.stopping
             && raw_command(call).is_none()

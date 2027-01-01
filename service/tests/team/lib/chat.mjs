@@ -20,8 +20,23 @@ export async function rests(chat) {
     const now = JSON.stringify([g.rev, g.working, g.chat.tasks.length]);
     if (now !== last) [last, at] = [now, Date.now()];
     // Starting an agent can take twenty seconds on a busy computer.
-    else if (Date.now() - at > 45_000) return null;
+    else if (Date.now() - at > 45_000) return stuck(g);
   }
+  return stuck(await get(chat));
+}
+/** Says who it waited for: on somebody else's computer that is all there is to see. */
+function stuck(g) {
+  const tasks = g.chat.tasks.filter((t) => !t.ended);
+  console.log(
+    '     STUCK ' +
+      JSON.stringify({
+        working: g.working,
+        tasks,
+        asks: g.chat.asks.filter((a) => !a.answered),
+        copies: g.chat.copies,
+        says: says(g).slice(-4),
+      }),
+  );
   return null;
 }
 export const working = (chat, seat = 'lead') => until(chat, (g) => g.working.includes(seat));

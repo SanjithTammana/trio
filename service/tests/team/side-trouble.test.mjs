@@ -13,9 +13,13 @@ await test(async () => {
   await x.here('go');
   let g;
   let n = 0;
+  let was = false;
   const faster = setInterval(() => {
     n++;
-    const now = read(x.d, 'a.txt').split('\n').slice(1);
+    const all = read(x.d, 'a.txt').split('\n');
+    // It is in, and this is who writes over it.
+    was ||= all[0] === 'ONE-B';
+    const now = all.slice(1);
     fs.writeFileSync(path.join(x.d, 'a.txt'), ['me ' + n, ...now.map((l, i) => (i === now.length - 1 ? 'end ' + n : l))].join('\n'));
   }, 15);
   x.go('go');
@@ -28,7 +32,7 @@ await test(async () => {
     await x.to('builder', 'hello');
     g = await rests(x.chat);
   }
-  check('its work is in, now or a turn later', lines(x.d).includes('ONE-B') || said(g, 'builder', 'Meanwhile'), lines(x.d));
+  check('its work is in, now or a turn later', was || lines(x.d).includes('ONE-B') || said(g, 'builder', 'Meanwhile'), lines(x.d));
 
   // ---- Stopped in the middle: what it has goes in, as without copies.
   await x.to('builder', 'LINE a.txt 4 FOUR THEN STAY');
