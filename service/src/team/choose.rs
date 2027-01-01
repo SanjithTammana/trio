@@ -6,7 +6,7 @@
 //! Air's own finished copy is used when there is one, so nothing is downloaded twice; then what is
 //! installed on this machine; else Trio sets up a copy in `~/.trio/agents` on first use.
 
-use super::claude;
+use crate::team::claude;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -45,13 +45,7 @@ fn own() -> Vec<(String, Value)> {
 
 /// Where JetBrains IDEs keep the agents Air downloaded, newest IDE first.
 fn air_dirs() -> Vec<PathBuf> {
-    let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        crate::base::paths::home().map(|h| h.join("Library/Caches"))
-    } else {
-        crate::base::paths::home().map(|h| h.join(".cache"))
-    };
+    let base = crate::base::paths::caches();
     let Some(all) = base.and_then(|b| std::fs::read_dir(b.join("JetBrains")).ok()) else { return Vec::new() };
     let mut out: Vec<PathBuf> = all.flatten().map(|d| d.path().join("acp-agents")).filter(|p| p.is_dir()).collect();
     out.sort();
@@ -105,7 +99,7 @@ fn plain(name: &str) -> bool {
 fn run(c: &mut std::process::Command, what: &str) -> Result<(), String> {
     let out = c.stdin(std::process::Stdio::null()).output().map_err(|e| format!("{what}: {e}"))?;
     let said = String::from_utf8_lossy(&out.stderr);
-    if out.status.success() { Ok(()) } else { Err(format!("{what}: {}", super::store::short(&said, 300))) }
+    if out.status.success() { Ok(()) } else { Err(format!("{what}: {}", crate::team::store::short(&said, 300))) }
 }
 
 /// Set up a copy of a registry agent. It counts only once the marker is written.
@@ -127,11 +121,11 @@ fn install(e: &Value) -> Result<(), String> {
         }
         std::fs::write(dir.join("package.json"), r#"{"name":"acp-agent","version":"0.0.0","private":true}"#).map_err(|e| e.to_string())?;
         // Node runs npm's own script, as Trio does for npx: no .cmd in between.
-        let (node, cli) = crate::agents::registry::program("npx")
+        let (node, cli) = crate::base::programs::program("npx")
             .and_then(|(n, a)| Some((n, PathBuf::from(a.first()?).with_file_name("npm-cli.js"))))
             .filter(|(_, c)| c.is_file())
             .map_or_else(
-                || crate::agents::registry::which("npm").map(|n| (n, None)).ok_or("Install Node.js first"),
+                || crate::base::programs::which("npm").map(|n| (n, None)).ok_or("Install Node.js first"),
                 |(n, c)| Ok((n, Some(c))),
             )?;
         run(
@@ -160,26 +154,12 @@ fn install(e: &Value) -> Result<(), String> {
             }
         }
         if [".zip", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2"].iter().any(|x| url.ends_with(x)) {
-            // Windows' own tar opens zip files too.
-            let tar = std::env::var_os("SystemRoot")
-                .map(|r| PathBuf::from(r).join("System32").join("tar.exe"))
-                .filter(|p| p.is_file())
-                .unwrap_or_else(|| "tar".into());
-            // Linux' tar does not open them.
-            let unzip = cfg!(target_os = "linux") && url.ends_with(".zip");
-            let mut c = if unzip { crate::base::sys::hidden("unzip") } else { crate::base::sys::hidden(tar) };
-            if unzip {
-                c.args(["-q", "-o"]).arg(&file).arg("-d").arg(&dir)
-            } else {
-                c.arg("-xf").arg(&file).arg("-C").arg(&dir)
-            };
+            let mut c = crate::base::programs::unpack(&file, &dir);
             run(&mut c, &format!("{name} could not be unpacked"))?;
             let _ = std::fs::remove_file(&file);
         }
-        #[cfg(unix)]
         if let Some(cmd) = t["cmd"].as_str().filter(|c| inside(&dir, dir.join(c.trim_start_matches("./"))).is_some()) {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(dir.join(cmd.trim_start_matches("./")), std::fs::Permissions::from_mode(0o755));
+            let _ = crate::base::programs::allow(&dir.join(cmd.trim_start_matches("./")), 0o755);
         }
     }
     std::fs::write(dir.join(".installed"), "").map_err(|e| e.to_string())?;
@@ -195,7 +175,7 @@ fn from_copy(e: &Value) -> Option<Start> {
     if let Some(spec) = dist["npx"]["package"].as_str() {
         let mut args = vec![npm_script(&dir, spec)?.display().to_string()];
         args.extend(strings(&dist["npx"]["args"]));
-        return Some(Start { program: crate::agents::registry::which("node")?, args, env: pairs(&dist["npx"]["env"]) });
+        return Some(Start { program: crate::base::programs::which("node")?, args, env: pairs(&dist["npx"]["env"]) });
     }
     let t = &dist["binary"][crate::agents::registry::platform()];
     let program = inside(&dir, dir.join(t["cmd"].as_str()?.trim_start_matches("./")))?;
@@ -232,8 +212,8 @@ fn find() -> Vec<Choice> {
         .into_iter()
         .map(|(name, _)| Choice { key: format!("own:{name}"), name, ready: true, here: true, note: "yours, from Air".into() })
         .collect();
-    let installed = crate::agents::registry::installed().unwrap_or_default();
-    let has = |tool: &str| crate::agents::registry::which(tool).is_some();
+    let installed = crate::agents::installed::installed().unwrap_or_default();
+    let has = |tool: &str| crate::base::programs::which(tool).is_some();
     let (npx, uvx) = (has("npx"), has("uvx"));
     let mut rest = Vec::new();
     let here = claude::program().is_some();
@@ -297,7 +277,7 @@ pub fn start(key: &str) -> Result<Start, String> {
     if let Some(name) = key.strip_prefix("own:") {
         let (_, e) = own().into_iter().find(|(n, _)| n == name).ok_or_else(|| format!("{name} is no longer in your agents in Air"))?;
         let command = e["command"].as_str().ok_or_else(|| format!("{name} has no command"))?;
-        let program = crate::agents::registry::which(command).ok_or_else(|| format!("{command} was not found"))?;
+        let program = crate::base::programs::which(command).ok_or_else(|| format!("{command} was not found"))?;
         return Ok(Start { program, args: strings(&e["args"]), env: pairs(&e["env"]) });
     }
     if key == CLAUDE && std::env::var_os(CLAUDE_KEY).is_none() {
@@ -307,7 +287,7 @@ pub fn start(key: &str) -> Result<Start, String> {
         if let Some(s) = from_copy(e) {
             return Ok(s);
         }
-        if let Some(f) = crate::agents::registry::installed().unwrap_or_default().into_iter().find(|f| f.id == key) {
+        if let Some(f) = crate::agents::installed::installed().unwrap_or_default().into_iter().find(|f| f.id == key) {
             return Ok(Start { program: f.path, args: f.argv.into_iter().skip(1).collect(), env: Vec::new() });
         }
         if e["distribution"].get("uvx").is_none() {
@@ -317,7 +297,7 @@ pub fn start(key: &str) -> Result<Start, String> {
         }
     }
     let l = crate::agents::registry::launch(key)?;
-    let (program, mut args) = crate::agents::registry::program(&l.argv[0]).ok_or_else(|| format!("{} was not found", l.argv[0]))?;
+    let (program, mut args) = crate::base::programs::program(&l.argv[0]).ok_or_else(|| format!("{} was not found", l.argv[0]))?;
     args.extend(l.argv.into_iter().skip(1));
     Ok(Start { program, args, env: l.env })
 }

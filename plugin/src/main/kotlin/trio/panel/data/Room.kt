@@ -7,7 +7,7 @@ import java.time.Instant
  * Everything the panel knows, and the only door to it. Shaped like the engine's data (CONTRACTS.md C2, C3, C5 to C7), filled by [TeamRoom]
  * from the engine, or by [Rehearsal] with pretend agents for tests.
  */
-interface RoomSource {
+interface RoomSource : Desk {
     /** Stays the same for as long as the chat exists. */
     val id: String
     val title: String
@@ -44,6 +44,69 @@ interface RoomSource {
     /** Takes back every turn a finish stands for. */
     fun undoFinish(finish: String) {}
 
+    /** No, and [why]. The agent goes on with that instead. */
+    fun reject(askId: String, why: String) = answer(askId, false)
+
+    /** Yes, also to the very same command from now on in this chat. */
+    fun allowAlways(askId: String) = answer(askId, true)
+
+    /** Asks again about everything you allowed for good. */
+    fun askAgain() {}
+
+    /** Starts a plan, or goes on with one that waits. */
+    fun go(plan: String, failed: () -> Unit = {}) {}
+
+    /** Not this plan. With [why] the lead makes another one. */
+    fun dropPlan(plan: String, why: String) {}
+
+    /** Changes one step that nobody works on: what to do, who does it, or whether it is done at all. */
+    fun step(plan: String, at: Int, text: String? = null, to: String? = null, skip: Boolean? = null, review: Boolean? = null) {}
+
+    /** You take what a step did as it is, whatever the tests or a reviewer say. */
+    fun takeStep(plan: String, at: Int) {}
+
+    /** Whether the project's tests have to pass after each step. */
+    fun planTests(plan: String, on: Boolean) {}
+
+    /** Who gives out the work: you, or the lead again. */
+    fun whoLeads(you: Boolean) {}
+
+    /** Whether teammates who change files each do it in a copy of their own, so that several can at once. */
+    fun sideBySide(on: Boolean) {}
+
+    /** [seat] ends what it does and begins nothing new, until it may go on. */
+    fun hold(seat: String?, on: Boolean) {}
+
+    /** Gives what an agent said in the message [say] to the agent [to], with your words. */
+    fun handOver(say: String, to: String, text: String, failed: () -> Unit = {}) {}
+
+    /** Has [seat] read what waits for it at once, and not when its turn is over. */
+    fun now(seat: String) {}
+
+    /** Takes back a message nobody has read yet; [then] gets what it said. */
+    fun takeBack(task: String, then: (String) -> Unit) {}
+
+    /** Has the work reviewed, by a new teammate when nobody in the team can. */
+    fun haveReviewed(failed: () -> Unit = {}) {}
+
+    /** What you said about the project's tests, and what they may be. */
+    fun tests(failed: () -> Unit = {}, then: (Tests) -> Unit) {}
+
+    /** Which command the tests are, and whether Trio runs it whenever a team is done. */
+    fun setTests(command: String, auto: Boolean, then: () -> Unit = {}) {}
+
+    /** Runs that command on the last finished work. */
+    fun runTests(failed: () -> Unit = {}) {}
+
+    /** Has the failure fixed by who wrote the work. */
+    fun fixTests(failed: () -> Unit = {}) {}
+
+    /** Has these findings fixed by who wrote the files. */
+    fun fix(findings: List<String>) {}
+
+    /** This finding is not a problem, and will not be reported here again. */
+    fun forgive(finding: String, why: String) {}
+
     /** `POST /api/ask`. */
     fun answer(askId: String, allow: Boolean)
 
@@ -66,8 +129,14 @@ interface RoomSource {
 
     fun rename(title: String)
 
-    /** What an agent may do without asking, or everybody: read, ask or auto. */
+    /** What an agent may do without asking, or everybody: read, ask, edit or auto. */
     fun mode(seat: String?, mode: String) {}
+
+    /** The models the agent in [seat] offers. None until it ran once. */
+    fun models(seat: String, then: (List<Model>) -> Unit) {}
+
+    /** Gives [seat] a model, from its next turn on; null is the agent's own choice. */
+    fun model(seat: String, key: String?) {}
 
     /** Takes a change back, or does it again. Without [paths], all of it. */
     fun undo(change: String, paths: List<String>?, again: Boolean) {}
@@ -86,13 +155,40 @@ interface RoomSource {
 data class Changed(val path: String, val how: String, val add: Int?, val del: Int?)
 
 /** What one turn changed in the files. [seat] is "you" for work you put into the project. */
-data class Change(val id: String, val seat: String, val at: Instant, val files: List<Changed>, val undone: Set<String>)
+data class Change(val id: String, val seat: String, val at: Instant, val files: List<Changed>, val undone: Set<String>) {
+    /** Some of it is still there. */
+    val stands
+        get() = undone.size < files.size
+}
 
 /** A command that ran tests. [ok] is null when it did not end; [old]: files changed after it. */
 data class Tested(val command: String, val seat: String, val ok: Boolean?, val old: Boolean)
 
 /** What a reviewer said first. [same]: its agent wrote some of it too. */
 data class Reviewed(val seat: String, val words: String, val same: Boolean)
+
+/** A problem somebody found in the work, still open. [line] 0 is the whole file. [sent]: somebody was told to fix it. */
+data class Finding(
+    val id: String,
+    val seat: String,
+    val path: String,
+    val line: Int,
+    val level: Level,
+    val title: String,
+    val why: String,
+    val fix: String,
+    val note: String,
+    val sent: Boolean,
+) {
+    enum class Level(val words: String) {
+        MUST("Must fix"),
+        SHOULD("Should fix"),
+        SMALL("Small"),
+    }
+
+    val place
+        get() = path.substringAfterLast('/') + if (line > 0) ":$line" else ""
+}
 
 /** What a team hands over when it is done, from what Trio recorded. */
 data class Finish(
@@ -103,6 +199,7 @@ data class Finish(
     val tests: List<Tested>,
     val review: Reviewed?,
     val accepted: Boolean,
+    val check: Checked? = null,
 )
 
 /** A team that was kept, and which agents are in it. */
@@ -130,9 +227,27 @@ data class RoomState(
     val spent: Double = 0.0,
     val standIns: List<String> = emptyList(),
     val finishes: List<Finish> = emptyList(),
+    /** What is open, the worst first. */
+    val findings: List<Finding> = emptyList(),
+    /** Commands that run without asking in this chat, because you said so. */
+    val always: List<String> = emptyList(),
+    val plans: List<Plan> = emptyList(),
     /** Nobody works, nothing waits, and a finish is there if there is one. */
     val settled: Boolean = true,
+    /** You lead: no agent gives another one work, and every result comes to you. */
+    val mine: Boolean = false,
+    /** Whom you wrote to last. */
+    val last: String? = null,
+    /** Teammates write at the same time, each in a copy of its own. */
+    val side: Boolean = false,
+    val issues: List<Issue> = emptyList(),
+    val pull: Pull? = null,
+    /** Why the chat cannot be written to the disk right now. It is tried again and again. */
+    val unsaved: String? = null,
 ) {
+    /** Whether [s] changes files in a copy of its own. Its work comes into the project when its turn ends. */
+    fun apart(s: Seat) = side && !s.lead && s.mode != "read"
+
     fun seat(handle: String?) = seats.firstOrNull { it.handle == handle }
 
     fun minutes(at: Instant) = java.time.Duration.between(startedAt, at).toMillis() / 60000.0
@@ -163,7 +278,15 @@ data class Seat(
     val look: Boolean = false,
     /** How full its memory is, in percent, if it says so. */
     val full: Int? = null,
+    /** The model you picked for it, and the one it said it runs on. */
+    val model: String? = null,
+    val on: String? = null,
+    /** It begins nothing new until you say so. */
+    val held: Boolean = false,
 )
+
+/** [metered] costs credits, or uses up a plan far faster than others. */
+data class Model(val key: String, val name: String, val metered: Boolean)
 
 data class Switch(val at: Instant, val from: String, val to: String)
 
@@ -178,6 +301,9 @@ data class Task(
     val endedAt: Instant?,
     /** How it ended: "done", "stopped", "failed" or "paused" before it began; null while it runs. */
     val how: String? = null,
+    /** You wrote it, and not a teammate. */
+    val yours: Boolean = false,
+    val far: Far? = null,
 ) {
     val name
         get() = Marks.first(goal, 60)
@@ -195,6 +321,8 @@ data class Ask(
     val wants: Wants = Wants.COMMAND,
     /** There is no yes for just this once. */
     val lasting: Boolean = false,
+    /** The very command it runs, so it can be allowed from now on. */
+    val always: Boolean = false,
 ) {
     enum class Wants(
         /** Goes between the agent's name and [command]. */
@@ -216,6 +344,10 @@ data class ChatLine(
     /** The team is stuck or paused. */
     val alarm: Boolean = false,
     val trouble: Trouble? = null,
+    /** You took it back before anybody read it. */
+    val back: Boolean = false,
+    /** The message of an agent that went along with it. */
+    val about: String? = null,
 )
 
 /**
@@ -228,6 +360,8 @@ data class Trouble(val kind: Kind, val seat: String?, val again: String?, val op
         FAILED,
         OUT,
         LOOPING,
+        /** It changed files though it may only read. */
+        WROTE,
     }
 }
 

@@ -191,6 +191,6 @@ await test(async () => {
     )
       stuck.push((await get(c.id)).working);
   check('everything stops when told to', !stuck.length, stuck);
-  const odd = fs.readdirSync(home).filter((x) => !['team', 'agents', 'cache', 'n', 'bin'].includes(x));
+  const odd = fs.readdirSync(home).filter((x) => !['team', 'agents', 'cache', 'n', 'bin', '.jetbrains', 'registry.json'].includes(x));
   check('nothing was written outside', !odd.length, odd);
 });

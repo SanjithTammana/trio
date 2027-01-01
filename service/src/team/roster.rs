@@ -1,9 +1,12 @@
 //! Which chats there are and who sits in them: new, added below another, moved to another agent, removed.
 
-use super::hub::Hub;
-use super::room::{Desk, Room};
-use super::store::{self, Chat, LEAD, Seat, now, short};
-use super::{changes, choose, modes};
+use crate::team::chat::End;
+use crate::team::choose;
+use crate::team::desk::Desk;
+use crate::team::hub::Hub;
+use crate::team::modes;
+use crate::team::room::Room;
+use crate::team::store::{self, Chat, LEAD, Seat, now, short};
 use std::sync::Arc;
 
 const MOST_SEATS: usize = 24;
@@ -16,7 +19,8 @@ impl Hub {
         let agent = agent.map_or_else(choose::first, |a| Ok(a.to_string()))?;
         let id = id.unwrap_or_else(crate::base::ids::uuid_v4);
         let mode = modes::known(mode.unwrap_or(modes::ASK))?.to_string();
-        let (copy, note) = if copy { changes::cut(cwd, &id).map(|(c, n)| (Some(c), Some(n)))? } else { (None, None) };
+        let (copy, note) =
+            if copy { crate::team::saved::copy::cut(cwd, &id, None).map(|(c, n)| (Some(c), Some(n)))? } else { (None, None) };
         let lead = Seat {
             handle: LEAD.into(),
             name: "Lead".into(),
@@ -25,6 +29,7 @@ impl Hub {
             agent,
             under: None,
             session: None,
+            home: None,
             model: None,
             on: None,
             seen: 0,
@@ -34,9 +39,12 @@ impl Hub {
             look: false,
             full: None,
             bill: 0.0,
+            held: false,
+            mine: false,
         };
         let at = now();
         let chat = Chat {
+            pull: None,
             id: id.clone(),
             title: "New chat".into(),
             cwd: cwd.into(),
@@ -44,26 +52,47 @@ impl Hub {
             updated: at,
             request: String::new(),
             started: at,
+            since: at,
             seats: vec![lead],
             tasks: Vec::new(),
             asks: Vec::new(),
             says: Vec::new(),
             next: 0,
             copy,
+            side: false,
+            copies: Default::default(),
             changes: Vec::new(),
             limit: Default::default(),
             cost: Default::default(),
-            stand_ins: super::teams::usual(),
+            stand_ins: crate::team::teams::usual(),
+            always: Vec::new(),
             finishes: Vec::new(),
+            plans: Vec::new(),
+            mine: false,
+            last: None,
+            findings: Vec::new(),
+            issues: Vec::new(),
         };
-        let mut room = Room::new(chat, Vec::new());
+        let mut room = Room::new(chat, false);
         room.dirty = true;
         if let Some(n) = note {
             room.say(Some("trio"), None, &n);
         }
-        self.lock().rooms.insert(id.clone(), room);
+        self.lock().rooms.insert(room);
         self.tell(&id);
         Ok(id)
+    }
+
+    /// Whether one more can join, and its role as it is written. Nobody is asked about one that cannot.
+    pub(crate) fn room_for(&self, chat: &str, role: &str) -> Result<String, String> {
+        let role = short(role, 24);
+        if role.is_empty() {
+            return Err("What should it do?".into());
+        }
+        match self.with(chat, |r| r.chat.seats.len()).ok_or("That chat is gone")? {
+            n if n >= MOST_SEATS => Err(format!("A chat holds {MOST_SEATS} agents at most")),
+            _ => Ok(role),
+        }
     }
 
     pub fn add(
@@ -75,16 +104,10 @@ impl Hub {
         model: Option<&str>,
         mode: Option<&str>,
     ) -> Result<String, String> {
-        let role = short(role, 24);
-        if role.is_empty() {
-            return Err("What should it do?".into());
-        }
+        let role = self.room_for(chat, role)?;
         let provider = agent.map(choose::name);
         let mode = mode.map(modes::known).transpose()?;
         self.with(chat, |r| {
-            if r.chat.seats.len() >= MOST_SEATS {
-                return Err(format!("A chat holds {MOST_SEATS} agents at most"));
-            }
             let parent = match under {
                 Some(u) => Some(r.chat.seat(u).cloned().ok_or_else(|| format!("There is no {u}"))?),
                 None => None,
@@ -108,6 +131,7 @@ impl Hub {
                 agent: agent.map_or(like.agent, str::to_string),
                 provider: provider.unwrap_or(like.provider),
                 session: None,
+                home: None,
                 model: model.map(str::to_string),
                 on: None,
                 seen: 0,
@@ -117,6 +141,8 @@ impl Hub {
                 look: false,
                 full: None,
                 bill: 0.0,
+                held: false,
+                mine: false,
             });
             r.desks.insert(handle.clone(), Desk::default());
             r.rev += 1;
@@ -138,20 +164,26 @@ impl Hub {
                 let mut ended = Vec::new();
                 for h in &gone {
                     r.halt(h);
-                    ended.extend(r.desks.get_mut(h).and_then(|d| d.agent.take()));
+                    let old = r.desks.get_mut(h).and_then(|d| d.agent.take());
+                    ended.extend(r.leaves(h, old));
                 }
+                // Also the turn it is in: nobody is left who could end it.
+                let theirs: Vec<_> = r.chat.tasks.iter().filter(|t| gone.contains(&t.seat)).map(|t| t.id.clone()).collect();
+                r.end_tasks(&theirs, End::Stopped);
                 r.chat.seats.retain(|s| !gone.contains(&s.handle));
-                r.rev += 1;
-                r.touch();
                 Ok::<_, String>(ended)
             })
             .ok_or("That chat is gone")??;
-        ended.iter().for_each(|a| a.stop());
+        self.end(chat, ended);
+        self.go_on(chat);
+        self.settle(chat);
+        self.tidy(chat);
         Ok(())
     }
 
     /// `even_so`: also when the chat's copy has work that is not in the project.
     pub fn delete(&self, chat: &str, even_so: bool) -> Result<(), String> {
+        self.when_tidy(chat);
         let copy = self.chat(chat).and_then(|c| c.copy);
         if copy.is_some() && !even_so {
             self.with(chat, |r| r.still()).unwrap_or(Ok(()))?;
@@ -172,10 +204,16 @@ impl Hub {
                 Err(e) => return Err(format!("Its copy could not be checked: {e}")),
             }
         }
+        if !even_so && let Some(c) = self.chat(chat).filter(|c| !c.copies.is_empty()) {
+            self.with(chat, |r| r.still()).unwrap_or(Ok(()))?;
+            if let Some((who, at)) = self.left_apart(&c).first() {
+                return Err(format!("Its copy for {who} has work that is not in your project yet, in {at}."));
+            }
+        }
         let Some(mut room) = ({
             let mut i = self.lock();
-            if let Some(r) = i.rooms.get(chat)
-                && i.held.iter().any(|h| super::hub::overlap(h, r.chat.place()))
+            if let Some(r) = i.rooms.peek(chat)
+                && i.held.iter().any(|h| crate::base::disk::overlap(h, r.chat.place()))
             {
                 return Err("Its files are being changed right now. Try again in a moment.".into());
             }
@@ -184,6 +222,8 @@ impl Hub {
         }) else {
             return Ok(());
         };
+        // Read together with taking the chat away: none can be made after that.
+        let copies: Vec<_> = room.chat.copies.values().cloned().collect();
         let seats: Vec<String> = room.desks.keys().cloned().collect();
         for h in seats {
             room.halt(&h);
@@ -197,17 +237,7 @@ impl Hub {
             let _still = self.saving.lock().unwrap_or_else(|e| e.into_inner());
             store::remove(chat)?;
         }
-        // An agent that was just ended may still hold a file for a moment.
-        copy.map_or(Ok(()), |c| {
-            (0..20)
-                .find_map(|_| {
-                    changes::discard(&c).ok().or_else(|| {
-                        std::thread::sleep(std::time::Duration::from_millis(150));
-                        None
-                    })
-                })
-                .map_or_else(|| changes::discard(&c), Ok)
-        })
+        copies.iter().chain(&copy).try_for_each(crate::team::saved::copy::discard_soon)
     }
 
     pub fn rename(&self, chat: &str, title: &str) -> Result<(), String> {
@@ -235,12 +265,11 @@ impl Hub {
                 if s.agent == agent && s.model.as_deref() == model {
                     return Ok(None);
                 }
-                r.reseat(seat, agent, &name, model)
+                let was = r.reseat(seat, agent, &name, model)?;
+                Ok(r.leaves(seat, was))
             })
             .ok_or("That chat is gone")??;
-        if let Some(a) = old {
-            a.stop();
-        }
+        self.end(chat, old.into_iter().collect());
         // What waited for the agent before it goes to this one.
         self.pump(chat, seat);
         Ok(())

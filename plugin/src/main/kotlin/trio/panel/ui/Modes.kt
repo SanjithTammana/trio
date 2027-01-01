@@ -2,10 +2,20 @@ package trio.panel.ui
 
 import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.*
+import com.intellij.openapi.keymap.KeymapUtil
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.ui.popup.ListPopup
+import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.ui.JBUI
 import java.awt.Dimension
+import java.awt.Point
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import javax.swing.JButton
+import javax.swing.JComponent
+import javax.swing.KeyStroke
 import javax.swing.SwingConstants
 import trio.panel.data.*
 
@@ -17,6 +27,7 @@ object Modes {
         listOf(
             Mode("read", "Read only", "changes nothing"),
             Mode("ask", "Ask", "asks before it changes files or runs commands"),
+            Mode("edit", "Edit freely", "changes files, asks before commands"),
             Mode("auto", "Auto", "asks only for risky steps"),
         )
 
@@ -26,31 +37,12 @@ object Modes {
     fun loose(s: Seat) = s.started && s.own == null && s.mode != "read"
 
     fun actions(now: String?, pick: (String) -> Unit): List<AnAction> = all.map { m ->
-        object : ToggleAction("${m.name}  (${m.what})") {
-            override fun getActionUpdateThread() = ActionUpdateThread.EDT
-
-            override fun isSelected(e: AnActionEvent) = m.key == now
-
-            override fun setSelected(e: AnActionEvent, state: Boolean) {
-                if (m.key != now) pick(m.key)
-            }
-        }
+        oneOf("${m.name}  (${m.what})", m.key == now) { pick(m.key) }
     }
 }
 
 /** When the team pauses and waits for you. Between turns, so nothing is cut off. */
 object Limits {
-    private fun one(name: String, on: Boolean, run: () -> Unit) =
-        object : ToggleAction(name) {
-            override fun getActionUpdateThread() = ActionUpdateThread.EDT
-
-            override fun isSelected(e: AnActionEvent) = on
-
-            override fun setSelected(e: AnActionEvent, state: Boolean) {
-                if (!on) run()
-            }
-        }
-
     fun name(l: Limit) = "After ${l.turns} turns of its own" + (l.dollars?.let { " or $${money(it)}" } ?: "")
 
     fun money(d: Double) = if (d == Math.floor(d)) "%d".format(d.toLong()) else "%.2f".format(java.util.Locale.ROOT, d)
@@ -58,12 +50,12 @@ object Limits {
     fun actions(now: Limit, set: (Int, Double?) -> Unit): List<AnAction> =
         listOf(
             DefaultActionGroup("After ${now.turns} Turns of Its Own", true).apply {
-                addAll(listOf(10, 30, 60, 200).map { n -> one("$n turns", n == now.turns) { set(n, now.dollars) } })
+                addAll(listOf(10, 30, 60, 200).map { n -> oneOf("$n turns", n == now.turns) { set(n, now.dollars) } })
             },
             DefaultActionGroup(now.dollars?.let { "After $${money(it)}" } ?: "At No Price Limit", true).apply {
                 addAll(
                     listOf(null, 1.0, 5.0, 20.0).map { d ->
-                        one(
+                        oneOf(
                             d?.let { "$${money(it)} since your last message" } ?: "No limit  (some agents report no price)",
                             d == now.dollars,
                         ) {
@@ -121,17 +113,28 @@ object StandIns {
     }
 }
 
+/** The choices of a button. Typing finds one. */
+internal fun menu(at: JComponent, title: String?, all: ActionGroup): ListPopup =
+    JBPopupFactory.getInstance()
+        .createActionGroupPopup(
+            title,
+            all,
+            DataManager.getInstance().getDataContext(at),
+            JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
+            false,
+        )
+
+/** In the message box there is nothing below a button. */
+internal fun JBPopup.showAbove(at: JComponent) {
+    val d = content.preferredSize
+    show(RelativePoint(at, Point(at.width - d.width, -d.height - px(4))))
+}
+
 /** Shows the mode of one agent, or of the whole team, and changes it. */
 class ModeButton(private val host: Host, private val seat: String?) : JButton() {
-    // A new theme puts its own border back, and then the text does not fit.
     override fun updateUI() {
         super.updateUI()
-        putClientProperty("JButton.buttonType", "borderless")
-        isOpaque = false
-        isContentAreaFilled = false
-        isBorderPainted = false
-        border = JBUI.Borders.empty(4, 6)
-        margin = JBUI.emptyInsets()
+        quiet(JBUI.Borders.empty(4, 6))
     }
 
     init {
@@ -140,23 +143,40 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
         foreground = Look.dim
         addActionListener {
             val now = mode(host.state)
-            JBPopupFactory.getInstance()
-                .createActionGroupPopup(
+            menu(
+                    this,
                     if (seat == null) "The Whole Team" else null,
                     DefaultActionGroup(Modes.actions(now) { host.source.mode(seat, it) }).apply {
                         if (seat == null && !host.source.pretend) {
+                            val always = host.state.always
+                            if (always.isNotEmpty())
+                                add(
+                                    DumbAwareAction.create(
+                                        if (always.size == 1) "Ask Again About the Command You Always Allow"
+                                        else "Ask Again About ${always.size} Commands You Always Allow",
+                                    ) {
+                                        host.source.askAgain()
+                                    },
+                                )
+                            addSeparator("Who Leads")
+                            addAll(Leads.actions(host.source))
+                            addSeparator("Teammates Write")
+                            addAll(Leads.writing(host.source))
                             addSeparator("Pause the Team")
                             addAll(Limits.actions(host.state.limit, host.source::limit))
                             addSeparator("When One Runs Out")
                             addAll(StandIns.actions(host))
                         }
                     },
-                    DataManager.getInstance().getDataContext(this),
-                    JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
-                    false,
                 )
-                .showUnderneathOf(this)
+                .let { if (seat != null) it.showUnderneathOf(this) else it.showAbove(this) }
         }
+    }
+
+    /** One step further, from the most careful to the freest and back. */
+    fun next() {
+        val i = Modes.all.indexOfFirst { it.key == mode(host.state) }
+        host.source.mode(seat, if (i < 0) "ask" else Modes.all[(i + 1) % Modes.all.size].key)
     }
 
     private var words = ""
@@ -172,7 +192,8 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
     private var full = 0
 
     override fun getPreferredSize(): Dimension {
-        val d = super.getPreferredSize()
+        // As high as the buttons beside it. Some themes make every button taller.
+        val d = super.getPreferredSize().apply { height = minOf(height, px(26)) }
         if (short) return Dimension(px(26), d.height)
         full = d.width
         return d
@@ -197,8 +218,12 @@ class ModeButton(private val host: Host, private val seat: String?) : JButton() 
         toolTipText =
             if (loose) "This agent has no mode Trio can set, so it decides itself what to ask you."
             else if (seat == null)
-                "What the whole team may do without asking. It pauses ${Limits.name(s.limit).replaceFirstChar { it.lowercase() }}."
+                "What the whole team may do without asking (${KeymapUtil.getKeystrokeText(NEXT)} steps through). It pauses ${Limits.name(s.limit).replaceFirstChar { it.lowercase() }}."
             else "What it may do without asking. A change counts from its next turn."
         getAccessibleContext().accessibleName = "Mode: $words"
+    }
+
+    companion object {
+        val NEXT: KeyStroke = KeyStroke.getKeyStroke(KeyEvent.VK_O, InputEvent.CTRL_DOWN_MASK or InputEvent.SHIFT_DOWN_MASK)
     }
 }

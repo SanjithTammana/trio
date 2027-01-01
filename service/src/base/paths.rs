@@ -18,6 +18,15 @@ fn default_trio_home() -> Option<PathBuf> {
 }
 
 /// Under test, never the user's own `~/.trio`: tests make chats, and those must not land in the real list.
+/// Where programs keep what they can fetch again.
+pub(crate) fn caches() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        home().map(|h| h.join(if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" }))
+    }
+}
+
 #[cfg(test)]
 fn default_trio_home() -> Option<PathBuf> {
     Some(std::env::temp_dir().join(format!("trio-test-home-{}", std::process::id())))
