@@ -18,6 +18,7 @@ const no = (text) => {
 };
 const stdin = () => fs.readFileSync(0, 'utf8');
 fs.appendFileSync(file + '.log', args.join(' ') + '\n');
+if (g.slow) await new Promise((r) => setTimeout(r, g.slow));
 if (g.fails) no(g.fails);
 
 const what = args.slice(0, 2).join(' ');

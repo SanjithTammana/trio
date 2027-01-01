@@ -122,6 +122,56 @@ const plan = [
   ['p8-narrow', 'size 760 700', 'wait 1500', 'sweep'],
   ['p9-light', 'size 1400 860', 'theme Light', 'wait 2000'],
 ];
+// Gates between steps, issues of the chat and of GitHub, and the work as a pull request.
+const github = [
+  ['g0-', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 6000'],
+  ['g1-none', 'press Issues', 'wait 3500', 'sweep'],
+  ['g2-more', 'closemenus', 'say /issue Look at the guide again', 'wait 1500', 'press Issues', 'wait 3000', 'press More about', 'wait 700'],
+  [
+    'g3-proposed',
+    'closemenus',
+    'until 30 ok | sub Builder own:Beta',
+    'sub Reviewer own:Alpha',
+    'wait 2000',
+    'mode builder auto',
+    `say PROPOSE ${JSON.stringify({
+      goal: 'Names that cannot be empty',
+      steps: [
+        { ...step('builder', 'WRITE src/names.py names = []'), review: true },
+        step('', 'WRITE src/more.py SLOW more = 1', 1),
+        { ...step('builder', 'WRITE docs.md Names', 2), review: true },
+      ],
+    })}`,
+    'wait 5000',
+    'sweep',
+  ],
+  ['g4-menu', 'press Change step 2', 'wait 900'],
+  ['g5-test-each', 'closemenus', 'press Test each step', 'wait 2000'],
+  ['g6-going', 'closemenus', 'press Start', 'wait 1500', 'sweep'],
+  ['g7-done', 'wait 12000', 'sweep'],
+  ['g8-accepted', 'press Accept', 'wait 1500', 'sweep'],
+  ['g9-dialog', 'press Pull Request…', 'wait 4000', 'sweep'],
+  ['g10-sent', 'press Make Draft Pull Request', 'wait 6000', 'sweep'],
+  ['g11-failed', 'press Look again', 'wait 3500', 'sweep'],
+  ['g12-fixing', 'press Have It Fixed', 'wait 4000', 'sweep'],
+  ['g13-new-work', 'wait 6000', 'say @builder WRITE src/names.py names = list()', 'wait 6000', 'sweep'],
+  ['g14-more-dialog', 'press Send New Work…', 'wait 4000'],
+  [
+    'g15-issues',
+    'press Cancel',
+    'wait 800',
+    'say /issue The guide says nothing about names',
+    'wait 1500',
+    'press Issues',
+    'wait 3000',
+    'sweep',
+  ],
+  ['g16-taken', 'press Add GH-38', 'wait 3000'],
+  ['g17-does-it', 'press Do It', 'wait 2500'],
+  ['g18-narrow', 'closemenus', 'wait 6000', 'size 760 700', 'wait 1500', 'sweep'],
+  ['g18-sent-', 'press Send New Work…', 'wait 3500', 'press Send', 'wait 4000', 'press Look again', 'wait 3000'],
+  ['g19-light', 'size 1400 860', 'theme Light', 'press Issues', 'wait 3000'],
+];
 // Trio runs the project's tests itself: asked first, passed, failed, fixed, and what came while you looked elsewhere.
 const proof = [
   ['r0-', 'size 1400 860', 'until 60 own:Alpha | agents', 'new own:Alpha', 'wait 6000'],
@@ -259,4 +309,4 @@ const side = [
   ['s7-narrow', 'click tester', 'size 760 700', 'wait 1500', 'sweep'],
   ['s8-light', 'size 1400 860', 'theme Light', 'wait 2000'],
 ];
-export default { review, steer, modes, plan, proof, lead, ide, side };
+export default { github, review, steer, modes, plan, proof, lead, ide, side };

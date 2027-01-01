@@ -111,6 +111,18 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
         }
     }
 
+    /** What the service answers, for what is not kept here. Without [failed] the person is told. */
+    private fun ask(
+        op: String,
+        vararg with: Pair<String, Any?>,
+        failed: (String) -> Unit = trouble,
+        then: (com.google.gson.JsonObject) -> Unit,
+    ) {
+        engine.ask(op, "chat" to id, *with).whenComplete { r, e ->
+            later { if (e != null) failed((e.cause ?: e).message ?: "Something went wrong") else then(r.asJsonObject) }
+        }
+    }
+
     private fun send(op: String, vararg with: Pair<String, Any?>, failed: () -> Unit = {}, then: (String) -> Unit = {}) {
         engine.ask(op, "chat" to id, *with).whenComplete { r, e ->
             later {
@@ -138,19 +150,16 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
 
     override fun haveReviewed(failed: () -> Unit) = send("have_reviewed", failed = failed)
 
-    override fun tests(failed: () -> Unit, then: (Tests) -> Unit) {
-        engine.ask("checks", "chat" to id).whenComplete { r, e ->
-            later {
-                if (e != null) {
-                    failed()
-                    trouble((e.cause ?: e).message ?: "Something went wrong")
-                } else
-                    r.asJsonObject.let { x ->
-                        then(Tests(x("command").orEmpty(), x.yes("auto") == true, x["ideas"].asJsonArray.map { it.asString }))
-                    }
-            }
-        }
+    /** For a button that can be pressed again after it did not work. */
+    private fun told(failed: () -> Unit) = { why: String ->
+        failed()
+        trouble(why)
     }
+
+    override fun tests(failed: () -> Unit, then: (Tests) -> Unit) =
+        ask("checks", failed = told(failed)) { x ->
+            then(Tests(x("command").orEmpty(), x.yes("auto") == true, x["ideas"].asJsonArray.map { it.asString }))
+        }
 
     override fun setTests(command: String, auto: Boolean, then: () -> Unit) =
         send("set_check", "command" to command, "auto" to auto) { then() }
@@ -173,8 +182,35 @@ class TeamRoom(override val id: String, private val engine: Engine, private val 
 
     override fun dropPlan(plan: String, why: String) = send("drop_plan", "plan" to plan, "why" to why)
 
-    override fun step(plan: String, at: Int, text: String?, to: String?, skip: Boolean?) =
-        send("step", "plan" to plan, "step" to at, "text" to text, "to" to to, "skip" to skip)
+    override fun step(plan: String, at: Int, text: String?, to: String?, skip: Boolean?, review: Boolean?) =
+        send("step", "plan" to plan, "step" to at, "text" to text, "to" to to, "skip" to skip, "review" to review)
+
+    override fun takeStep(plan: String, at: Int) = send("step", "plan" to plan, "step" to at, "pass" to true)
+
+    override fun planTests(plan: String, on: Boolean) = send("plan_tests", "plan" to plan, "on" to on)
+
+    override fun openIssue(title: String, then: () -> Unit) = send("open_issue", "title" to title) { then() }
+
+    override fun closeIssue(issue: String) = send("close_issue", "issue" to issue)
+
+    override fun doIssue(issue: String, to: String?) = send("do_issue", "issue" to issue, "to" to to)
+
+    override fun github(failed: (String) -> Unit, then: (Board) -> Unit) = ask("github", failed = failed) { then(board(it)) }
+
+    override fun takeIssue(number: Long, failed: () -> Unit, then: (String) -> Unit) =
+        send("take_issue", "number" to number, failed = failed, then = then)
+
+    override fun postIssue(issue: String, failed: () -> Unit, then: () -> Unit) =
+        send("post_issue", "issue" to issue, failed = failed) { then() }
+
+    override fun pullPreview(failed: () -> Unit, then: (Preview) -> Unit) = ask("pull_preview", failed = told(failed)) { then(preview(it)) }
+
+    override fun makePull(tree: String, title: String, text: String, failed: () -> Unit, then: () -> Unit) =
+        send("make_pull", "tree" to tree, "title" to title, "text" to text, failed = failed) { then() }
+
+    override fun lookAtPull(then: () -> Unit) = ask("pull_look", failed = {}) { fetch(then) }
+
+    override fun fixPull(failed: () -> Unit) = send("pull_fix", failed = failed)
 
     override fun whoLeads(you: Boolean) = send("who_leads", "you" to you)
 

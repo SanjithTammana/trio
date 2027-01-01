@@ -86,6 +86,14 @@ impl Chat {
         (!out.is_empty()).then(|| out.join("\n"))
     }
 
+    /// What others wrote down since this one last worked. Who does not know of it writes it down again, in other words.
+    pub(crate) fn issues_new_to(&self, seat: &str) -> Option<String> {
+        let since = self.tasks.iter().filter(|t| t.seat == seat).filter_map(|t| t.ended).max().unwrap_or(0);
+        let new = self.issues.iter().filter(|i| i.open() && i.seat != seat && i.at >= since).rev().take(TOLD);
+        let all: Vec<String> = new.map(|i| format!("{} {}", i.name(), i.title)).collect();
+        (!all.is_empty()).then(|| format!("Written down as issues already, not your work now: {}", all.join("; ")))
+    }
+
     /// Numbers in a plan, as the issues they are.
     pub(crate) fn issues_named(&self, all: &[String]) -> Result<Vec<String>, String> {
         let one = |n: &String| {

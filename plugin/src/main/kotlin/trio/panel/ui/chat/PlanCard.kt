@@ -1,7 +1,5 @@
 package trio.panel.ui.chat
 
-import com.intellij.openapi.actionSystem.DefaultActionGroup
-import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.util.ui.JBUI
 import java.awt.*
 import javax.swing.*
@@ -15,13 +13,11 @@ import trio.panel.ui.Plain
 import trio.panel.ui.Raised
 import trio.panel.ui.Words
 import trio.panel.ui.main
-import trio.panel.ui.menu
 import trio.panel.ui.px
 import trio.panel.ui.team.SeatIcon
 import trio.panel.ui.tip
 import trio.panel.ui.tool
 import trio.panel.ui.wear
-import trio.panel.ui.words
 
 /** A plan as the chat shows it. [seats] and [far] are what else is on the card, so it is drawn again when they change. */
 data class Planned(
@@ -62,7 +58,7 @@ class PlanCard(private val host: Host, d: Planned) : JPanel(BorderLayout()) {
                     )
             }
 
-    private fun name(s: Step) = host.state.seat(s.seat)?.name ?: s.seat
+    private fun name(s: Step) = host.state.seat(s.seat)?.name ?: s.seat.ifEmpty { "Whoever is free" }
 
     private fun card(d: Planned) =
         Raised().apply {
@@ -90,11 +86,15 @@ class PlanCard(private val host: Host, d: Planned) : JPanel(BorderLayout()) {
                     d.note?.let { add(Words(it, color = Look.dim).apply { border = JBUI.Borders.emptyTop(4) }) }
                 },
             )
-            if (p.waits) add(answers(d.side), BorderLayout.SOUTH)
+            if (p.waits || p.state == Plan.State.GOING && p.steps.any { !it.ended }) add(answers(d.side), BorderLayout.SOUTH)
         }
 
     private fun answers(side: Boolean?) =
         Flow().apply {
+            if (!p.waits) {
+                add(tests())
+                return@apply
+            }
             add(
                 JButton(if (p.state == Plan.State.PROPOSED) "Start" else "Go On").apply {
                     isOpaque = false
@@ -122,6 +122,7 @@ class PlanCard(private val host: Host, d: Planned) : JPanel(BorderLayout()) {
                     addActionListener { host.source.dropPlan(p.id, "") }
                 },
             )
+            add(tests())
             if (side != null)
                 add(
                     JCheckBox("Write side by side", side).apply {
@@ -130,6 +131,19 @@ class PlanCard(private val host: Host, d: Planned) : JPanel(BorderLayout()) {
                         addActionListener { host.source.sideBySide(isSelected) }
                     },
                 )
+        }
+
+    /** Without a command for them it asks for one first. */
+    private fun tests(): JComponent =
+        JCheckBox("Test each step", p.tests).apply {
+            isOpaque = false
+            toolTipText = "Trio runs the project's tests after each step that changed files. What fails goes back to whoever did it."
+            addActionListener {
+                val on = isSelected
+                if (!on) return@addActionListener host.source.planTests(p.id, false)
+                isSelected = false
+                TestRun.known(this, host.source) { host.source.planTests(p.id, true) }
+            }
         }
 
     /** Its number, who does it, what it is, and how it stands. The text in the middle gets what the others leave. */
@@ -145,23 +159,15 @@ class PlanCard(private val host: Host, d: Planned) : JPanel(BorderLayout()) {
                     foreground = if (s.state == Step.State.SKIPPED) Look.dim else Look.ink
                     toolTipText = tip(s.text + if (s.result.isEmpty()) "" else "\n\n" + s.result)
                 }
-        private val how =
-            when (s.state) {
-                Step.State.WAITS -> Plain(if (s.after.isEmpty()) "" else "after " + s.after.joinToString(", ") { "${it + 1}" })
-                Step.State.WORKS ->
-                    Plain(if (asks) "asks you" else far?.let { "${it.done} of ${it.of}" } ?: "works").apply { toolTipText = tip(far?.at) }
-                Step.State.DONE -> Plain(Mark("check", 16)).apply { accessibleContext.accessibleName = "done" }
-                Step.State.FAILED -> Plain("did not work").apply { toolTipText = tip(s.result) }
-                Step.State.STOPPED -> Plain("stopped")
-                Step.State.SKIPPED -> Plain("left out")
-            }.apply { foreground = if (asks || s.state == Step.State.FAILED) Look.ask else Look.dim }
+        private val how = how(s, asks, far)
         private val more =
-            if (s.state == Step.State.WORKS || s.state == Step.State.DONE) null
-            else {
-                lateinit var b: JComponent
-                b = tool("Change step ${at + 1}", "dots") { menu(b, at, s) }
-                b
-            }
+            stepMenu(host, p, at)
+                .takeIf { it.isNotEmpty() }
+                ?.let {
+                    lateinit var b: JComponent
+                    b = tool("Change step ${at + 1}", "dots") { stepMenu(host, p, at).show(b) }
+                    b
+                }
 
         init {
             isOpaque = false
@@ -193,7 +199,7 @@ class PlanCard(private val host: Host, d: Planned) : JPanel(BorderLayout()) {
             val end = width - px(28)
             more?.let { put(it, width - px(26), px(26)) }
             put(number, 0, px(18))
-            val state = how.preferredSize.width
+            val state = minOf(how.preferredSize.width, maxOf(0, end - px(40)))
             put(how, end - state, state)
             put(who, px(20), if (split()) minOf(wide, end - state - px(28)) else minOf(wide, width / 3))
             if (what is Words) what.setSize(textWide(), 1)
@@ -205,27 +211,6 @@ class PlanCard(private val host: Host, d: Planned) : JPanel(BorderLayout()) {
                     what.y + maxOf(0, (px(26) - what.getFontMetrics(what.font).height) / 2 - maxOf(0, (px(26) - what.height) / 2)),
                 )
         }
-    }
-
-    private fun menu(at: JComponent, i: Int, s: Step) {
-        val all = DefaultActionGroup()
-        fun action(name: String, run: () -> Unit) = DumbAwareAction.create(words(name)) { run() }
-        all.add(action("Change What to Do…") { Why.change(at, s.text) { host.source.step(p.id, i, text = it) } })
-        val others = host.state.seats.filter { it.handle != s.seat }
-        if (others.isNotEmpty())
-            all.add(
-                DefaultActionGroup("Give It To", true).apply {
-                    for (o in others) add(action(o.name) { host.source.step(p.id, i, to = o.handle) })
-                },
-            )
-        val out = s.state == Step.State.SKIPPED
-        all.add(action(if (out) "Put It Back In" else "Leave It Out") { host.source.step(p.id, i, skip = !out) })
-        menu(
-                at,
-                null,
-                all,
-            )
-            .showUnderneathOf(at)
     }
 
     companion object {

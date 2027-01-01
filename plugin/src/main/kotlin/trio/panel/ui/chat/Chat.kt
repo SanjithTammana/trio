@@ -98,6 +98,10 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
                     Word("/changes", "What the last change did"),
                     Word("/review", "Has the work reviewed"),
                     Word("/test", "Runs the project's tests"),
+                    Word("/issue", "Writes down what should be done some time"),
+                    Word("/do", "Has an issue done: its number after it, or GH- and its number on GitHub"),
+                    Word("/github", "The project's open issues on GitHub"),
+                    Word("/pr", "This chat's work as a pull request. It shows it first"),
                     Word("/hold", "Nobody begins anything new").takeIf { host.state.seats.none { it.held } },
                     Word("/resume", "Those on hold go on").takeIf { host.state.seats.any { it.held } },
                     Word("/undo", "Takes back the last change"),
@@ -168,7 +172,7 @@ class ChatView(internal val host: Host) : JPanel(BorderLayout()) {
 
     /** What was found belongs to the last card, whoever found it and when. */
     private fun finished(s: RoomState, f: Finish, undone: Boolean, old: Boolean): Done {
-        if (old || undone || f.accepted) return Done(f, undone, s.copy != null, old)
+        if (old || undone || f.accepted) return Done(f, undone, s.copy != null, old, sent = s.pull?.live == true)
         val looks = s.tasks.any { it.endedAt == null && s.seat(it.seat)?.role == "review" }
         return Done(f, false, s.copy != null, false, s.findings, looks, f.check?.sent == true && s.tasks.any { it.endedAt == null })
     }

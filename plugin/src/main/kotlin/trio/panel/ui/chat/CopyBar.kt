@@ -5,11 +5,13 @@ import com.intellij.util.ui.JBUI
 import java.awt.*
 import javax.swing.*
 import trio.panel.data.*
+import trio.panel.ide.Commits
 import trio.panel.ui.Flow
 import trio.panel.ui.Host
 import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.Plain
+import trio.panel.ui.github.PullBar
 import trio.panel.ui.tip
 import trio.panel.ui.wear
 import trio.panel.ui.words
@@ -20,6 +22,7 @@ class CopyBar(private val host: Host) : JPanel(BorderLayout()) {
     private var seen: Any? = null
     private var state = ""
     private var found = emptyList<Changed>()
+    private var pull: JButton? = null
     private val show: JButton =
         JButton("Review").apply {
             isOpaque = false
@@ -41,6 +44,7 @@ class CopyBar(private val host: Host) : JPanel(BorderLayout()) {
                 add(words)
                 add(show)
                 add(put)
+                if (Commits.of(host.project) != null) add(PullBar.button(host).also { pull = it })
             },
         )
     }
@@ -64,6 +68,7 @@ class CopyBar(private val host: Host) : JPanel(BorderLayout()) {
             found = f
             show.isEnabled = f.isNotEmpty()
             put.isEnabled = f.isNotEmpty()
+            pull?.isVisible = f.isNotEmpty() && host.state.pull?.live != true
             words.text = if (f.isEmpty()) "Nothing here that your project does not have." else "${files(f.size)} not in your project yet."
             revalidate()
             repaint()

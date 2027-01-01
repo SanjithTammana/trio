@@ -4,7 +4,7 @@ import { issue, project, put, there } from './lib/github.mjs';
 import { FAKE, check, fails, get, op, read, test } from './lib/world.mjs';
 
 await test(async () => {
-  const { d, bare, git, chat, rested, inBare } = await project();
+  const { d, bare, git, write, chat, rested, inBare } = await project();
   put({ issues: [issue(7, 'Empty names')] });
   git('remote', 'add', 'origin', bare);
   git('push', '-q', 'origin', 'main');
@@ -33,6 +33,18 @@ await test(async () => {
     'one from there, done from the phone',
     read(d, 'z.txt') !== null && g.chat.issues.at(-1).link.number === 20 && !!g.chat.issues.at(-1).closed,
     g.chat.issues.at(-1),
+  );
+
+  // ---- Two looks at once, and a file that the project keeps out of Git since.
+  await op('say', { chat, to: 'builder', text: 'WRITE secret.env KEY' });
+  await idle(chat);
+  check('a new file is in it', (await op('pull_preview', { chat })).files.includes('secret.env'));
+  write('.gitignore', 'secret.env\n');
+  const looks = await Promise.all([1, 2, 3].map(() => op('pull_preview', { chat })));
+  check(
+    'what Git ignores stays here',
+    looks.every((l) => !l.files.includes('secret.env') && l.tree === looks[0].tree),
+    looks,
   );
 
   // ---- In a copy of its own.

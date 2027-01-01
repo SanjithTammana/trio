@@ -1,7 +1,8 @@
 // Attacks the window in an IDE of its own: own settings, own home folder, pretend agents only. The same on Windows, macOS and Linux.
 // Usage: node tools/attack.mjs --ide <folder> [--zip <plugin built with -Pcheck>] and one of
 //   [--seed 1] [--seconds 40]         random use of everything
-//   --pictures main|crowd|bare|quick|speech|easy|reach|review|steer|modes|plan|proof|lead|ide|side|hears  a picture of every state   [--only <part of a name>]   (attack/scenes.mjs, attack/work.mjs)
+//   --pictures main|crowd|bare|quick|speech|easy|reach|review|steer|modes|plan|proof|lead|ide|side|github|hears
+//              a picture of every state   [--only <part of a name>]   (attack/scenes.mjs, attack/work.mjs)
 //   --story                           hovering, opening, crowding and icons with up to 16 agents, before and after a restart
 //   --long [1600] [--flame]           what a chat with so many messages costs while an agent writes, next to a new one
 //   --over <zip>                      that older version first (built with -Pcheck), and then this one put over it

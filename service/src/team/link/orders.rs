@@ -57,6 +57,10 @@ pub(crate) fn answer(line: &str, out: &Out, hub: &Arc<Hub>) {
                     | "open_issue"
                     | "do_issue"
                     | "close_issue"
+                    | "take_issue"
+                    | "post_issue"
+                    | "make_pull"
+                    | "pull_fix"
             )
         )
     {

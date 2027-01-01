@@ -8,6 +8,7 @@
 | Attached files | `.trio/files` in the project folder, kept out of Git |
 | Your messages and the files an agent reads | To the provider of the agent you picked, by that agent, under your account and its terms |
 | What you dictate | Stays in this computer's memory: it is turned into text by a program on this computer, never written to a file and never sent. The text goes into the message box and nowhere else until you send it |
+| Issues and pull requests | To GitHub, by its own tool `gh` and by Git, under your account, when you click. Trio sees no key |
 | Sign-ins | Stay with each agent. Trio stores none |
 | Keys you gave an agent in Air's own list (`~/.jetbrains/acp.json`) | Trio reads that list and hands the keys to that agent when it starts it. It keeps no copy, except that saying yes to Air first saves your list beside it as `acp.before-trio.json` |
 | Keys in your lists of tool servers (MCP) | Trio reads the lists and hands a server's keys to the agents when they start. It keeps no copy, except that a key written straight into a list also goes into a file for Claude Code in `~/.trio/team/claude`, which goes away when that Claude Code ends. Written as `${NAME}`, only the name does |

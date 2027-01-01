@@ -8,6 +8,8 @@ data class Plan(
     val state: State,
     /** The messages that stand for it in the chat, the newest last. */
     val says: List<String>,
+    /** The project's tests have to pass after each step. */
+    val tests: Boolean = false,
 ) {
     enum class State {
         PROPOSED,
@@ -34,21 +36,43 @@ data class Plan(
         // What each step builds on, also through others. Steps only wait for ones before them.
         val on = ArrayList<Set<Int>>()
         for (step in steps) on += step.after.flatMap { on[it] + it }.toSet()
-        fun counts(step: Step) =
-            step.state != Step.State.DONE &&
-                step.state != Step.State.SKIPPED &&
-                s.seat(step.seat)?.let { !it.lead && it.mode != "read" } == true
+        fun counts(step: Step) = !step.ended && s.seat(step.seat)?.let { !it.lead && it.mode != "read" } == true
         val open = steps.indices.filter { counts(steps[it]) }
         return open.any { b -> open.any { a -> a < b && a !in on[b] && steps[a].seat != steps[b].seat } }
     }
 }
 
-/** [after] has the places of the steps that come first, from 0. [task] is what it became. */
-data class Step(val seat: String, val text: String, val after: List<Int>, val state: State, val task: String?, val result: String) {
+/** [after] has the places of the steps that come first, from 0. [task] is what it became. An empty [seat] is whoever is free first. */
+data class Step(
+    val seat: String,
+    val text: String,
+    val after: List<Int>,
+    val state: State,
+    val task: String?,
+    val result: String,
+    /** Somebody else has to find it good. */
+    val review: Boolean = false,
+    /** It changed files. */
+    val wrote: Boolean = false,
+    /** What is still wrong with it, for its author. */
+    val back: String = "",
+    /** How often it went back. */
+    val rounds: Int = 0,
+    /** The issues it settles. */
+    val closes: List<String> = emptyList(),
+    val check: Checked? = null,
+) {
+    val ended
+        get() = state == State.DONE || state == State.SKIPPED
+
     enum class State {
         WAITS,
         /** Handed out. */
         WORKS,
+        /** Its author is done, and the project's tests run on it. */
+        TESTS,
+        /** Somebody else looks at it. */
+        REVIEW,
         DONE,
         FAILED,
         STOPPED,

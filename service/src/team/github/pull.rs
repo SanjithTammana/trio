@@ -8,6 +8,10 @@ use crate::team::store::{Chat, now, short};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// Two that look at once do not share a list.
+static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A list of files that goes away with this.
 struct Index(PathBuf);
@@ -25,14 +29,18 @@ fn files(c: &Chat) -> BTreeSet<String> {
 
 /// The last commit with those files as they are in the folder now.
 fn tree(c: &Chat, files: &BTreeSet<String>) -> Result<String, String> {
-    let index = Index(crate::team::store::home()?.join(format!("index-{}", c.id)));
+    let index = Index(crate::team::store::home()?.join(format!("index-{}-{}", c.id, NEXT.fetch_add(1, Relaxed))));
     let dir = c.place();
     git(dir, &["read-tree", "HEAD"], "", Some(&index.0))?;
     // One that is neither in the last commit nor in the folder any more is nothing to add.
     let known = git(dir, &["ls-files", "-z"], "", Some(&index.0))?;
     let known: BTreeSet<&str> = known.split('\0').collect();
-    let all: Vec<&str> =
-        files.iter().map(String::as_str).filter(|f| known.contains(f) || Path::new(dir).join(f).symlink_metadata().is_ok()).collect();
+    let there = |f: &&str| known.contains(*f) || Path::new(dir).join(f).symlink_metadata().is_ok();
+    let all: Vec<&str> = files.iter().map(String::as_str).filter(there).collect();
+    // What the project keeps out of Git stays out. Git says it with an error when there is none.
+    let out = git(dir, &["check-ignore", "-z", "--stdin"], &all.join("\0"), Some(&index.0)).unwrap_or_default();
+    let out: BTreeSet<&str> = out.split('\0').collect();
+    let all: Vec<&str> = all.into_iter().filter(|f| !out.contains(f)).collect();
     if !all.is_empty() {
         git(
             dir,
@@ -119,14 +127,19 @@ fn base(c: &Chat, main: &str) -> Result<(String, String), String> {
 impl Hub {
     /// What would go there. `tree` stands for exactly these files: when one changes, it is another.
     pub fn pull_preview(&self, chat: &str) -> Result<Value, String> {
-        let c = self.chat(chat).ok_or("That chat is gone")?;
+        let mut c = self.chat(chat).ok_or("That chat is gone")?;
+        if c.pull.as_ref().is_some_and(Pull::live) {
+            // It may have been merged since. More for it would then go where nobody takes it from.
+            self.pull_look(chat)?;
+            c = self.chat(chat).ok_or("That chat is gone")?;
+        }
         let dir = c.place();
         let repo = ask(dir, &["repo", "view", "--json", "nameWithOwner,isPrivate,viewerPermission,defaultBranchRef"])?;
         if matches!(repo["viewerPermission"].as_str(), Some("READ" | "TRIAGE")) {
             return Err(format!("You may not write to {}.", text(&repo["nameWithOwner"])));
         }
         let (remote, base) = base(&c, repo["defaultBranchRef"]["name"].as_str().unwrap_or("main"))?;
-        let open = c.pull.as_ref().filter(|p| ["open", "draft"].contains(&p.state.as_str()));
+        let open = c.pull.as_ref().filter(|p| p.live());
         let tree = tree(&c, &files(&c))?;
         let from = open.map_or("HEAD", |p| &p.commit);
         // Names as they are, whatever letters they have.
@@ -161,7 +174,12 @@ impl Hub {
             return Err("Say in a few words what it is.".into());
         }
         self.with(chat, |r| r.still()).ok_or("That chat is gone")??;
+        let open = || self.chat(chat).and_then(|c| c.pull).is_some_and(|p| p.live());
+        let was = open();
         let p = self.pull_preview(chat)?;
+        if was && !open() {
+            return Err("The pull request was merged or closed after you looked. Look again: this would be a new one.".into());
+        }
         if p["tree"] != tree {
             return Err("Files changed after you looked. Look again first.".into());
         }
@@ -196,7 +214,7 @@ impl Hub {
         };
         let told = had.map(|h| h.told).unwrap_or_default();
         let state = c.pull.filter(|_| p["number"].is_u64()).map_or("draft".into(), |p| p.state);
-        let pull = Pull { number, url: url.clone(), branch, base, commit, state, told, at: now(), ..Pull::default() };
+        let pull = Pull { number, url: url.clone(), branch, base, commit, state, told, sent: now(), at: now(), ..Pull::default() };
         self.with(chat, |r| {
             r.chat.pull = Some(pull);
             r.rev += 1;

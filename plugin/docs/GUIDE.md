@@ -54,7 +54,10 @@ flowchart LR
 | Have a problem fixed | **Fix It** on the card for the worst, or click one problem: **Fix**, **Show**, **Not a Problem…** |
 | Know that it works | **Run Tests** on the card, or type `/test`. The first time you say which command that is |
 | Keep your files out of it | **New Chat**, tick **Work in Its Own Copy**. Then **Review** and **Put into Project** |
-| Use your phone | Say yes to Air at the first new chat. In Air you can type `/plan`, `/go`, `/hold`, `/resume`, `/changes`, `/review`, `/test`, `/undo`, `/apply` |
+| Write down something for later | The ring at the top, or type `/issue` and what it is. Agents put there what they notice and should not do now |
+| Have an issue done | **Do It** in that list, or type `/do 12`. For one on GitHub `/do GH-12` |
+| Make a pull request | **Pull Request…** beside *Accepted*, or type `/pr`. You see first what goes there |
+| Use your phone | Say yes to Air at the first new chat. In Air you can type `/plan`, `/go`, `/hold`, `/resume`, `/changes`, `/review`, `/test`, `/issue`, `/do`, `/github`, `/pr`, `/undo`, `/apply` |
 
 ## Plans
 ```mermaid
@@ -64,11 +67,28 @@ flowchart LR
   Steps -- one did not work --> Wait[What builds on it waits for you] -- Go On --> Steps
 ```
 
-- **⋯** on a step: change what to do, give it to somebody else, or leave it out. That works as long as nobody has begun it.
+- **⋯** on a step: change what to do, give it to somebody else or to whoever is free, have it reviewed, or leave it out. That works as long as nobody has begun it.
 - Steps that do not need each other can go at the same time. Those that change files still take turns, unless you tick **Write side by side** on the card. What comes later gets the results of what it builds on.
+- **Test each step:** Trio runs your tests after each step that changed files. What fails goes back to whoever did it.
+- **Have It Reviewed:** somebody else has to find the step good before what builds on it begins. A step goes back at most twice. Then the plan waits for you: **Go On**, or **Take It As It Is**.
 - **2 of 5** on a step is the agent's own list of what it has to do. Claude Code in its terminal gives none.
 - **Stop** holds the plan. **Go On** tries what did not work again and keeps what is done.
 - You still answer for each agent as its mode says; saying yes to a plan allows nothing else.
+
+## Issues and pull requests
+
+```mermaid
+flowchart LR
+  I[Issue on GitHub] -- Do It --> Team[The team works here] --> Card[Ready for you] -- Pull Request… --> P[Draft on GitHub]
+  P -- a check failed, or somebody wants a change --> Fix[Have It Fixed] --> Card
+  P -- you merge it there --> I
+```
+
+- It uses GitHub's own tool: [install `gh`](https://cli.github.com) and run `gh auth login` once. Without it, or without a network, all the rest works as before.
+- Nothing goes to GitHub without your click, or your `/pr go`. An agent cannot do it. Trio never merges.
+- Your branch, your commits and what you have staged stay as they are. The work goes there on a branch of its own, `trio/…`, as a commit in your name. If a file had changes of your own in it, you are told that they go along.
+- Issues closed here are closed on GitHub when the pull request is merged.
+- Anybody can write an issue on a public project, so agents are told whose words they are. Comments on a pull request become work only from people who belong to the project.
 
 ## Side by side
 

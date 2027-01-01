@@ -101,11 +101,58 @@ export function fill(at, { info, about, launch }, { zip, agents, pretend, online
     ? execFileSync('where', ['git'], { encoding: 'utf8' }).split(/\r?\n/)[0]
     : execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
   for (const a of [
-    ['init', '-q'],
+    ['init', '-q', '-b', 'main'],
     ['add', '-A'],
     ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'start'],
   ])
     execFileSync(git, a, { cwd: at('demo') });
+  // A project on a GitHub that is a folder and a file here. The pretend `gh` stands where a real one would be found.
+  execFileSync(git, ['init', '-q', '--bare', at('there.git')]);
+  for (const a of [
+    ['config', 'user.name', 't'],
+    ['config', 'user.email', 't@example.invalid'],
+    ['remote', 'add', 'origin', at('there.git')],
+    ['push', '-q', 'origin', 'main'],
+  ])
+    execFileSync(git, a, { cwd: at('demo') });
+  const gh = path.join(root, '../service/tests/team/pretend/gh.mjs');
+  fs.mkdirSync(at('bin'), { recursive: true });
+  if (win) write(at('bin/gh.cmd'), `@node "${gh}" %*\r\n`);
+  else fs.writeFileSync(at('bin/gh'), `#!/bin/sh\nexec node "${gh}" "$@"\n`, { mode: 0o755 });
+  const issue = (number, title, login, ...labels) => ({
+    number,
+    title,
+    body: 'WRITE src/names.py names = []',
+    author: { login },
+    labels: labels.map((name) => ({ name })),
+    state: 'OPEN',
+    url: `https://github.example/o/demo/issues/${number}`,
+  });
+  const job = (name, conclusion) => ({ name, conclusion, detailsUrl: 'https://github.example/o/demo/actions/runs/1/job/2' });
+  write(
+    at('trio/github.json'),
+    JSON.stringify({
+      repo: { nameWithOwner: 'o/demo', url: 'https://github.example/o/demo' },
+      issues: [
+        issue(41, 'An empty name breaks the list', 'amy', 'bug'),
+        issue(38, 'Say which file could not be read, and why, instead of only that something went wrong somewhere', 'sam-with-a-long-name'),
+        issue(12, 'Dark mode', 'amy', 'idea', 'later'),
+      ],
+      view: {
+        statusCheckRollup: [job('build', 'SUCCESS'), job('test (windows)', 'FAILURE'), job('test (linux)', 'SUCCESS')],
+        reviews: [
+          {
+            id: 'R1',
+            author: { login: 'amy' },
+            authorAssociation: 'MEMBER',
+            state: 'CHANGES_REQUESTED',
+            body: 'Please also say it in the guide.',
+          },
+        ],
+      },
+      log: 'test\tRun\t2027-01-01T00:00:00.0000000Z expected [] and got None',
+    }),
+  );
   write(
     at('config/options/updates.xml'),
     `<application><component name="UpdatesConfigurable">${['CHECK_NEEDED', 'PLUGINS_CHECK_NEEDED', 'THIRD_PARTY_PLUGINS_ALLOWED'].map((n) => `<option name="${n}" value="false" />`).join('')}</component></application>`,
@@ -175,6 +222,7 @@ export function fill(at, { info, about, launch }, { zip, agents, pretend, online
   return {
     ...Object.fromEntries(keep.filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
     PATH: [
+      at('bin'),
       path.dirname(process.execPath),
       path.dirname(git),
       ...(win ? [path.join(process.env.SystemRoot, 'System32'), process.env.SystemRoot] : ['/usr/bin', '/bin']),

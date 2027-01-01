@@ -270,6 +270,13 @@ fn one(s: TcpStream, lines: BufReader<TcpStream>, hello: &Value, hub: &Arc<Hub>)
                                         | "apply"
                                         | "undo"
                                         | "undo_finish"
+                                        | "github"
+                                        | "take_issue"
+                                        | "post_issue"
+                                        | "pull_preview"
+                                        | "make_pull"
+                                        | "pull_look"
+                                        | "pull_fix"
                                         | "new"
                                 )
                             )

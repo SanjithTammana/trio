@@ -18,6 +18,8 @@ import trio.panel.ui.agent.OpenAgents
 import trio.panel.ui.chat.ChatView
 import trio.panel.ui.chat.CopyBar
 import trio.panel.ui.chat.NeedsBar
+import trio.panel.ui.github.IssueList
+import trio.panel.ui.github.PullBar
 import trio.panel.ui.list.Adding
 import trio.panel.ui.team.HoverCard
 import trio.panel.ui.team.TeamView
@@ -41,6 +43,8 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
 
     private val needs = NeedsBar(this)
     private val copy = CopyBar(this)
+    private val pull = PullBar(this)
+    private val issues = IssueList.Opener(this)
     private val spent =
         Plain().apply {
             foreground = Look.dim
@@ -88,7 +92,13 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
             JPanel(BorderLayout()).apply {
                 isOpaque = false
                 add(PanelHead(needs, controls()))
-                add(copy, BorderLayout.SOUTH)
+                add(
+                    Column().apply {
+                        add(copy)
+                        add(pull)
+                    },
+                    BorderLayout.SOUTH,
+                )
             },
             BorderLayout.NORTH,
         )
@@ -125,6 +135,7 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
             right.add(tool("Add an agent", "plus") { single.lastOrNull()?.let(::addAgent) }.also { single += it })
             right.add(tool("Stop everybody", "player-stop") { source.stop() }.also { stop = it })
             right.add(spent)
+            right.add(issues)
         }
         right.add(
             choice(LAYOUTS.values.toList(), LAYOUTS[saved.layout] ?: LAYOUTS["all"]!!) { name ->
@@ -207,6 +218,8 @@ class TrioPanel(override val project: Project, val room: Room, parent: Disposabl
         (source as? Rehearsal)?.let { r -> size?.let { choose(it, r.count.toString()) } }
         needs.show(state)
         copy.show(state)
+        pull.show(state)
+        issues.show(state)
         spent.isVisible = state.spent >= .005
         spent.text = "$" + "%.2f".format(java.util.Locale.ROOT, state.spent)
         chat.show(state)

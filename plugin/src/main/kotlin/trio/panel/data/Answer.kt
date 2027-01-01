@@ -13,6 +13,7 @@ internal data class Lists(
     /** With the settled ones as null, so that each keeps its place in the list. */
     val findings: List<Finding?> = emptyList(),
     val plans: List<Plan> = emptyList(),
+    val issues: List<Issue> = emptyList(),
 )
 
 /** What the service said about a chat. [part] is its number: with it the next answer has only what is different. */
@@ -56,6 +57,7 @@ internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
             kept(before.finishes, r, "finishes", ::finish),
             kept(before.findings, r, "findings", ::finding),
             kept(before.plans, r, "plans", ::plan),
+            kept(before.issues, r, "issues", ::issue),
         )
     val seats = c.list("seats").map { seat(id, it) }
     val works = r["working"].asJsonArray.map { it.asString }.toSet()
@@ -100,6 +102,8 @@ internal fun answer(id: String, r: JsonObject, had: Answer?): Answer {
             c.yes("mine") == true,
             c("last"),
             side,
+            lists.issues,
+            c.at("pull")?.let(::pull),
         )
     return Answer(r["part"]?.asLong ?: 0, r["rev"].asLong, c("title")!!, state, lists, lines, works.isNotEmpty())
 }
@@ -191,17 +195,18 @@ private fun finish(f: JsonObject) =
         f.list("tests").map { Tested(it("command")!!, it("seat")!!, it.yes("ok"), it.yes("old") == true) },
         f.at("review")?.let { Reviewed(it("seat")!!, it("words")!!, it.yes("same") == true) },
         f.yes("accepted") == true,
-        f.at("check")?.let { k ->
-            Checked(
-                k("command")!!,
-                k.time("at")!!,
-                Checked.State.entries.first { it.name.equals(k("state"), true) },
-                k["secs"].asLong,
-                k("output").orEmpty(),
-                k.yes("old") == true,
-                k.yes("sent") == true,
-            )
-        },
+        f.at("check")?.let(::checked),
+    )
+
+private fun checked(k: JsonObject) =
+    Checked(
+        k("command")!!,
+        k.time("at")!!,
+        Checked.State.entries.first { it.name.equals(k("state"), true) },
+        k["secs"].asLong,
+        k("output").orEmpty(),
+        k.yes("old") == true,
+        k.yes("sent") == true,
     )
 
 private fun plan(p: JsonObject) =
@@ -216,10 +221,17 @@ private fun plan(p: JsonObject) =
                 Step.State.entries.first { it.name.equals(s("state"), true) },
                 s("task"),
                 s("result").orEmpty(),
+                s.yes("review") == true,
+                s.getAsJsonArray("wrote")?.isEmpty == false,
+                s("back").orEmpty(),
+                s("rounds")?.toInt() ?: 0,
+                s.getAsJsonArray("closes")?.map { it.asString }.orEmpty(),
+                s.at("check")?.let(::checked),
             )
         },
         Plan.State.entries.first { it.name.equals(p("state"), true) },
         p["says"].asJsonArray.map { it.asString },
+        p.yes("tests") == true,
     )
 
 private fun finding(f: JsonObject): Finding? {

@@ -87,7 +87,7 @@ fn plain(e: &str) -> String {
         return "GitHub wants a pause: too many questions in an hour.".into();
     }
     let line = e.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("hint:")).unwrap_or("no word why");
-    format!("GitHub said no: {}", crate::team::store::short(line, 300))
+    format!("That did not work: {}", crate::team::store::short(line, 300))
 }
 
 #[cfg(test)]
@@ -101,7 +101,7 @@ mod tests {
             ("Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host", "cannot be reached"),
             ("no git remotes found", "not on GitHub"),
             (" ! [rejected] x -> x (non-fast-forward)", "Somebody else"),
-            ("hint: x\n\nGraphQL: Something odd", "said no: GraphQL: Something odd"),
+            ("hint: x\n\nGraphQL: Something odd", "did not work: GraphQL: Something odd"),
             ("", "no word why"),
         ] {
             assert!(plain(e).contains(says), "{e} -> {}", plain(e));

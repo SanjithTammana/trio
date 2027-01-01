@@ -7,7 +7,7 @@ import java.time.Instant
  * Everything the panel knows, and the only door to it. Shaped like the engine's data (CONTRACTS.md C2, C3, C5 to C7), filled by [TeamRoom]
  * from the engine, or by [Rehearsal] with pretend agents for tests.
  */
-interface RoomSource {
+interface RoomSource : Desk {
     /** Stays the same for as long as the chat exists. */
     val id: String
     val title: String
@@ -60,7 +60,13 @@ interface RoomSource {
     fun dropPlan(plan: String, why: String) {}
 
     /** Changes one step that nobody works on: what to do, who does it, or whether it is done at all. */
-    fun step(plan: String, at: Int, text: String? = null, to: String? = null, skip: Boolean? = null) {}
+    fun step(plan: String, at: Int, text: String? = null, to: String? = null, skip: Boolean? = null, review: Boolean? = null) {}
+
+    /** You take what a step did as it is, whatever the tests or a reviewer say. */
+    fun takeStep(plan: String, at: Int) {}
+
+    /** Whether the project's tests have to pass after each step. */
+    fun planTests(plan: String, on: Boolean) {}
 
     /** Who gives out the work: you, or the lead again. */
     fun whoLeads(you: Boolean) {}
@@ -230,6 +236,8 @@ data class RoomState(
     val last: String? = null,
     /** Teammates write at the same time, each in a copy of its own. */
     val side: Boolean = false,
+    val issues: List<Issue> = emptyList(),
+    val pull: Pull? = null,
 ) {
     /** Whether [s] changes files in a copy of its own. Its work comes into the project when its turn ends. */
     fun apart(s: Seat) = side && !s.lead && s.mode != "read"

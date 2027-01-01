@@ -13,6 +13,8 @@ flowchart LR
 - **Your own agents:** Codex, OpenCode, Antigravity and others over the [Agent Client Protocol](https://agentclientprotocol.com), and Claude Code unchanged in a terminal tab. Everybody signs in to each agent with their own account, in that agent's own way; Trio never sees a sign-in.
 - **You decide:** Read only, Ask, Edit freely or Auto for each agent, and its model.
 - **A plan first, if you like:** the lead proposes who does what in which order. You change it, start it, and see how far each step is.
+- **Gates, if you like:** a step counts when your tests pass and somebody else has reviewed it. Else it goes back to whoever did it.
+- **With GitHub, or without:** have an issue done, send the work as a draft pull request, and have failed checks fixed. Each time you click first.
 - **Several can write at once:** each teammate in its own copy of the project, put together when it is done.
 - **Or lead yourself:** see who is free, hand one agent's result to the next, and hold whoever should wait.
 - **Walk away:** Trio tells you when an agent needs you, is stuck or is done.

@@ -20,6 +20,13 @@ await test(async () => {
   // ---- Issues.
   let g = await op('github', { chat });
   check('the open ones', g.repo === 'o/r' && g.issues.length === 1 && g.issues[0].by === 'amy' && g.issues[0].here === null, g);
+  put({ slow: 2000 });
+  const from = Date.now();
+  const late = op('github', { chat });
+  await get(chat);
+  check('a slow network holds nothing else up', Date.now() - from < 1000, Date.now() - from);
+  await late;
+  put({ slow: 0 });
   check('a closed one is not taken', (await fails(op('take_issue', { chat, number: 8 }))).includes('closed'));
   check('nor one that is not there', !!(await fails(op('take_issue', { chat, number: 99 }))));
   const id = await op('take_issue', { chat, number: 7 });
@@ -158,6 +165,11 @@ await test(async () => {
 
   // ---- Merged there. What comes after is a new one.
   put({ view: { state: 'MERGED' }, comments: [] });
+  check(
+    'merged after you looked: nothing goes there',
+    (await fails(op('make_pull', { chat, tree: p.tree, title: 'x' }))).includes('merged'),
+  );
+  check('the next one is new', (await op('pull_preview', { chat })).number === null && inBare('rev-parse', pr.head) === other);
   await op('pull_look', { chat });
   await op('pull_look', { chat });
   g = await get(chat);

@@ -30,6 +30,12 @@ await test(async () => {
   check('the same one is not opened twice', said[1].includes(`#${n} already`), said[1]);
   check('it needs words', !!said[2] && !said[2].includes('It is #'), said[2]);
   check('who asks about the team sees it', said[3].includes(`#${n} The name can be empty (Builder)`), said[3]);
+  const told = async (to) => {
+    await op('say', { chat, to, text: 'REPEAT' });
+    return (await idle(chat)).chat.says.findLast((s) => s.from === to).text;
+  };
+  check('the next one is told of it, so as not to write it down again', (await told('tester')).includes(`#${n} The name can be empty`));
+  check('once', !(await told('tester')).includes('The name can be empty'));
   let g = await get(chat);
   check('and the window', issue(g, n)?.seat === 'builder' && !issue(g, n).closed && g.chat.issues.length === 1, g.chat.issues);
 

@@ -12,6 +12,8 @@ import trio.panel.ui.Look
 import trio.panel.ui.Mark
 import trio.panel.ui.Plain
 import trio.panel.ui.Raised
+import trio.panel.ui.centred
+import trio.panel.ui.github.PullBar
 import trio.panel.ui.main
 import trio.panel.ui.px
 import trio.panel.ui.tip
@@ -31,6 +33,8 @@ data class Done(
     val looks: Boolean = false,
     /** Somebody works on what the tests found. */
     val fixing: Boolean = false,
+    /** There is a pull request, and a line of its own for it. */
+    val sent: Boolean = false,
 )
 
 /** What the team hands over: what changed, what was tested, who looked at it, and your answer to it. */
@@ -51,7 +55,14 @@ class FinishCard(private val host: Host, d: Done) : JPanel(BorderLayout()) {
             else Raised()
         val files = if (f.files.size == 1) "1 file" else "${f.files.size} files"
         if (over) {
-            Commits.of(host.project)?.takeIf { f.accepted && !d.undone && !d.old }?.let { box.add(commit(it), BorderLayout.EAST) }
+            Commits.of(host.project)
+                ?.takeIf { f.accepted && !d.undone && !d.old }
+                ?.let {
+                    box.add(
+                        centred(commit(it), *listOfNotNull(PullBar.button(host).takeIf { _ -> !d.sent }).toTypedArray()),
+                        BorderLayout.EAST,
+                    )
+                }
             box.add(
                 link(
                     Plain(

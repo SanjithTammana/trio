@@ -44,9 +44,19 @@ pub struct Pull {
     /// What agents were told of.
     #[serde(default)]
     pub told: Vec<String>,
+    /// When work last went there from here.
+    #[serde(default)]
+    pub sent: i64,
     /// When it was last looked at.
     #[serde(default)]
     pub at: i64,
+}
+
+impl Pull {
+    /// Neither merged nor closed, as far as is known.
+    pub fn live(&self) -> bool {
+        ["open", "draft"].contains(&self.state.as_str())
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]

@@ -48,6 +48,8 @@ function connect(server) {
 }
 async function turn(text) {
   const last = text.split('\n\n---\n\n').at(-1);
+  // What it was told besides its work.
+  if (last.includes('REPEAT')) return (say('Told: ' + text.slice(0, -last.length)), 'end_turn');
   // Hands in a plan, whatever words are in it.
   const plan = /PROPOSE (\{.*\})/.exec(last);
   if (plan && last.startsWith('From the person')) {

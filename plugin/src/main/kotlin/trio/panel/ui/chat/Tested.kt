@@ -31,13 +31,18 @@ internal object TestRun {
         source.tests({ waits.remove(at) }) { t ->
             if (t.command.isEmpty()) {
                 waits.remove(at)
-                ask(at, source, t)
+                ask(at, source, t, "Run") { source.runTests() }
             } else source.runTests { waits.remove(at) }
         }
     }
 
+    /** Makes sure Trio knows the command, and asks for it if not. */
+    fun known(at: JComponent, source: RoomSource, then: () -> Unit) = source.tests {
+        if (it.command.isEmpty()) ask(at, source, it, "Use", then) else then()
+    }
+
     /** Trio runs nothing you did not confirm here. */
-    private fun ask(at: JComponent, source: RoomSource, t: Tests) {
+    private fun ask(at: JComponent, source: RoomSource, t: Tests, name: String, then: () -> Unit) {
         // The card may be gone since.
         if (!at.isShowing) return
         var popup: JBPopup? = null
@@ -51,7 +56,7 @@ internal object TestRun {
         val go = {
             if (field.text.isNotBlank()) {
                 popup?.cancel()
-                source.setTests(field.text, auto.isSelected) { source.runTests() }
+                source.setTests(field.text, auto.isSelected, then)
             }
         }
         field.key(KeyEvent.VK_ENTER, run = go)
@@ -93,7 +98,7 @@ internal object TestRun {
                                     }
                                 },
                             )
-                        add(JButton("Run").main().apply { addActionListener { go() } })
+                        add(JButton(name).main().apply { addActionListener { go() } })
                     },
                 )
                 // A column is as wide as it is told to be, and as high as it then needs.
@@ -132,7 +137,7 @@ internal object TestRun {
                                 isOpaque = false
                                 addActionListener {
                                     popup?.cancel()
-                                    source.tests({}) { ask(at, source, it) }
+                                    source.tests({}) { ask(at, source, it, "Run") { source.runTests() } }
                                 }
                             },
                         )

@@ -139,6 +139,7 @@ impl Room {
             out.push(l);
         }
         out.reverse();
+        out.extend(self.chat.issues_new_to(seat));
         out.join("\n")
     }
 

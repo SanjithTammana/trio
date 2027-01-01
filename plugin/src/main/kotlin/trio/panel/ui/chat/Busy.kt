@@ -57,7 +57,9 @@ internal class Busy(private val host: Host) : JPanel(BorderLayout(px(8), 0)) {
     }
 
     /** The team is through, and Trio tests what it did. */
-    private fun tests(s: RoomState) = s.finishes.lastOrNull()?.check?.takeIf { it.state == Checked.State.RUNNING }
+    private fun tests(s: RoomState) =
+        (listOf(s.finishes.lastOrNull()?.check) + s.plan?.steps.orEmpty().filter { it.state == Step.State.TESTS }.map { it.check })
+            .firstOrNull { it?.state == Checked.State.RUNNING }
 
     private fun say(s: RoomState) {
         val tests = tests(s)
