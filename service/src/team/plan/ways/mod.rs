@@ -152,6 +152,47 @@ fn claim_g_whoever_is_free() {
     println!("{n} moments");
 }
 
+/// A plan that stopped over one step goes on once the person took that step, and only when it was the last such one.
+#[test]
+fn a_taken_step_lets_the_plan_go_on() {
+    use crate::team::plan::kept::{At, State};
+    for (other, then) in [(At::Waits, State::Going), (At::Failed, State::Held), (At::Stopped, State::Held)] {
+        let mut m = Moment::first(vec![step("builder", &[], false, &[]), step("lead", &[], false, &[])], &[], 1);
+        let p = &mut m.room.chat.plans[0];
+        p.state = State::Held;
+        (p.steps[0].state, p.steps[1].state) = (At::Failed, other);
+        m.room.take_step((0, 0));
+        assert_eq!(m.room.chat.plans[0].state, then, "{other:?}");
+    }
+    let mut m = Moment::first(vec![step("builder", &[], false, &[])], &[], 1);
+    m.room.chat.plans[0].state = State::Dropped;
+    m.room.take_step((0, 0));
+    assert_eq!(m.room.chat.plans[0].state, State::Dropped, "what the person put aside stays there");
+}
+
+/// What the next one and the lead read about a step, and which tasks belong to a plan.
+#[test]
+fn a_step_in_words_and_whose_task_it_is() {
+    use crate::team::plan::kept::State;
+    let mut m = Moment::first(vec![step("builder", &[], false, &[])], &[], 1);
+    let file = |n: usize| serde_json::json!({ "path": format!("f{n:02}"), "how": "M", "add": 1, "del": 0 });
+    for (n, want) in [(0, String::new()), (2, "\nIt changed: f00, f01".into()), (20, String::new()), (23, " and 3 more".into())] {
+        let files: Vec<_> = (0..n).map(file).collect();
+        let change =
+            serde_json::json!({ "id": "c1", "seat": "builder", "at": 1, "project": false, "before": "a", "after": "b", "files": files });
+        m.room.chat.changes = vec![serde_json::from_value(change).unwrap()];
+        m.room.chat.plans[0].steps[0].wrote = vec!["c1".into()];
+        let said = m.room.chat.files_of(&m.room.chat.plans[0].steps[0]);
+        assert!(said.ends_with(&want) && said.contains(" more") == (n > 20), "{n}: {said}");
+    }
+    let s = &mut m.room.chat.plans[0].steps[0];
+    (s.task, s.looks) = (Some("t1".into()), Some("t2".into()));
+    for (state, runs) in [(State::Going, true), (State::Dropped, false)] {
+        m.room.chat.plans[0].state = state;
+        assert_eq!([m.room.planned("t1"), m.room.planned("t2"), m.room.planned("t3")], [runs, runs, false]);
+    }
+}
+
 /// Two steps settle one issue together.
 #[test]
 fn claim_g_shared_issue() {

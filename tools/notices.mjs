@@ -26,7 +26,7 @@ function shipped(dir) {
     for (const id of next)
       for (const d of node.get(id).deps)
         if (d.dep_kinds.some((k) => k.kind === null) && !macros(d.pkg) && !next.includes(d.pkg)) next.push(d.pkg);
-    for (const id of next.slice(1)) all.set(`${pack.get(id).name} ${pack.get(id).version}`, pack.get(id));
+    for (const id of next.slice(1)) all.set(pack.get(id).name, pack.get(id));
   }
   return all;
 }
@@ -51,7 +51,7 @@ for (const p of packs) {
   if (!found.length) silent.push(p);
   for (const f of found.sort()) {
     const text = fs.readFileSync(path.join(dir, f), 'utf8').replaceAll('\r\n', '\n').trim();
-    texts.set(text, [...(texts.get(text) ?? []), `${p.name} ${p.version}`]);
+    texts.set(text, [...(texts.get(text) ?? []), p.name]);
   }
 }
 const line = '='.repeat(80);
@@ -59,12 +59,12 @@ const out = [
   "Trio's programs are built with the open-source packages below. Thank you to everybody who wrote them.",
   'Libgit2, whisper.cpp and the icons have their own files beside this one. Written by tools/notices.mjs.',
   '',
-  ...packs.map((p) => `${p.name} ${p.version}, ${p.license}${p.repository ? `, ${p.repository}` : ''}`),
+  ...packs.map((p) => `${p.name}, ${p.license}${p.repository ? `, ${p.repository}` : ''}`),
   ...(silent.length
     ? [
         '',
         'These name their licence but bring no text of it:',
-        ...silent.map((p) => `${p.name} ${p.version}, by ${p.authors.join(', ') || 'its authors'}`),
+        ...silent.map((p) => `${p.name}, by ${p.authors.join(', ') || 'its authors'}`),
       ]
     : []),
   ...[...texts].flatMap(([text, who]) => ['', line, [...new Set(who)].join(', '), line, '', text]),

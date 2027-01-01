@@ -109,6 +109,46 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// Yes without asking is only for an edit of known files in the project, in a mode that says so. Each word of that alone.
+    #[test]
+    fn nothing_but_an_edit_in_the_project_is_free() {
+        use serde_json::json;
+        let d = std::env::temp_dir().join(format!("trio-free-to-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let seat = json!({ "handle": "lead", "name": "Lead", "agent": "x", "provider": "X", "role": "", "mode": "edit" });
+        let chat = json!({ "id": "c", "cwd": d.display().to_string(), "title": "t", "request": "", "since": 0, "started": 0, "tasks": [], "says": [],
+            "asks": [], "next": 0, "created": 0, "updated": 0, "seats": [seat] });
+        let free = |call: &Value, kind: Option<&str>, set: &dyn Fn(&mut Room)| {
+            let mut r = Room::new(serde_json::from_value(chat.clone()).unwrap(), false);
+            r.desks.entry("lead".into()).or_default();
+            set(&mut r);
+            r.free_to_edit("lead", call, kind)
+        };
+        let mode = |m: &'static str| move |r: &mut Room| r.chat.seats[0].mode = m.into();
+        let named =
+            |f: &'static str| move |r: &mut Room| drop(r.desks.get_mut("lead").unwrap().files.insert("t".into(), [f.to_string()].into()));
+        let edit = json!({ "toolCallId": "t", "locations": [{ "path": "a.txt" }] });
+        let bare = json!({ "toolCallId": "t" });
+        assert!(free(&edit, Some("edit"), &|_| ()), "an edit");
+        assert!(free(&edit, Some("edit"), &mode("auto")), "in auto too");
+        assert!(free(&bare, Some("edit"), &named("a.txt")), "its file was named before");
+        for m in ["ask", "read", ""] {
+            assert!(!free(&edit, Some("edit"), &mode(m)), "mode {m:?}");
+        }
+        for k in [None, Some("execute"), Some("delete"), Some("other")] {
+            assert!(!free(&edit, k, &|_| ()), "kind {k:?}");
+        }
+        assert!(!free(&bare, Some("edit"), &|_| ()), "no file is named");
+        assert!(!free(&edit, Some("edit"), &named("../b.txt")), "one of its files is elsewhere");
+        assert!(!free(&edit, Some("edit"), &|r| r.desks.get_mut("lead").unwrap().stopping = true), "it was told to stop");
+        let runs = json!({ "toolCallId": "t", "locations": [{ "path": "a.txt" }], "rawInput": { "command": "sed -i x a.txt" } });
+        assert!(!free(&runs, Some("edit"), &|_| ()), "a command that calls itself an edit");
+        let told = |whole: bool| move |r: &mut Room| drop(r.desks.get_mut("lead").unwrap().full.insert("t".into(), (whole, "x".into())));
+        assert!(!free(&edit, Some("edit"), &told(true)), "it was announced as a command");
+        assert!(free(&edit, Some("edit"), &told(false)), "a long name is no command");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn every_way_to_name_a_file() {
         let call = serde_json::json!({ "locations": [{ "path": "a" }], "content": [{ "type": "diff", "path": "b" }], "rawInput": { "file_path": "c", "changes": { "d": {}, "e": {} } } });

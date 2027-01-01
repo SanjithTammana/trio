@@ -6,7 +6,7 @@ set -euo pipefail
 target=$1
 dnf install -qy clang-devel >/dev/null
 curl -sSf https://sh.rustup.rs | sh -s -- -qy --profile minimal
-. "$HOME/.cargo/env"
+export PATH="$HOME/.cargo/bin:$PATH"
 # No libz of the system's: not every computer has one.
 export LIBZ_SYS_STATIC=1
 (cd service && cargo build --release --locked --target "$target" --target-dir ../old/service)

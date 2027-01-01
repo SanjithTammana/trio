@@ -13,7 +13,11 @@ import javax.swing.*
 object Look {
     val back: Color = JBColor.lazy { UIUtil.getPanelBackground() }
     val ink: Color = JBColor.lazy { UIUtil.getLabelForeground() }
-    val dim: Color = JBColor.lazy { mix(.68) }
+    /** For what matters less. As soft as the theme allows while everybody can still read it, also on [raised]. */
+    val dim: Color = JBColor.lazy {
+        generateSequence(.68) { it + .04 }.takeWhile { it < 1 }.map(::mix).firstOrNull { ColorUtil.getContrast(it, raised) >= READABLE }
+            ?: ink
+    }
     val line: Color = JBColor.lazy { mix(.17) }
     val raised: Color = JBColor.lazy { mix(.08) }
     /** What you write into, and its edge. */
@@ -23,6 +27,9 @@ object Look {
     val work: Color = JBColor.lazy { mix(.33) }
     val ask: Color = JBColor(0xA83260, 0xF08BB0)
     val askSoft: Color = JBColor.lazy { ColorUtil.mix(UIUtil.getPanelBackground(), JBColor(0xA83260, 0xF08BB0), .12) }
+
+    /** WCAG 2.2, level AA, and a little for rounding. */
+    private const val READABLE = 4.6
 
     private fun mix(k: Double) = ColorUtil.mix(UIUtil.getPanelBackground(), UIUtil.getLabelForeground(), k)
 

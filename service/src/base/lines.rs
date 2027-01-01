@@ -66,6 +66,22 @@ mod tests {
     }
 
     #[test]
+    fn a_read_that_was_interrupted_is_made_again() {
+        struct Shaky(u8);
+        impl std::io::Read for Shaky {
+            fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Err(std::io::ErrorKind::Interrupted.into()),
+                    2 => std::io::Read::read(&mut &b"one\ntwo"[..], to),
+                    _ => Err(std::io::ErrorKind::ConnectionReset.into()),
+                }
+            }
+        }
+        assert_eq!(each(BufReader::new(Shaky(0))).collect::<Vec<_>>(), ["one"]);
+    }
+
+    #[test]
     fn a_line_without_end_is_left_out_and_the_next_one_counts() {
         for piece in 1..12 {
             assert_eq!(all(b"12345\n123456\nok\n1234567", piece, 5), ["12345", "ok"]);

@@ -208,6 +208,21 @@ fn a_chat_with_an_endless_bill_can_still_be_read() {
     }
 }
 
+/// A fault of the JSON package once (RUSTSEC-2026-0650): text in text in text, until the program was gone with all its chats.
+#[test]
+fn a_message_as_deep_as_it_likes_ends_nothing() {
+    let mut deep = "1".to_string();
+    for _ in 0..400 {
+        let text = format!("{}{deep}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
+        deep = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        if deep.len() > 20_000_000 {
+            break;
+        }
+    }
+    let _ = serde_json::from_str::<Value>(&deep);
+    let _ = serde_json::from_str::<Value>(&"[".repeat(1_000_000));
+}
+
 #[test]
 fn nonsense_from_an_agent_is_survived() {
     let number = |k: &str| std::env::var(k).ok().and_then(|n| n.parse::<u64>().ok());

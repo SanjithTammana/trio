@@ -169,6 +169,15 @@ mod tests {
     }
 
     #[test]
+    fn what_came_out_of_a_step_in_words() {
+        let text = |t: &str| json!({ "type": "text", "text": t });
+        assert_eq!(text_of(&text("a")), "a");
+        let all = json!([{ "type": "content", "content": text("a") }, text(""), { "type": "image" }, text("b")]);
+        assert_eq!(text_of(&all), "a\nb");
+        assert_eq!(text_of(&json!({ "type": "diff", "path": "x", "oldText": "1\n2", "newText": "1" })), "x: 1 lines, was 2");
+    }
+
+    #[test]
     fn only_trios_own_tools_need_no_question() {
         assert!(ours(&json!({ "rawInput": { "ServerName": "trio", "ToolName": "team", "Arguments": {} } })).is_some());
         assert!(ours(&json!({ "rawInput": { "server": "trio", "tool": "give_task", "arguments": {} } })).is_some());

@@ -47,8 +47,11 @@ internal class VoiceLine(private val shows: (Boolean) -> Unit, wrote: (String) -
         add(time, BorderLayout.WEST)
         add(wave)
         add(centred(drop, done), BorderLayout.EAST)
-        // Nobody listens where you cannot see it. What you said until then is kept.
-        addHierarchyListener { if (it.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && !isShowing) voice.finish() }
+        // Nobody listens where you cannot see it. What you said until then is kept. Not at once: Swing still walks through the window.
+        addHierarchyListener {
+            if (it.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && !isShowing)
+                SwingUtilities.invokeLater { voice.finish() }
+        }
         key(KeyEvent.VK_ESCAPE, scope = WHEN_ANCESTOR_OF_FOCUSED_COMPONENT) { voice.drop() }
         key(KeyEvent.VK_ENTER) { voice.finish() }
         key(KeyEvent.VK_SPACE) { voice.finish() }
