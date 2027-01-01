@@ -86,9 +86,13 @@ export async function cost(drive, long) {
     return said;
   };
   await go('size 1400 860', 'until 60 own:Alpha | agents', 'wait 2000', 'show Trio Chats', 'wait 2000');
-  if (long)
-    await go(`until 60 ${TITLE} | lines`, `chat ${TITLE}`, 'wait 3000', 'scrollup', 'press Show Earlier Messages', 'wait 1500', 'attop');
-  else await go('new own:Alpha', 'wait 2500', 'mode all auto', 'sub Builder', 'sub Tester');
+  if (long) {
+    const more = ['below', 'press Show Earlier Messages', 'wait 1500', 'below'];
+    const said = await go(`until 60 ${TITLE} | lines`, `chat ${TITLE}`, 'wait 3000', 'scrollup', 'wait 300', ...more);
+    const [was, now] = [...said.matchAll(/^below -> (\d+) of (\d+)/gm)].map((m) => m.slice(1).map(Number));
+    if (now[1] <= was[1]) throw new Error('no earlier messages came: ' + said);
+    if (Math.abs(now[0] - was[0]) > 4) throw new Error('you are not where you were reading: ' + said);
+  } else await go('new own:Alpha', 'wait 2500', 'mode all auto', 'sub Builder', 'sub Tester');
   await go('say hello', 'wait 6000', 'click lead', 'wait 2500', 'quiet');
   const said = await go(`say STREAM ${SECONDS + 6}`, 'wait 3000', 'cpu', `wait ${SECONDS * 1000}`, 'cpu', 'states');
   const [a, b] = [...said.matchAll(/^cpu -> window=(\d+) all=(\d+)/gm)].map((m) => m.slice(1).map(Number));

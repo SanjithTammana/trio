@@ -68,6 +68,12 @@ internal object Speech : Commands {
                     .first { it.isShowing }
                     .let { UIUtil.findComponentOfType(it, JScrollPane::class.java)!!.verticalScrollBar.value }
                     .let { if (it == 0) "ok" else "FAILED moved to $it" }
+            // How much lies below where you read. Older messages come above it, so it stays the same.
+            "below" ->
+                UIUtil.findComponentsOfType(panel(p), Log::class.java)
+                    .first { it.isShowing }
+                    .let { UIUtil.findComponentOfType(it, JScrollPane::class.java)!!.verticalScrollBar }
+                    .let { "${it.maximum - it.value} of ${it.maximum}" }
             "scrollup" -> {
                 UIUtil.findComponentsOfType(panel(p), Log::class.java)
                     .first { it.isShowing }
