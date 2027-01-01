@@ -64,11 +64,10 @@ jobs:
           tool: cargo-llvm-cov@0.9.4
       - name: All tests, counted
         run: |
+          # Services are killed in many tests, so the counts are written as they happen.
           set -o pipefail
           # shellcheck disable=SC1090
-          source <(cargo llvm-cov show-env --sh)
-          # Services are killed in many tests, so the counts are written as they happen (%c).
-          export LLVM_PROFILE_FILE="$PWD/target/trio-%p-%8m%c.profraw"
+          source <(cargo llvm-cov show-env --sh --continuous-mode)
           cargo test --release --locked
           cargo build --release --locked
           node tests/run.mjs "$(find "$PWD/target" -name trio -type f -path '*/release/trio' -perm -u+x | head -1)"

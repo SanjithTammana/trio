@@ -157,11 +157,11 @@ impl Hub {
         let stop = result.as_ref().err().and_then(|e| {
             // One that just took over and cannot even start is as good as out: the next one tries.
             let stands = || broke && self.with(chat, |r| r.desks.get(seat).is_some_and(|d| d.stands)).unwrap_or(false);
-            let out = crate::agents::limits::limit_stop(e, chrono::Local::now());
+            let out = crate::agents::limits::limit_stop(e, &jiff::ZonedDateTime::now());
             limit = out.is_some();
             out.or_else(|| {
                 stands().then(|| crate::agents::limits::Stop {
-                    until: chrono::Utc::now().timestamp() + crate::team::turn::stand::BROKEN,
+                    until: jiff::Timestamp::now().as_second() + crate::team::turn::stand::BROKEN,
                     reason: e.clone(),
                 })
             })
@@ -169,7 +169,7 @@ impl Hub {
         if let Some(stop) = stop
             && self.with(chat, |r| r.keep_for_later(seat, &notes, &stop)).unwrap_or(false)
         {
-            self.stand_in(chat, seat, stop.until.max(chrono::Utc::now().timestamp() + 30), &stop.reason, limit);
+            self.stand_in(chat, seat, stop.until.max(jiff::Timestamp::now().as_second() + 30), &stop.reason, limit);
             self.go_on(chat);
             return;
         }

@@ -97,7 +97,8 @@ await test(async () => {
   await op('say', { chat, text: '@builder WRITE c.txt while it runs' });
   g = await finish(chat, 4);
   // Only now: on a busy computer the older test would be done before anybody works.
-  fs.unlinkSync(path.join(d, 'slow'));
+  // Windows: somebody may just be reading it.
+  fs.rmSync(path.join(d, 'slow'), { maxRetries: 20, retryDelay: 100 });
   g = await until(chat, (g) => g.settled && card(g).check?.state === 'passed');
   const before = g.chat.finishes.at(-2).check;
   check('newer work ends the test of the older', before.state === 'stopped' && before.old && Date.now() - t < 50000, before);

@@ -72,7 +72,7 @@ class Driver : ProjectActivity {
         val opened = System.currentTimeMillis() + 60000
         while (word in WRITES && project.service<TrioRooms>().opening && System.currentTimeMillis() < opened) delay(100)
         // A person looks until the menu or the button is there. A fixed pause is too short on a busy computer.
-        val end = System.currentTimeMillis() + if (word in LOOKS_FOR) 4000 else 0
+        val end = System.currentTimeMillis() + if (word in LOOKS_FOR) 10000 else 0
         while (true) {
             val said = runCatching { once(project, word, rest) }
             val there = said.getOrNull()?.let { !it.startsWith("0 found") && !it.startsWith("FAILED") } ?: false
