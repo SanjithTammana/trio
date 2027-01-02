@@ -77,7 +77,7 @@ impl Room {
             s.full = Some((used / size * 100.0).clamp(0.0, 100.0) as u8);
         }
         if let Some(now) =
-            u["cost"]["amount"].as_f64().filter(|a| a.is_finite() && *a >= 0.0 && u["cost"]["currency"].as_str().is_none_or(|c| c == "USD"))
+            u["cost"]["amount"].as_f64().filter(|a| (0.0..=MOST).contains(a) && u["cost"]["currency"].as_str().is_none_or(|c| c == "USD"))
         {
             // A new session counts from nothing.
             let more = if now >= s.bill { now - s.bill } else { now };
@@ -106,6 +106,9 @@ impl Room {
         true
     }
 }
+
+/// Dollars no agent costs. A sum without end could not be saved, and the chat not be opened again.
+const MOST: f64 = 1e6;
 
 impl Hub {
     pub fn limit(&self, chat: &str, turns: Option<u64>, dollars: Option<f64>) -> Result<(), String> {

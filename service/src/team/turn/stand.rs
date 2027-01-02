@@ -13,9 +13,9 @@ const MOST: usize = 8;
 pub(crate) const BROKEN: i64 = 3600;
 
 /// When it goes on, and the day if that is not today.
-fn clock(until: i64, now: chrono::DateTime<chrono::Local>) -> String {
-    let Some(t) = chrono::DateTime::from_timestamp(until, 0).map(|t| t.with_timezone(&chrono::Local)) else { return String::new() };
-    t.format(if t.date_naive() == now.date_naive() { "%H:%M" } else { "%H:%M on %b %-d" }).to_string()
+fn clock(until: i64, now: &jiff::ZonedDateTime) -> String {
+    let Ok(t) = jiff::Timestamp::from_second(until).map(|t| t.to_zoned_datetime(now.time_zone().clone())) else { return String::new() };
+    t.strftime(if t.date() == now.date() { "%H:%M" } else { "%H:%M on %b %-d" }).to_string()
 }
 
 impl Room {
@@ -139,7 +139,7 @@ impl Hub {
                     "{name} is {} ({}: {why}). Your message is kept and runs at about {} with {who}.{tip}",
                     if broken { "stuck" } else { "out of usage" },
                     me.provider,
-                    clock(until, chrono::Local::now())
+                    clock(until, &jiff::ZonedDateTime::now())
                 ),
                 Trouble::out(seat),
             );
@@ -168,12 +168,10 @@ pub(crate) fn listed(m: &serde_json::Value) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
-
     #[test]
     fn a_time_on_another_day_comes_with_its_day() {
-        let at = |d, h| chrono::Local.with_ymd_and_hms(2026, 12, d, h, 46, 0).single().unwrap();
-        assert_eq!(super::clock(at(26, 14).timestamp(), at(26, 2)), "14:46");
-        assert_eq!(super::clock(at(30, 14).timestamp(), at(26, 2)), "14:46 on Dec 30");
+        let at = |d, h| jiff::civil::date(2026, 12, d).at(h, 46, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap();
+        assert_eq!(super::clock(at(26, 14).timestamp().as_second(), &at(26, 2)), "14:46");
+        assert_eq!(super::clock(at(30, 14).timestamp().as_second(), &at(26, 2)), "14:46 on Dec 30");
     }
 }

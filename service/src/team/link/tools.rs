@@ -3,7 +3,7 @@
 
 use crate::team::link::wire;
 use serde_json::{Value, json};
-use std::io::{BufRead, Write};
+use std::io::Write;
 
 fn list() -> Value {
     let text = |what: &str| json!({ "type": "string", "description": what });
@@ -147,7 +147,7 @@ pub fn hook(chat: &str, seat: &str, pass: &str) -> Result<(), String> {
 
 pub fn run(chat: &str, seat: &str) -> Result<(), String> {
     let out = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
-    for l in std::io::stdin().lock().lines().map_while(Result::ok) {
+    for l in crate::base::lines::each(std::io::stdin().lock()) {
         let Ok(m) = serde_json::from_str::<Value>(&l) else { continue };
         let Some(id) = m.get("id").cloned() else { continue };
         let (chat, seat, out) = (chat.to_string(), seat.to_string(), out.clone());

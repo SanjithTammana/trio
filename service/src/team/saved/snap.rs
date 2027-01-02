@@ -69,6 +69,19 @@ pub(crate) fn said(e: git2::Error) -> String {
     format!("Trio's saved states: {}", store::short(e.message(), 200))
 }
 
+/// What is different in the folder. Git gives up on all of it when one file gets shorter while it is read (a build, a log),
+/// so Trio looks again. Each time is a new look at everything, never a part of an old one.
+fn differs<'a>(repo: &'a Repository, index: &Index, how: &mut DiffOptions) -> Result<git2::Diff<'a>, String> {
+    let mut look = || repo.diff_index_to_workdir(Some(index), Some(how));
+    for wait in [0, 5, 10, 20, 40, 80, 160, 320] {
+        match look() {
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(wait)),
+            ok => return ok.map_err(said),
+        }
+    }
+    look().map_err(said)
+}
+
 pub(crate) fn tree<'a>(repo: &'a Repository, state: &str) -> Result<git2::Tree<'a>, String> {
     Oid::from_str(state).and_then(|o| repo.find_tree(o)).map_err(|_| "That state is not there any more".into())
 }
@@ -190,7 +203,7 @@ impl Snap {
         {
             let mut how = DiffOptions::new();
             how.include_untracked(true).recurse_untracked_dirs(true).include_typechange(true).skip_binary_check(true).ignore_filemode(true);
-            for d in repo.diff_index_to_workdir(Some(&index), Some(&mut how)).map_err(said)?.deltas() {
+            for d in differs(&repo, &index, &mut how)?.deltas() {
                 let Some(p) = d.new_file().path().or(d.old_file().path()) else { continue };
                 match d.status() {
                     // A name that ends in / is a repository of its own inside this one.
@@ -236,7 +249,7 @@ impl Snap {
         let mut how = DiffOptions::new();
         how.include_untracked(true).recurse_untracked_dirs(true).include_ignored(true).recurse_ignored_dirs(true).skip_binary_check(true);
         let never: Vec<&str> = NEVER.lines().filter(|l| !l.is_empty()).map(|l| l.trim_end_matches('/')).collect();
-        let all = repo.diff_index_to_workdir(Some(&index), Some(&mut how)).map_err(said)?;
+        let all = differs(&repo, &index, &mut how)?;
         let out = all.deltas().filter(|d| matches!(d.status(), Delta::Ignored | Delta::Untracked));
         let names = out.filter_map(|d| Some(paths_of(d.new_file().path()?, Path::new(""))));
         Ok(names.filter(|p| !p.split('/').any(|part| never.contains(&part))).collect())
@@ -277,93 +290,4 @@ impl Snap {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-
-    /// A folder and a store of its own.
-    pub(in crate::team::saved) fn pretend(name: &str) -> (PathBuf, PathBuf, Snap) {
-        let root = std::env::temp_dir().join(format!("trio-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (dir, store) = (root.join("work"), root.join("store"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let s = Snap { index: store.join("index-d"), store, dir: dir.clone() };
-        s.init().unwrap();
-        std::fs::create_dir_all(s.store.join("info")).unwrap();
-        std::fs::write(s.store.join("info/attributes"), "* -text -filter -ident -working-tree-encoding\n").unwrap();
-        std::fs::write(s.store.join("info/exclude"), NEVER).unwrap();
-        (root, dir, s)
-    }
-
-    #[test]
-    fn what_changed_is_never_missed() {
-        let (root, dir, s) = pretend("look");
-        let put = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
-        put("a.txt", "one");
-        put("b.txt", "two");
-        let first = s.save().unwrap();
-        assert_eq!(s.save().unwrap(), first, "nothing changed");
-        // As long as before and in the same moment.
-        for t in ["two", "six", "ten"] {
-            let before = s.save().unwrap();
-            put("a.txt", t);
-            let after = s.save().unwrap();
-            assert_ne!(before, after, "{t}");
-            assert_eq!(s.file(&after, "a.txt").unwrap().unwrap(), t.as_bytes());
-        }
-        // Something was wrong for a moment: the next turn can be undone again.
-        crate::base::sys::replace(&s.store.join("HEAD"), &s.store.join("away")).unwrap();
-        assert!(s.save().is_err());
-        crate::base::sys::replace(&s.store.join("away"), &s.store.join("HEAD")).unwrap();
-        let before = s.save().unwrap();
-        std::fs::remove_file(dir.join("b.txt")).unwrap();
-        put("new one.txt", "x\ny\n");
-        std::fs::write(dir.join("c.bin"), [0, 1, 2]).unwrap();
-        let after = s.save().unwrap();
-        let files = s.changed(&before, &after).unwrap();
-        let seen: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.how.as_str(), f.add, f.del)).collect();
-        assert_eq!(seen, [("b.txt", "D", Some(0), Some(1)), ("c.bin", "A", None, None), ("new one.txt", "A", Some(2), Some(0))]);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn what_nobody_wants_saved_is_left_out_and_said() {
-        let (root, dir, s) = pretend("ignored");
-        for d in ["node_modules/x", "logs"] {
-            std::fs::create_dir_all(dir.join(d)).unwrap();
-        }
-        // Somebody else's repository in this one.
-        Repository::init(dir.join("sub")).unwrap();
-        std::fs::write(dir.join("sub/in.txt"), "in").unwrap();
-        for (f, t) in [(".gitignore", "*.log\nlogs/\n"), ("a.log", "l"), ("logs/b", "l"), ("node_modules/x/i.js", "l"), ("a.txt", "a")] {
-            std::fs::write(dir.join(f), t).unwrap();
-        }
-        let state = s.save().unwrap();
-        let there = s.files(&state, &[".gitignore", "a.log", "logs/b", "node_modules/x/i.js", "a.txt"].map(String::from)).unwrap();
-        let mut names: Vec<_> = there.into_keys().collect();
-        names.sort();
-        assert_eq!(names, [".gitignore", "a.txt"]);
-        let mut out = s.left_out().unwrap();
-        out.sort();
-        assert_eq!(out, ["a.log", "logs/b", "sub"]);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn a_folder_is_no_file_and_bytes_stay_as_they_are() {
-        let (root, dir, s) = pretend("read");
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        let put = |n: &str, t: &[u8]| std::fs::write(dir.join(n), t).unwrap();
-        put("sub/a b.txt", b"one\r\n");
-        put("bytes", &[0, 10, 255, 10]);
-        let one = s.save().unwrap();
-        put("sub/a b.txt", b"");
-        put("\u{e9}.txt", b"new");
-        let two = s.save().unwrap();
-        let ask = ["sub/a b.txt", "bytes", "\u{e9}.txt", "sub", "none"].map(String::from);
-        let got = s.files_in(&[&one, &two], &ask).unwrap();
-        assert_eq!((got[0].len(), &got[0]["sub/a b.txt"][..], &got[0]["bytes"][..]), (2, &b"one\r\n"[..], &[0u8, 10, 255, 10][..]));
-        assert_eq!((got[1].len(), &got[1]["sub/a b.txt"][..], &got[1]["\u{e9}.txt"][..]), (3, &b""[..], &b"new"[..]));
-        assert!(s.files("0123456789012345678901234567890123456789", &ask).is_err(), "not a state without files");
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
+pub(super) mod tests;

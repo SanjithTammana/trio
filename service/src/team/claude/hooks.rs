@@ -88,7 +88,8 @@ impl Claude {
                     .unwrap_or("it stopped")
                     .to_string();
                 // The words Trio knows a used-up plan by.
-                let why = if text("error") == "rate_limit" && crate::agents::limits::limit_stop(&why, chrono::Local::now()).is_none() {
+                let why = if text("error") == "rate_limit" && crate::agents::limits::limit_stop(&why, &jiff::ZonedDateTime::now()).is_none()
+                {
                     format!("You've hit your usage limit. {why}")
                 } else {
                     why

@@ -42,6 +42,17 @@ internal class Planted(private val frame: JFrame) {
                             },
                         )
                     },
+                "Weak\" can hardly be seen" to
+                    {
+                        put(
+                            view,
+                            JLabel("Weak").apply {
+                                size = preferredSize
+                                foreground = java.awt.Color(if (com.intellij.ui.JBColor.isBright()) 0x8c8c8c else 0x707070)
+                            },
+                        )
+                    },
+                "no name for JTextField" to { put(view, javax.swing.JTextField("x").apply { setBounds(0, 0, 90, 28) }) },
                 "overlap" to
                     {
                         put(view, JLabel("One").apply { size = Dimension(60, 20) }, JLabel("Two").apply { size = Dimension(60, 20) })

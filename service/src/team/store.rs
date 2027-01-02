@@ -11,7 +11,7 @@ pub const LEAD: &str = "lead";
 const LONGEST: usize = 24_000;
 
 pub fn now() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    jiff::Timestamp::now().as_millisecond()
 }
 
 /// The first `max` characters of `text`, on one line.

@@ -59,7 +59,7 @@ impl Plan {
 
 impl Chat {
     /// Which files a step changed, so that nobody has to ask or search.
-    fn files_of(&self, s: &super::Step) -> String {
+    pub(super) fn files_of(&self, s: &super::Step) -> String {
         let mut all: Vec<&str> = self.wrote(s).iter().flat_map(|c| &c.files).map(|f| f.path.as_str()).collect();
         all.sort_unstable();
         all.dedup();

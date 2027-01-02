@@ -20,7 +20,7 @@ pub(super) struct Shown {
 }
 
 pub(super) fn iso(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    format!("{:.3}", jiff::Timestamp::from_millisecond(ms).unwrap_or_default())
 }
 
 pub(super) fn text(kind: &str, id: String, text: &str) -> Value {

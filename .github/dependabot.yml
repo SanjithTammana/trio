@@ -1,0 +1,19 @@
+# Small updates together once a week, after they have been out for some days: a package somebody broke into is mostly
+# found in that time. A known fault is not held back.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories: [/service, /hear]
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups: { rust: { patterns: ['*'] } }
+  - package-ecosystem: gradle
+    directory: /plugin
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups: { kotlin: { patterns: ['*'] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups: { actions: { patterns: ['*'] } }

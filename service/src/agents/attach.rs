@@ -106,7 +106,7 @@ pub fn begin(root: &Path, name: &str) -> Result<Incoming, String> {
         let _ = f.write_all(b"# Attachments stay out of git.\n*\n");
     }
     let clean = clean_name(name);
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S");
     // A new name every time: never overwrite an earlier attachment, even one sent this second.
     let (path, file) = create_unique(&dir, |n| if n == 1 { format!("{stamp}-{clean}") } else { format!("{stamp}-{n}-{clean}") })?;
     // The folder was checked before the file was made; check where the file really landed too.

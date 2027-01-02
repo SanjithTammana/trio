@@ -43,7 +43,7 @@ pub(crate) fn watch(hub: Weak<Hub>) {
                 continue;
             };
             let at = TAKEN.lock().unwrap_or_else(|e| e.into_inner()).map(ToString::to_string).unwrap_or_default();
-            let said = format!("{} stuck at {what}, last taken in {at}\n", chrono::Local::now().format("%F %T"));
+            let said = format!("{} stuck at {what}, last taken in {at}\n", jiff::ZonedDateTime::now().strftime("%F %T"));
             eprintln!("trio team: {said}");
             let _ = store::home().map(|d| std::fs::write(d.join("stuck.txt"), said));
         }

@@ -5,6 +5,8 @@ pub(crate) mod free;
 pub(crate) mod guard;
 pub(crate) mod hear;
 pub(crate) mod limits;
+#[cfg(test)]
+mod nonsense;
 pub(crate) mod prompt;
 pub(crate) mod ready;
 pub(crate) mod run;

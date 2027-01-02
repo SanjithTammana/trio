@@ -68,7 +68,7 @@ async function pictures() {
       break;
     }
     fs.appendFileSync(at('said.txt'), `== ${name}\n${said}\n`);
-    const wrong = said.split('\n').filter((l) => /FAILED|WRONG|^press .* -> 0 found/.test(l));
+    const wrong = said.split('\n').filter((l) => /FAILED|WRONG|^\S+ .* -> 0 found/.test(l));
     if (wrong.length) no(`${name}: ${wrong.join(' ').slice(0, 400)}`);
   }
 }

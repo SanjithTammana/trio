@@ -281,7 +281,7 @@ fn own(line: &str, kind: &str, hello: &Value) -> Option<Value> {
 fn one(s: TcpStream, lines: BufReader<TcpStream>, hello: &Value, hub: &Arc<Hub>) -> std::io::Result<()> {
     let out = Out(Arc::new(Mutex::new(s)));
     out.send(&json!({ "trio": "team" }));
-    let lines = lines.lines().map_while(Result::ok);
+    let lines = crate::base::lines::each(lines);
     match hello["as"].as_str() {
         Some("editor") => door::run(lines, out.clone(), hub),
         Some("terminal") => hub.window(hello, lines, &out),

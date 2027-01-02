@@ -1,0 +1,106 @@
+name: night
+
+# What takes too long for every change, with new numbers each night, so that it looks where nobody has looked yet. A number
+# that finds something is printed with it: the same number finds it again.
+on:
+  schedule:
+    - cron: '43 5 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/night.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: night-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SEED: ${{ github.run_number }}${{ github.run_attempt }}
+
+jobs:
+  # Bent messages from agents, and chats in any order.
+  nonsense:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: service
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - name: Messages from agents, bent
+        run: TRIO_ROUNDS=60000000 TRIO_SEED="$SEED${{ matrix.part }}" cargo test --release --locked nonsense_from
+      - run: cargo build --release --locked
+      - name: Any order
+        run: for i in 1 2 3; do node tests/team/any-order.test.mjs "$PWD/target/release/trio" "$((SEED * 100 + ${{ matrix.part }} * 10 + i))"; done
+
+  # Which code no test runs. The programs the live tests start are counted too.
+  covered:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: service
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - run: rustup component add llvm-tools
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
+        with:
+          tool: cargo-llvm-cov@0.9.4
+      - name: All tests, counted
+        run: |
+          # Services are killed in many tests, so the counts are written as they happen.
+          set -o pipefail
+          # shellcheck disable=SC1090
+          source <(cargo llvm-cov show-env --sh --continuous-mode)
+          cargo test --release --locked
+          cargo build --release --locked
+          node tests/run.mjs "$(find "$PWD/target" -name trio -type f -path '*/release/trio' -perm -u+x | head -1)"
+          cargo llvm-cov report --release --fail-under-lines 85 | tee covered.txt
+      - if: always()
+        run: (echo '```'; cat covered.txt; echo '```') >> "$GITHUB_STEP_SUMMARY"
+
+  # Faults put into the rules on purpose, one at a time. A test has to notice each.
+  faults:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: service
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: The rules of plans, gates, questions and lines
+        env:
+          TRIO_ROUNDS: 8000
+          TRIO_LIVE: plan gates durable issues modes free tricked findings.t
+        run: >
+          cargo mutants --no-shuffle --shard ${{ matrix.part }}/16 --timeout 400 --baseline skip
+          -f src/team/plan/gate.rs -f src/team/plan/run.rs -f src/team/turn/steps.rs -f src/team/turn/free.rs -f src/base/lines.rs
+          -- --release --locked
+          || { [ -s mutants.out/caught.txt ] && [ ! -s mutants.out/missed.txt ]; }
+      - if: always()
+        run: (echo '### Nobody noticed'; echo '```'; cat mutants.out/missed.txt; echo '```') >> "$GITHUB_STEP_SUMMARY"
