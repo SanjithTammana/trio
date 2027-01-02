@@ -80,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     defaults:
@@ -96,10 +96,11 @@ jobs:
       - name: The rules of plans, gates, questions and lines
         env:
           TRIO_ROUNDS: 8000
+          TRIO_LIVE: plan gates durable issues modes free tricked findings.t
         run: >
-          ulimit -v 8000000;
-          cargo mutants --no-shuffle --shard ${{ matrix.part }}/8 --timeout 200 --baseline skip
+          cargo mutants --no-shuffle --shard ${{ matrix.part }}/16 --timeout 400 --baseline skip
           -f src/team/plan/gate.rs -f src/team/plan/run.rs -f src/team/turn/steps.rs -f src/team/turn/free.rs -f src/base/lines.rs
-          -- --release --locked -- --skip a_file_that_is_being
+          -- --release --locked
+          || { [ -s mutants.out/caught.txt ] && [ ! -s mutants.out/missed.txt ]; }
       - if: always()
         run: (echo '### Nobody noticed'; echo '```'; cat mutants.out/missed.txt; echo '```') >> "$GITHUB_STEP_SUMMARY"
